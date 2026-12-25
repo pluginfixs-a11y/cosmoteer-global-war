@@ -9,7 +9,7 @@
 - Видение: `docs/Cosmoteer_Global_War_Vision_v1.md` (v1.1).
 - Ответы владельца (первоисточник): `docs/Cosmoteer_Global_War_Questions_v1.md`.
 - План этапов: `docs/plans/roadmap.md`; план базы: `docs/plans/base-boost.md`.
-- База (числа, конфиг, проверено/не проверено, чеклист): `docs/Tech_Base.md`.
+- База (числа, конфиг, проверено/не проверено, чеклист): `docs/Tech_Base.md`; кооп/G1 и чеклист MP: `docs/Tech_Coop.md`.
 
 ## Текущее состояние (25.12.2026)
 База установлена в профиль владельца (`Saved Games/Cosmoteer/76561199240971302/Mods/globalwar`); сборка 18:47 загрузилась без крашей (`BOOT ok`, `PATCHES applied=14 failed=0`, `GUI installed`).
@@ -19,8 +19,8 @@
 - Recovery: активное торможение `velocity = BrakeVelocity * exp(-rate*t)` до 1% скорости, drag отключён (factor 0), thrusters пропускают `ApplyForce` в Recovery; flight assist в Charging/Active доворачивает вектор скорости к точке `MoveCommand` (tau 0.35 с, до 1 рад/с).
 - Авто-торможение (`BoostAutoCancel.Decide`): в Charging/Active по `MoveCommand` с точкой и `dist <= max(arriveRadius, BrakeDistance(speed, RecoveryDuration))` -> Recovery (без порога выравнивания); Active в точке назначения на скорости <=1 -> `CancelToIdle`; без MoveCommand авто-отмены нет (ручная отмена K). Новая логика торможения в полёте не проверялась (проверяет владелец, агент - только краши).
 - Деталь `globalwar.super_engine` (наследует `base_med_part_terran_overclock.rules`), цена 60 steel/40 coil/10 tritanium/5 hyperium, ThrusterForce 1500, MaxHealth 5000, ProhibitBelow 18; 2 шт. -> x7.
-- Не проверено: новая логика торможения/дрейфа в полёте, >100 км, срыв зарядки уроном, save/load `super_engine` и сейв без мода, кооп 2-4 (стоп-гейт). Подробности и чеклист: `docs/Tech_Base.md`.
-- Код базы, `mod/`, `scripts/`, `src/`, `tests/`, `docs/plans/` закоммичены (см. git log).
+- Не проверено: новая логика торможения/дрейфа в полёте, >100 км, срыв зарядки уроном, save/load `super_engine` и сейв без мода, кооп 2-4 (G1, Этап 2, чеклист `docs/Tech_Coop.md`). Подробности базы: `docs/Tech_Base.md`.
+- Код базы, `mod/`, `scripts/`, `src/`, `tests/`, `docs/plans/` закоммичены; GitHub: `pluginfixs-a11y/cosmoteer-global-war` (public, релиз `v0.1.0`), контрибьютор `GGhanera` (write, приглашение отправлено, ожидает принятия).
 
 ## Структура
 ```
