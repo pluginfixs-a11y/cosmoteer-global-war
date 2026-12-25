@@ -1,0 +1,186 @@
+using System;
+using System.Reflection;
+using Cosmoteer.Game.Multiplayer;
+using Cosmoteer.Modes;
+using Cosmoteer.Ships;
+using Cosmoteer.Ships.Parts;
+using Cosmoteer.Ships.Parts.Defenses;
+using Cosmoteer.Ships.Parts.Thrusters;
+using Cosmoteer.Ships.Parts.Weapons;
+using Cosmoteer.Simulation;
+using HarmonyLib;
+
+namespace GlobalWar;
+
+internal static class BoostPatches
+{
+    private static int _tickErrors;
+
+    public static void Patch(Harmony harmony, PatchReport report)
+    {
+        PatchOne(harmony, report, "boost.SimRoot.FixedUpdate", AccessTools.DeclaredMethod(typeof(SimRoot), "FixedUpdate", Type.EmptyTypes), null, nameof(SimTickPostfix));
+        PatchOne(harmony, report, "boost.Thruster.Force", AccessTools.PropertyGetter(typeof(Thruster), "Force"), null, nameof(ThrusterForcePostfix));
+        PatchOne(harmony, report, "boost.Thruster.MinActivation", AccessTools.PropertyGetter(typeof(Thruster), "MinActivation"), null, nameof(ThrusterMinActivationPostfix));
+        PatchOne(harmony, report, "boost.Thruster.MaxActivation", AccessTools.PropertyGetter(typeof(Thruster), "MaxActivation"), null, nameof(ThrusterMaxActivationPostfix));
+        PatchOne(harmony, report, "boost.Thruster.ApplyForce", AccessTools.DeclaredMethod(typeof(Thruster), "ApplyForce", new[] { typeof(Halfling.Geometry.Vector2).MakeByRefType() }), nameof(ThrusterApplyForcePrefix), null);
+        PatchOne(harmony, report, "boost.Weapon.HasPermissionToFire", AccessTools.DeclaredMethod(typeof(Weapon), "HasPermissionToFire"), null, nameof(WeaponPermissionPostfix));
+        PatchOne(harmony, report, "boost.ArcShield.ValidateShieldHit", AccessTools.DeclaredMethod(typeof(ArcShield), "ValidateShieldHit"), nameof(ShieldValidatePrefix), null);
+        PatchOne(harmony, report, "boost.Part.OnHealthChanged", AccessTools.DeclaredMethod(typeof(Part), "OnHealthChanged"), nameof(PartHealthChangedPrefix), null);
+        PatchOne(harmony, report, "boost.GameModeManager.AllowMPInput", AccessTools.DeclaredMethod(typeof(GameModeManager), "AllowMPInput"), null, nameof(AllowInputPostfix));
+    }
+
+    private static void PatchOne(Harmony harmony, PatchReport report, string name, MethodBase? target, string? prefix, string? postfix)
+    {
+        try
+        {
+            if (target == null)
+            {
+                throw new MissingMethodException("Patch target not found: " + name);
+            }
+            harmony.Patch(target,
+                prefix: prefix == null ? null : new HarmonyMethod(typeof(BoostPatches), prefix),
+                postfix: postfix == null ? null : new HarmonyMethod(typeof(BoostPatches), postfix));
+            report.Ok(name);
+        }
+        catch (Exception ex)
+        {
+            report.Fail(name, ex);
+        }
+    }
+
+    private static void SimTickPostfix(SimRoot __instance)
+    {
+        try
+        {
+            BoostManager.Tick(__instance);
+        }
+        catch (Exception ex)
+        {
+            if (_tickErrors++ < 5)
+            {
+                ModEntry.Log("BOOST tick error #" + _tickErrors + ": " + ex);
+            }
+        }
+    }
+
+    private static void ThrusterForcePostfix(Thruster __instance, ref float __result)
+    {
+        Ship? ship = __instance.Ship;
+        Part? part = __instance.Part;
+        if (ship == null || part == null)
+        {
+            return;
+        }
+        // Never return Force = 0 for a thruster: ThrusterManager divides by the squared thruster
+        // SRF, and a zero force produces a zero vector -> 0/0 NaN -> crash in UncomittedActivationLevel.
+        // An inactive super engine is instead disabled by clamping its activation range to zero.
+        bool isSuper = BoostManager.IsSuperEngine(part);
+        if (!BoostManager.TryGetState(ship, out ShipBoostState state))
+        {
+            return;
+        }
+        if (isSuper && !state.Timers.SuperEnginesActive)
+        {
+            return;
+        }
+        SimRoot? sim = ship.Sim;
+        double now = sim != null ? (double)sim.LogicalTime : 0.0;
+        double tf = state.Timers.ThrustFactor(now);
+        if (Math.Abs(tf - 1.0) > 1e-9)
+        {
+            __result *= (float)tf;
+        }
+    }
+
+    private static bool IsSuperEngineInactive(Thruster thruster)
+    {
+        Ship? ship = thruster.Ship;
+        Part? part = thruster.Part;
+        if (ship == null || part == null || !BoostManager.IsSuperEngine(part))
+        {
+            return false;
+        }
+        return !BoostManager.TryGetState(ship, out ShipBoostState state) || !state.Timers.SuperEnginesActive;
+    }
+
+    private static void ThrusterMinActivationPostfix(Thruster __instance, ref float __result)
+    {
+        if (IsSuperEngineInactive(__instance))
+        {
+            __result = 0f;
+        }
+    }
+
+    private static void ThrusterMaxActivationPostfix(Thruster __instance, ref float __result)
+    {
+        if (IsSuperEngineInactive(__instance))
+        {
+            __result = 0f;
+        }
+    }
+
+    private static bool ThrusterApplyForcePrefix(Thruster __instance, ref Halfling.Geometry.Vector2 wrfAtThruster)
+    {
+        wrfAtThruster = default;
+        try
+        {
+            Ship? ship = __instance.Ship;
+            if (ship == null)
+            {
+                return true;
+            }
+            if (!BoostManager.TryGetState(ship, out ShipBoostState state))
+            {
+                return true;
+            }
+            if (state.Timers.Phase == BoostPhase.Recovery)
+            {
+                // Recovery active brake owns the velocity curve; thruster impulses inside the
+                // physics step would shift the stopping distance and re-accelerate the ship.
+                return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static void WeaponPermissionPostfix(Weapon __instance, ref bool __result)
+    {
+        if (!__result)
+        {
+            return;
+        }
+        Ship? ship = __instance.Ship;
+        if (ship != null && BoostManager.TryGetState(ship, out ShipBoostState state) && !state.Timers.SystemsEnabled)
+        {
+            __result = false;
+        }
+    }
+
+    private static bool ShieldValidatePrefix(ArcShield __instance, ref bool __result)
+    {
+        Ship? ship = __instance.Ship;
+        if (ship != null && BoostManager.TryGetState(ship, out ShipBoostState state) && !state.Timers.SystemsEnabled)
+        {
+            __result = false;
+            return false;
+        }
+        return true;
+    }
+
+    private static void PartHealthChangedPrefix(Part __instance, int oldHealth, int newHealth)
+    {
+        BoostManager.OnPartDamaged(__instance, newHealth < oldHealth);
+    }
+
+    private static void AllowInputPostfix(MPInput mpInput, ref bool __result)
+    {
+        if (mpInput is MPBoostInput)
+        {
+            __result = true;
+        }
+    }
+}

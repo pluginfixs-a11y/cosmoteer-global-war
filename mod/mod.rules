@@ -1,0 +1,33 @@
+ID = globalwar.cosmoteer_mod
+Name = "Global War"
+Version = 0.1.0
+CompatibleGameVersions = ["0.30.5a"]
+ModifiesGameplay = true
+Author = "Global War"
+Description = "Base prototype: lifted world limits and super-boost system. Work in progress."
+StringsFolder = "strings"
+Actions
+[
+	{
+		Action = Overrides
+		OverrideIn = "<ships/base_ship.rules>"
+		Overrides
+		{
+			MaxBorders
+			{
+				Left = -500
+				Right = 500
+				Top = -500
+				Bottom = 500
+			}
+		}
+	}
+	{
+		Action = AddMany
+		AddTo = "<ships/terran/terran.rules>/Terran/Parts"
+		ManyToAdd
+		[
+			&<ships/super_engine/super_engine.rules>/Part
+		]
+	}
+]

@@ -1,0 +1,277 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Cosmoteer;
+using Cosmoteer.Game;
+using Cosmoteer.Game.Gui;
+using Cosmoteer.Gui;
+using Cosmoteer.Input;
+using Cosmoteer.Localization;
+using Cosmoteer.Modes;
+using Cosmoteer.Modes.Career;
+using Cosmoteer.Modes.Creative;
+using Cosmoteer.Ships;
+using Halfling;
+using Halfling.Geometry;
+using Halfling.Graphics;
+using Halfling.Graphics.Text;
+using Halfling.Gui;
+using Halfling.Gui.Components.Hierarchy;
+using Halfling.Input;
+using Halfling.Performance;
+using HarmonyLib;
+
+namespace GlobalWar;
+
+internal static class BoostGui
+{
+    private static readonly ConditionalWeakTable<GameGui, object> Installed = new ConditionalWeakTable<GameGui, object>();
+    private static Texture? _iconTexture;
+    private static Sprite? _iconSprite;
+
+    public static void Patch(Harmony harmony, PatchReport report)
+    {
+        try
+        {
+            MethodBase? target = AccessTools.DeclaredMethod(typeof(GameModeManager), "CreateModeSpecificGui", Type.EmptyTypes);
+            if (target == null)
+            {
+                throw new MissingMethodException("GameModeManager.CreateModeSpecificGui not found");
+            }
+            harmony.Patch(target, postfix: new HarmonyMethod(typeof(BoostGui), nameof(CreateModeSpecificGuiPostfix)));
+            report.Ok("gui.CreateModeSpecificGui");
+        }
+        catch (Exception ex)
+        {
+            report.Fail("gui.CreateModeSpecificGui", ex);
+        }
+    }
+
+    private static void CreateModeSpecificGuiPostfix(GameModeManager __instance)
+    {
+        try
+        {
+            if (__instance is not CareerGameModeManager && __instance is not CreativeGameModeManager)
+            {
+                return;
+            }
+            GameRoot game = __instance.Game;
+            if (game == null || game.Gui == null || game.Gui.ShipGui == null || game.NetManager.IsViewingReplay || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0))
+            {
+                return;
+            }
+            if (Installed.TryGetValue(game.Gui, out _))
+            {
+                return;
+            }
+            Installed.Add(game.Gui, new object());
+            Install(game);
+            ModEntry.Log("GUI installed for " + __instance.GetType().Name);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("GUI install error: " + ex);
+        }
+    }
+
+    private static Sprite LoadIcon()
+    {
+        if (_iconSprite != null)
+        {
+            return _iconSprite;
+        }
+        using Stream stream = typeof(BoostGui).Assembly.GetManifestResourceStream("GlobalWar.boost_icon.png")
+            ?? throw new InvalidOperationException("Missing embedded resource GlobalWar.boost_icon.png");
+        TextureData data = TextureData.LoadFrom(stream);
+        try
+        {
+            _iconTexture = App.Graphics.Textures.Create(data, TextureSampleMode.Linear, TextureUVMode.Clamp, TextureUVMode.Clamp, PerformanceMode.Immutable, null);
+            _iconSprite = new Sprite(_iconTexture);
+            return _iconSprite;
+        }
+        finally
+        {
+            data.Dispose();
+        }
+    }
+
+    private static CustomInput CreateHotkey()
+    {
+        ViKey key = ViKey.K;
+        string configured = BoostManager.Cfg.Hotkey;
+        if (!string.IsNullOrWhiteSpace(configured) && Enum.TryParse(configured.Trim(), true, out ViKey parsed))
+        {
+            key = parsed;
+        }
+        return new CustomInput(InputContexts.SHIP_CONTROL, key);
+    }
+
+    private static string L(string key, string fallback)
+    {
+        return Strings.TryGetText(key, out string? text) && !string.IsNullOrEmpty(text) ? text : fallback;
+    }
+
+    private static string F(string key, string fallback, params object[] args)
+    {
+        try
+        {
+            return string.Format(CultureInfo.InvariantCulture, L(key, fallback), args);
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
+    private static void Install(GameRoot game)
+    {
+        ToggledImageButton button = new ToggledImageButton(LoadIcon(), ShipGui.SHIP_COMMAND_SWITCH);
+        button.Hotkey = CreateHotkey();
+        string tooltip = F("GlobalWar/BoostTooltip", "<b>Super Boost</b>\n\nFlight at enormous speed at the cost of shields and weapons. Hotkey: {0}.", BoostManager.Cfg.Hotkey);
+        button.ToolTips.Text = tooltip;
+        button.ToolTips.InputDisabledText = tooltip;
+        game.Gui.ShipGui.ShipsCard._commandsBox.AddChild(button);
+
+        Label indicator = new Label
+        {
+            AnchorRect = AnchorPresets.TopCenter,
+            X = -420f,
+            Y = 150f,
+            Size = new Vector2(840f, 64f),
+            SelfInputActive = false
+        };
+        indicator.TextRenderer.Font = WidgetRules.Instance.ShadowGlowFont;
+        indicator.TextRenderer.FontSize = 22;
+        indicator.TextRenderer.HAlignment = HAlignment.Center;
+        indicator.TextRenderer.OversizeMode = OversizeMode.Wrap;
+        indicator.TextRenderer.XmlFormatting = false;
+        game.Gui.RootWidget.AddChild(indicator);
+
+        ProgressBar bar = new ProgressBar(WidgetRules.Instance.ThinProgressBarGood)
+        {
+            AnchorRect = AnchorPresets.TopCenter,
+            X = -220f,
+            Y = 214f,
+            Size = new Vector2(440f, 10f),
+            EmptyValue = 0f,
+            FullValue = 1f,
+            SelfActive = false
+        };
+        game.Gui.RootWidget.AddChild(bar);
+
+        button.Clicked += (_, _) =>
+        {
+            try
+            {
+                var ships = new List<Ship>();
+                foreach (Ship ship in game.Sim.PlayerInput.SelectedCommandableShips)
+                {
+                    if (ship.Metadata.PlayerIndex == game.LocalPlayerIndex && BoostManager.IsEligible(ship))
+                    {
+                        ships.Add(ship);
+                    }
+                }
+                if (ships.Count == 0)
+                {
+                    Ship? single = game.Sim.PlayerInput.GetSingleSelectedShip(true);
+                    if (single != null && single.Metadata.PlayerIndex == game.LocalPlayerIndex && single.Commands.IsCommandableBy(game.LocalPlayerIndex) && BoostManager.IsEligible(single))
+                    {
+                        ships.Add(single);
+                    }
+                }
+                if (ships.Count > 0)
+                {
+                    BoostNetwork.RequestToggle(game, ships);
+                }
+            }
+            catch (Exception ex)
+            {
+                ModEntry.Log("GUI click error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        };
+
+        ((IFrameEvents)game.Gui).BeforeFrameInput += (_, _) =>
+        {
+            try
+            {
+                UpdateFrame(game, button, indicator, bar);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("GUI update error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        };
+    }
+
+    private static void Hide(BoostGuiWidgets widgets)
+    {
+        widgets.Button.IsSelected = false;
+        widgets.Indicator.Text = "";
+        widgets.Bar.SelfActive = false;
+        widgets.Bar.Value = 0f;
+    }
+
+    private struct BoostGuiWidgets
+    {
+        public ToggledImageButton Button;
+        public Label Indicator;
+        public ProgressBar Bar;
+    }
+
+    private static void UpdateFrame(GameRoot game, ToggledImageButton button, Label indicator, ProgressBar bar)
+    {
+        var widgets = new BoostGuiWidgets { Button = button, Indicator = indicator, Bar = bar };
+        Ship? single = game.Sim.PlayerInput.GetSingleSelectedShip(true);
+        bool owned = single != null && single.Metadata.PlayerIndex == game.LocalPlayerIndex && single.Commands.IsCommandableBy(game.LocalPlayerIndex);
+        bool eligible = owned && BoostManager.IsEligible(single);
+        button.SelfActive = eligible;
+        button.SelfInputActive = eligible;
+
+        if (!eligible)
+        {
+            Hide(widgets);
+            return;
+        }
+
+        BoostManager.TryGetState(single!, out ShipBoostState? state);
+        BoostPhase phase = state != null ? state.Timers.Phase : BoostPhase.Idle;
+        if (phase == BoostPhase.Idle)
+        {
+            // Idle (including just after Recovery): no indicators and no hints at all.
+            Hide(widgets);
+            return;
+        }
+
+        double now = (double)game.Sim.LogicalTime;
+        string status;
+        float barValue;
+        bool good = true;
+        if (phase == BoostPhase.Charging)
+        {
+            double remaining = Math.Max(0.0, BoostManager.Cfg.ChargeSeconds - (now - state!.Timers.PhaseStart));
+            status = F("GlobalWar/BoostCharging", "BOOST: CHARGING {0:0} s", remaining);
+            barValue = (float)state.Timers.PhaseFraction(now);
+        }
+        else if (phase == BoostPhase.Active)
+        {
+            status = F("GlobalWar/BoostActive", "BOOST ACTIVE x{0:0.0}", state!.Timers.Multiplier);
+            barValue = 1f;
+        }
+        else
+        {
+            double remaining = Math.Max(0.0, state!.Timers.RecoveryDuration - (now - state.Timers.PhaseStart));
+            status = F("GlobalWar/BoostRecovery", "BOOST: BRAKING {0:0} s", remaining);
+            barValue = (float)state.Timers.PhaseFraction(now);
+            good = false;
+        }
+
+        button.IsSelected = phase == BoostPhase.Charging || phase == BoostPhase.Active;
+        indicator.Text = status;
+        indicator.TextRenderer.Color = good ? WidgetRules.Instance.GoodTextColor : WidgetRules.Instance.BadTextColor;
+        bar.SelfActive = true;
+        bar.Value = Math.Clamp(barValue, 0f, 1f);
+    }
+}

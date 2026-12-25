@@ -1,0 +1,610 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using Cosmoteer.Data;
+using Cosmoteer.Ships;
+using Cosmoteer.Ships.Commands;
+using Cosmoteer.Ships.Parts;
+using Cosmoteer.Ships.Parts.Defenses;
+using Cosmoteer.Ships.Parts.Thrusters;
+using Cosmoteer.Simulation;
+using Halfling.Physics2D.Dynamics.Drag;
+
+namespace GlobalWar;
+
+internal sealed class BoostDragSolver : ILinearDragSolver, IScalarDragSolver
+{
+    private readonly ILinearDragSolver _inner;
+    private readonly Ship _owner;
+
+    public BoostDragSolver(ILinearDragSolver inner, Ship owner)
+    {
+        _inner = inner;
+        _owner = owner;
+    }
+
+    public System.Numerics.Vector2 BasisVelocity
+    {
+        get => _inner.BasisVelocity;
+        set => _inner.BasisVelocity = value;
+    }
+
+    private float Factor
+    {
+        get
+        {
+            float factor = (float)BoostManager.DragLossFactor(_owner);
+            if (float.IsNaN(factor) || float.IsInfinity(factor) || factor < 0f)
+            {
+                return 1f;
+            }
+            return factor;
+        }
+    }
+
+    public System.Numerics.Vector2 SolveDrag(float timeStep, System.Numerics.Vector2 initialVelocity)
+    {
+        return SolveDrag(timeStep, initialVelocity, 1f);
+    }
+
+    public System.Numerics.Vector2 SolveDrag(float timeStep, System.Numerics.Vector2 initialVelocity, float dampingStrengthFactor)
+    {
+        float factor = Factor;
+        if (factor <= 1e-6f)
+        {
+            // Factor 0 (Recovery active brake): no drag at all.
+            return initialVelocity;
+        }
+        if (Math.Abs(factor - 1f) < 1e-6f)
+        {
+            return _inner.SolveDrag(timeStep, initialVelocity, dampingStrengthFactor);
+        }
+        System.Numerics.Vector2 baseResult = _inner.SolveDrag(timeStep, initialVelocity, dampingStrengthFactor);
+        System.Numerics.Vector2 delta = initialVelocity - baseResult;
+        if (delta == System.Numerics.Vector2.Zero)
+        {
+            return baseResult;
+        }
+        float scale = factor;
+        float len = initialVelocity.Length();
+        float dlen = delta.Length();
+        if (dlen > 1e-6f && len > 1e-6f)
+        {
+            // Never remove more than 90% of the speed in one step (charging slowdown must not reverse the ship).
+            float maxScale = 0.9f * len / dlen;
+            if (scale > maxScale)
+            {
+                scale = maxScale;
+            }
+        }
+        if (scale < 0f)
+        {
+            scale = 0f;
+        }
+        return initialVelocity - delta * scale;
+    }
+
+    public float SolveDrag(float timeStep, float initialSpeed)
+    {
+        return SolveDrag(timeStep, initialSpeed, 1f);
+    }
+
+    public float SolveDrag(float timeStep, float initialSpeed, float dampingStrengthFactor)
+    {
+        float factor = Factor;
+        if (factor <= 1e-6f)
+        {
+            return initialSpeed;
+        }
+        if (Math.Abs(factor - 1f) < 1e-6f)
+        {
+            return _inner.SolveDrag(timeStep, initialSpeed, dampingStrengthFactor);
+        }
+        float baseResult = _inner.SolveDrag(timeStep, initialSpeed, dampingStrengthFactor);
+        return (float)BoostMath.ScaleDragScalar(initialSpeed, baseResult, factor);
+    }
+}
+
+internal static class BoostManager
+{
+    private static readonly ConditionalWeakTable<Ship, ShipBoostState> States = new ConditionalWeakTable<Ship, ShipBoostState>();
+    private static readonly Lazy<ID<PartRules>> SuperEngineIdLazy = new Lazy<ID<PartRules>>(() => new ID<PartRules>("globalwar.super_engine"));
+
+    public static BoostTuning Cfg { get; private set; } = new BoostTuning();
+
+    public static ID<PartRules> SuperEngineId => SuperEngineIdLazy.Value;
+
+    public static void Configure(GlobalWarConfig config)
+    {
+        Cfg = config.Boost;
+        ModEntry.Log("BOOST config: charge=" + Cfg.ChargeSeconds + " base=" + Cfg.BaseMultiplier + " perEngine=" + Cfg.BonusPerSuperEngine + " max=" + Cfg.MaxMultiplier +
+            " chargeSpeed=" + Cfg.ChargeMaxSpeedFactor + " recovery=" + Cfg.RecoverySeconds +
+            " activeTurn=" + Cfg.ActiveTurnRateFactor + " hotkey=" + Cfg.Hotkey);
+    }
+
+    public static bool IsSuperEngine(Part? part)
+    {
+        return part != null && part.Rules != null && part.Rules.ID == SuperEngineId;
+    }
+
+    public static bool TryGetState(Ship? ship, out ShipBoostState state)
+    {
+        if (ship != null && States.TryGetValue(ship, out state!))
+        {
+            return true;
+        }
+        state = null!;
+        return false;
+    }
+
+    public static ShipBoostState GetOrCreate(Ship ship)
+    {
+        if (!States.TryGetValue(ship, out ShipBoostState? state))
+        {
+            state = new ShipBoostState(Cfg);
+            States.Add(ship, state);
+        }
+        return state;
+    }
+
+    public static double GetMaxAngularVelocity(Ship ship)
+    {
+        return ship.Physics.PhysicsWrapper.MaxAbsAngularVelocity;
+    }
+
+    public static bool IsEligible(Ship? ship)
+    {
+        if (ship == null || ship.Physics == null || ship.Physics.Body == null)
+        {
+            return false;
+        }
+        if (ship.IsJunk || ship.Rules.IsAsteroid)
+        {
+            return false;
+        }
+        bool hasEngine = false;
+        foreach (Thruster thruster in ship.Thrusters)
+        {
+            if (thruster.Part != null && !thruster.Part.IsDestroyed)
+            {
+                hasEngine = true;
+                break;
+            }
+        }
+        if (!hasEngine)
+        {
+            return false;
+        }
+        foreach (Part part in ship.Parts)
+        {
+            if (part.IsDestroyed)
+            {
+                continue;
+            }
+            if (part.Rules.TypeCategories.Contains(new ID<PartCategory>("reactor")))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static int CountSuperEngines(Ship ship)
+    {
+        int count = 0;
+        foreach (Part part in ship.Parts)
+        {
+            if (!part.IsDestroyed && IsSuperEngine(part))
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public static double MassOf(Ship ship)
+    {
+        return ship.Physics.Body != null ? ship.Physics.Body.Mass : 0.0;
+    }
+
+    public static double DragLossFactor(Ship ship)
+    {
+        if (!States.TryGetValue(ship, out ShipBoostState? state))
+        {
+            return 1f;
+        }
+        if (state.Timers.Phase == BoostPhase.Idle)
+        {
+            return 1f;
+        }
+        SimRoot? sim = ship.Sim;
+        double now = sim != null ? (double)sim.LogicalTime : 0.0;
+        return (float)state.Timers.DragLossFactor(now);
+    }
+
+    public static void BindDrag(Ship ship, ShipBoostState state)
+    {
+        try
+        {
+            var body = ship.Physics.Body;
+            if (body == null)
+            {
+                return;
+            }
+            ILinearDragSolver? inner = body.LinearDragSolver;
+            if (inner == null || inner is BoostDragSolver)
+            {
+                return;
+            }
+            body.LinearDragSolver = new BoostDragSolver(inner, ship);
+            state.DragBound = true;
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("BOOST bind drag error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    public static string ShipId(Ship ship)
+    {
+        return ship.UniqueID.ToString();
+    }
+
+    public static string ShipName(Ship ship)
+    {
+        try
+        {
+            return ship.Metadata.PlainShipName ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    public static void Tick(SimRoot sim)
+    {
+        double now = (double)sim.LogicalTime;
+        double fixedInterval = (double)sim.FixedUpdater.Interval;
+        foreach (Ship ship in sim.Ships)
+        {
+            if (ship == null || ship.Physics == null || ship.Physics.Body == null)
+            {
+                continue;
+            }
+            ShipBoostState state = GetOrCreate(ship);
+            BindDrag(ship, state);
+            state.LastNow = now;
+
+            state.Timers.Update(now);
+            if (state.Timers.Phase != state.LastPhase)
+            {
+                SyncPhase(ship, state, now);
+            }
+
+            ApplyFlightAssist(ship, state, now, fixedInterval);
+            TryAutoCancelOnArrival(ship, state, now);
+            Telemetry(ship, state, now);
+        }
+    }
+
+    private static void TryAutoCancelOnArrival(Ship ship, ShipBoostState state, double now)
+    {
+        BoostPhase phase = state.Timers.Phase;
+        if (phase != BoostPhase.Charging && phase != BoostPhase.Active)
+        {
+            return;
+        }
+        var body = ship.Physics.Body;
+        if (body == null)
+        {
+            return;
+        }
+        var vel = body.LinearVelocity;
+        double speed = Math.Sqrt((double)vel.X * vel.X + (double)vel.Y * vel.Y);
+        bool hasDestination = false;
+        double dist = 0.0;
+        double arriveDist = 1.0;
+        double leadDist = 0.0;
+        if (ship.Commands != null && ship.Commands.CurConfirmedCommand is MoveCommand move && move.Location.HasValue)
+        {
+            hasDestination = true;
+            var dest = move.Location.Value;
+            var pos = body.WorldCenter;
+            double dx = (double)dest.X - pos.X;
+            double dy = (double)dest.Y - pos.Y;
+            dist = Math.Sqrt(dx * dx + dy * dy);
+            arriveDist = Math.Max(1.0, (double)ship.WorldBoundingRadius * 2.0 * ship.Rules.TargetReachedDistanceSizeRatio);
+            leadDist = Math.Max(arriveDist, BoostMath.BrakeDistance(speed, state.Timers.RecoveryDuration));
+        }
+        AutoCancelAction action = BoostAutoCancel.Decide(phase, hasDestination, dist, arriveDist, speed, state.Timers.RecoveryDuration);
+        if (action == AutoCancelAction.CancelToIdle)
+        {
+            if (state.Timers.CancelToIdle(now))
+            {
+                ModEntry.Log("BOOST auto-cancel: parked without active destination ship=" + ShipId(ship) + " phase=" + phase + " dist=" + dist.ToString("0") + " speed=" + speed.ToString("0") + " at=" + now.ToString("0.###"));
+                SyncPhase(ship, state, now);
+            }
+            return;
+        }
+        if (action == AutoCancelAction.Recovery)
+        {
+            if (state.Timers.ForceRecovery(now))
+            {
+                ModEntry.Log("BOOST auto-cancel: approaching destination ship=" + ShipId(ship) + " dist=" + dist.ToString("0") + " speed=" + speed.ToString("0") + " lead=" + leadDist.ToString("0") + " phase=" + phase + " at=" + now.ToString("0.###"));
+                SyncPhase(ship, state, now);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Boost flight assist:
+    /// - Charging/Active: while a MoveCommand destination exists, smoothly rotate the velocity vector
+    ///   towards the destination (keeps the path straight, removes lateral drift and prevents spiraling).
+    /// - Recovery: active brake, velocity(t) = BrakeVelocity * exp(-rate * t) over RecoveryDuration.
+    ///   The curve is absolute (overrides autopilot thrust and drag), so the distance covered
+    ///   matches BoostMath.BrakeDistance and the auto-cancel lead.
+    /// </summary>
+    private static void ApplyFlightAssist(Ship ship, ShipBoostState state, double now, double fixedInterval)
+    {
+        try
+        {
+            var body = ship.Physics.Body;
+            if (body == null)
+            {
+                return;
+            }
+            BoostPhase phase = state.Timers.Phase;
+            if (phase == BoostPhase.Recovery)
+            {
+                double elapsed = Math.Max(0.0, now - state.Timers.PhaseStart);
+                double rate = BoostMath.RecoveryBrakeRate(state.Timers.RecoveryDuration);
+                float scale = (float)Math.Exp(-rate * elapsed);
+                body.LinearVelocity = state.BrakeVelocity * scale;
+                return;
+            }
+            if (phase != BoostPhase.Charging && phase != BoostPhase.Active)
+            {
+                return;
+            }
+            if (ship.Commands == null || ship.Commands.CurConfirmedCommand is not MoveCommand move || !move.Location.HasValue)
+            {
+                return;
+            }
+            var dest = move.Location.Value;
+            var pos = body.WorldCenter;
+            double dx = (double)dest.X - pos.X;
+            double dy = (double)dest.Y - pos.Y;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-3)
+            {
+                return;
+            }
+            dx /= len;
+            dy /= len;
+            var vel = body.LinearVelocity;
+            double speed = Math.Sqrt((double)vel.X * vel.X + (double)vel.Y * vel.Y);
+            if (speed < 1e-3)
+            {
+                return;
+            }
+            double vx = (double)vel.X / speed;
+            double vy = (double)vel.Y / speed;
+            double cross = vx * dy - vy * dx;
+            double dot = vx * dx + vy * dy;
+            double angle = Math.Atan2(cross, dot);
+            double blend = 1.0 - Math.Exp(-fixedInterval / 0.35);
+            double maxTurn = 1.0 * fixedInterval;
+            double step = Math.Clamp(angle * blend, -maxTurn, maxTurn);
+            double c = Math.Cos(step);
+            double s = Math.Sin(step);
+            double nx = vx * c - vy * s;
+            double ny = vx * s + vy * c;
+            body.LinearVelocity = new System.Numerics.Vector2((float)(nx * speed), (float)(ny * speed));
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("BOOST assist error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private static void SyncPhase(Ship ship, ShipBoostState state, double now)
+    {
+        int guard = 0;
+        while (state.Timers.Phase != state.LastPhase && guard++ < 4)
+        {
+            BoostPhase prev = state.LastPhase;
+            BoostPhase next = state.Timers.Phase;
+            OnTransition(ship, state, prev, next, now);
+            state.LastPhase = next;
+        }
+    }
+
+    private static void OnTransition(Ship ship, ShipBoostState state, BoostPhase prev, BoostPhase next, double now)
+    {
+        if (next == BoostPhase.Charging)
+        {
+            ZeroShields(ship);
+        }
+        if (next == BoostPhase.Active)
+        {
+            ApplyTurnCap(ship, state);
+        }
+        if (next == BoostPhase.Recovery || next == BoostPhase.Idle)
+        {
+            RestoreTurnCap(ship, state);
+        }
+        if (next == BoostPhase.Recovery)
+        {
+            var body = ship.Physics.Body;
+            state.BrakeVelocity = body != null ? body.LinearVelocity : default;
+        }
+        if (next == BoostPhase.Idle)
+        {
+            state.BrakeVelocity = default;
+            ZeroShields(ship);
+        }
+        ClearThrusterCaches(ship);
+        ModEntry.Log("BOOST ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" " + prev + "->" + next +
+            " m=" + state.Timers.Multiplier.ToString("0.###") + " super=" + CountSuperEngines(ship) + " mass=" + MassOf(ship).ToString("0.#") +
+            " v=" + SpeedOf(ship).ToString("0.#") + " pos=" + PosOf(ship) + " at=" + now.ToString("0.###"));
+    }
+
+    private static void ClearThrusterCaches(Ship ship)
+    {
+        try
+        {
+            ship.Thrusters._cachedAccelerations.Clear();
+        }
+        catch
+        {
+            // Non-fatal: only affects stale acceleration estimates.
+        }
+    }
+
+    private static void ZeroShields(Ship ship)
+    {
+        try
+        {
+            foreach (ArcShield shield in ArcShield.GetAllOnShip(ship))
+            {
+                var storage = shield.ResourceStorage;
+                if (storage != null)
+                {
+                    storage.Resources = 0;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("BOOST zero shields error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private static void ApplyTurnCap(Ship ship, ShipBoostState state)
+    {
+        try
+        {
+            var wrapper = ship.Physics.PhysicsWrapper;
+            if (!state.BaseAngularCaptured)
+            {
+                state.StoredBaseAngularVelocity = wrapper.MaxAbsAngularVelocity;
+                state.BaseAngularCaptured = true;
+            }
+            wrapper.MaxAbsAngularVelocity = state.StoredBaseAngularVelocity * (float)Cfg.ActiveTurnRateFactor;
+            state.TurnCapApplied = true;
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("BOOST turn cap error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private static void RestoreTurnCap(Ship ship, ShipBoostState state)
+    {
+        try
+        {
+            if (state.TurnCapApplied)
+            {
+                ship.Physics.PhysicsWrapper.MaxAbsAngularVelocity = state.StoredBaseAngularVelocity;
+                state.TurnCapApplied = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("BOOST restore turn cap error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    public static void HandleToggle(Ship ship, double now)
+    {
+        ShipBoostState state = GetOrCreate(ship);
+        BindDrag(ship, state);
+        if (!IsEligible(ship))
+        {
+            ModEntry.Log("BOOST toggle ignored ship=" + ShipId(ship) + " reason=not eligible (need engine + reactor, not junk/asteroid)");
+            return;
+        }
+        double mass = MassOf(ship);
+        int super = CountSuperEngines(ship);
+        double multiplier = BoostMath.ComputeMultiplier(super, mass, Cfg);
+        double recovery = BoostMath.ComputeRecoveryDuration(mass, Cfg);
+        state.LastMultiplier = multiplier;
+        state.LastSuperEngineCount = super;
+        bool changed = state.Timers.Toggle(now, multiplier, recovery);
+        if (!changed)
+        {
+            ModEntry.Log("BOOST toggle ignored ship=" + ShipId(ship) + " phase=" + state.Timers.Phase);
+            return;
+        }
+        ModEntry.Log("BOOST toggle ship=" + ShipId(ship) + " -> " + state.Timers.Phase + " plannedM=" + multiplier.ToString("0.###") + " super=" + super + " mass=" + mass.ToString("0.#") + " recovery=" + state.Timers.RecoveryDuration.ToString("0.##"));
+        SyncPhase(ship, state, now);
+    }
+
+    public static void OnPartDamaged(Part part, bool damaged)
+    {
+        if (!damaged)
+        {
+            return;
+        }
+        Ship? ship = part.Ship;
+        if (ship == null || !States.TryGetValue(ship, out ShipBoostState? state))
+        {
+            return;
+        }
+        if (state.Timers.Phase != BoostPhase.Charging)
+        {
+            return;
+        }
+        SimRoot? sim = ship.Sim;
+        double now = sim != null ? (double)sim.LogicalTime : 0.0;
+        if (state.Timers.ForceRecovery(now))
+        {
+            ModEntry.Log("BOOST charge cancelled by damage ship=" + ShipId(ship) + " part=" + part.Rules.ID + " oldPhase=Charging newPhase=" + state.Timers.Phase + " at=" + now.ToString("0.###"));
+            SyncPhase(ship, state, now);
+        }
+    }
+
+    private static void Telemetry(Ship ship, ShipBoostState state, double now)
+    {
+        BoostPhase phase = state.Timers.Phase;
+        float speed = SpeedOf(ship);
+        var loc = ship.Physics.PhysicsWrapper.Location;
+        float dist = loc.Length;
+        if (!state.LoggedOver600 && speed > 600f)
+        {
+            state.LoggedOver600 = true;
+            ModEntry.Log("LIMIT SPEED>600 ship=" + ShipId(ship) + " v=" + speed.ToString("0.#") + " phase=" + phase + " maxAbsLinearVelocity=" + ship.Physics.PhysicsWrapper.MaxAbsLinearVelocity);
+        }
+        if (!state.LoggedOver100km && dist > 100000f)
+        {
+            state.LoggedOver100km = true;
+            ModEntry.Log("LIMIT DIST>100km ship=" + ShipId(ship) + " dist=" + dist.ToString("0") + " pos=" + PosOf(ship) + " phase=" + phase);
+        }
+        if (phase != BoostPhase.Idle && now >= state.NextTelemetryAt)
+        {
+            state.NextTelemetryAt = now + 1.0;
+            ModEntry.Log("TELEMETRY ship=" + ShipId(ship) + " phase=" + phase + " v=" + speed.ToString("0.0") + " vx=" + ship.Physics.Body.LinearVelocity.X.ToString("0.0") + " vy=" + ship.Physics.Body.LinearVelocity.Y.ToString("0.0") +
+                " pos=" + PosOf(ship) + " dist=" + dist.ToString("0") + " m=" + state.Timers.Multiplier.ToString("0.###") +
+                " thrustFactor=" + state.Timers.ThrustFactor(now).ToString("0.###") + " dragFactor=" + state.Timers.DragLossFactor(now).ToString("0.####") +
+                " maxLinear=" + ship.Physics.PhysicsWrapper.MaxAbsLinearVelocity + " maxAngular=" + ship.Physics.PhysicsWrapper.MaxAbsAngularVelocity.ToString("0.##") +
+                " super=" + CountSuperEngines(ship) + " mass=" + MassOf(ship).ToString("0.#"));
+        }
+    }
+
+    private static float SpeedOf(Ship ship)
+    {
+        var body = ship.Physics.Body;
+        if (body == null)
+        {
+            return 0f;
+        }
+        return body.LinearVelocity.Length();
+    }
+
+    private static string PosOf(Ship ship)
+    {
+        var loc = ship.Physics.PhysicsWrapper.Location;
+        return "(" + loc.X.ToString("0") + "," + loc.Y.ToString("0") + ")";
+    }
+}

@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>GlobalWar</AssemblyName>
+    <RootNamespace>GlobalWar</RootNamespace>
+    <Version>0.1.0</Version>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <DebugType>portable</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS0618;CS8632</NoWarn>
+    <GameBin Condition="'$(GameBin)' == ''">D:\steam\steamapps\common\Cosmoteer\Bin</GameBin>
+    <YamlDir Condition="'$(YamlDir)' == ''">D:\steam\steamapps\workshop\content\799600\3577650065</YamlDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="all" />
+    <Publicize Include="Cosmoteer;HalflingCore" />
+    <Reference Include="Cosmoteer">
+      <HintPath>$(GameBin)\Cosmoteer.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="HalflingCore">
+      <HintPath>$(GameBin)\HalflingCore.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(YamlDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\boost_icon.png" Condition="Exists('Resources\boost_icon.png')" LogicalName="GlobalWar.boost_icon.png" />
+  </ItemGroup>
+</Project>

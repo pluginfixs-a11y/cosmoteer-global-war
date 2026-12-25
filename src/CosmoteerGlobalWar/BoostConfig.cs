@@ -1,0 +1,120 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+
+namespace GlobalWar;
+
+public sealed class GlobalWarConfig
+{
+    public LimitsConfig Limits { get; set; } = new LimitsConfig();
+    public BoostTuning Boost { get; set; } = new BoostTuning();
+}
+
+public sealed class LimitsConfig
+{
+    /// <summary>World radius in meters. Vanilla wall is 100000 m; default is 20x that.</summary>
+    public float WorldRadiusMeters { get; set; } = 2_000_000f;
+
+    /// <summary>Force unlimited linear velocity on ship physics bodies.</summary>
+    public bool ForceUnlimitedLinearVelocity { get; set; } = true;
+}
+
+public sealed class BoostTuning
+{
+    public double ChargeSeconds { get; set; } = 10.0;
+    public double BaseMultiplier { get; set; } = 5.0;
+    public double BonusPerSuperEngine { get; set; } = 1.0;
+    public double MaxMultiplier { get; set; } = 10.0;
+    public double SmallShipMassTonnes { get; set; } = 3000.0;
+    public double HugeShipMassTonnes { get; set; } = 30000.0;
+    public double HugeShipSizeScale { get; set; } = 0.5;
+    public double ChargeMaxSpeedFactor { get; set; } = 0.5;
+    public double ActiveTurnRateFactor { get; set; } = 0.25;
+    public double RecoverySeconds { get; set; } = 10.0;
+    public double RecoverySmallScale { get; set; } = 0.75;
+    public double RecoveryHugeScale { get; set; } = 1.5;
+    public string Hotkey { get; set; } = "K";
+
+    public List<string> Validate()
+    {
+        var errors = new List<string>();
+        if (ChargeSeconds <= 0) errors.Add("Boost.ChargeSeconds must be > 0");
+        if (BaseMultiplier < 1.0) errors.Add("Boost.BaseMultiplier must be >= 1");
+        if (MaxMultiplier < BaseMultiplier) errors.Add("Boost.MaxMultiplier must be >= BaseMultiplier");
+        if (BonusPerSuperEngine < 0) errors.Add("Boost.BonusPerSuperEngine must be >= 0");
+        if (SmallShipMassTonnes <= 0) errors.Add("Boost.SmallShipMassTonnes must be > 0");
+        if (HugeShipMassTonnes <= SmallShipMassTonnes) errors.Add("Boost.HugeShipMassTonnes must be > SmallShipMassTonnes");
+        if (HugeShipSizeScale <= 0 || HugeShipSizeScale > 1) errors.Add("Boost.HugeShipSizeScale must be in (0, 1]");
+        if (ChargeMaxSpeedFactor <= 0 || ChargeMaxSpeedFactor > 1) errors.Add("Boost.ChargeMaxSpeedFactor must be in (0, 1]");
+        if (ActiveTurnRateFactor <= 0 || ActiveTurnRateFactor > 1) errors.Add("Boost.ActiveTurnRateFactor must be in (0, 1]");
+        if (RecoverySeconds <= 0) errors.Add("Boost.RecoverySeconds must be > 0");
+        if (RecoverySmallScale <= 0 || RecoveryHugeScale < RecoverySmallScale) errors.Add("Boost.Recovery*Scale invalid");
+        if (string.IsNullOrWhiteSpace(Hotkey)) errors.Add("Boost.Hotkey must be a key name such as K");
+        return errors;
+    }
+}
+
+public static class GlobalWarConfigIO
+{
+    private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+
+    public static GlobalWarConfig LoadOrCreate(string path, Action<string> log)
+    {
+        GlobalWarConfig config;
+        if (File.Exists(path))
+        {
+            string json = File.ReadAllText(path);
+            config = JsonSerializer.Deserialize<GlobalWarConfig>(json, JsonOptions)
+                ?? throw new InvalidDataException("Config deserialized to null: " + path);
+            var errors = ValidateAll(config);
+            if (errors.Count > 0)
+            {
+                throw new InvalidDataException("Invalid config " + path + ": " + string.Join("; ", errors));
+            }
+        }
+        else
+        {
+            config = new GlobalWarConfig();
+            File.WriteAllText(path, JsonSerializer.Serialize(config, JsonOptions));
+            log("CONFIG created defaults at " + path);
+        }
+        return config;
+    }
+
+    public static List<string> ValidateAll(GlobalWarConfig config)
+    {
+        var errors = new List<string>();
+        if (config.Limits == null)
+        {
+            errors.Add("Limits section missing");
+        }
+        else
+        {
+            if (!(config.Limits.WorldRadiusMeters > 100_000f) || float.IsInfinity(config.Limits.WorldRadiusMeters) || float.IsNaN(config.Limits.WorldRadiusMeters))
+            {
+                errors.Add("Limits.WorldRadiusMeters must be a finite number > 100000");
+            }
+        }
+        if (config.Boost == null)
+        {
+            errors.Add("Boost section missing");
+        }
+        else
+        {
+            errors.AddRange(config.Boost.Validate());
+        }
+        return errors;
+    }
+
+    public static string Serialize(GlobalWarConfig config)
+    {
+        return JsonSerializer.Serialize(config, JsonOptions);
+    }
+}

@@ -7,9 +7,12 @@ build/
 *.user
 *.suo
 .vs/
-
-# caches, logs, secrets, archives
+# local test profile and runtime configs/logs
+.test-run/
+globalwar.json
 *.log
 *.tmp
+*.bak
+*.bak-*
 .env
 *.zip
