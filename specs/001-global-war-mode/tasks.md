@@ -55,7 +55,7 @@
 ## T9. Ревью и приёмка (шаг 9)
 - [x] Goldfish drift-check (reviewer, `opencode-go/hy4-flash`) по `plan.md`, `tasks.md`, `spec.md`, `roadmap.md` (Этап 3), видению §11 п.16-18 и Приложению A, `AGENTS.md`, `Tech_Mode.md`, диффу и матрице DoD: 2 прохода 25.12.2026 (раунд 1: 1 major HUD-перенос и minor hotkey/доки; раунд 2: blocker/major нет, minor по докам и памяти) - всё внесено.
 - [x] Гейт `reviewer` (1214, `opencode-go/deepseek-v4.1-flash`): 2 раунда 25.12.2026. Раунд 1: 3 major (`BoostManager.Configure` не обновлял существующий `Cfg`, `ApplyDraft` передавал `_draft` без клона, `Size*CustomFmt` без форматирования) + minor (загрузка конфига в UI, подсказка вкладки/диалога, pending-радиус `LocalPlayerIndex`, hotkey-списки) - починено. Раунд 2: 2 major (синхронный `OneButtonDialog` из `LoadConfigForUi` в ctor/`RevertSettings` ломал стек диалогов; отложенный показ ошибки) + minor (ошибка сохранения размера, PascalCase ключи в доках, `BoostTimers` до следующего разгона) - починено; отложено: float-точность `FloatEditField`, `RequiresRestart` при pending `Limits.*` в `_saved` (по плану). Сборка 41/41, краш-прогон 20:58/21:00 (включая отложенный диалог при битом конфиге `D:\Temp\gw_s3c_corrupt_form.png`).
-- [ ] Коммит и push в `main`; финальные строки: `goldfish:`, `goldfish-drift:`, `ревью:`, `git:`, `истина:`, `spec-kit:`.
+- [x] Коммит и push в `main` (`c3a415b`); финальные строки: `goldfish:`, `goldfish-drift:`, `ревью:`, `git:`, `истина:`, `spec-kit:`.
 
 ## Отложено / вне этапа
 - MP-вход режима (`MPModeConfigGui`) и синхронизация стратегического слоя - Этап 13.

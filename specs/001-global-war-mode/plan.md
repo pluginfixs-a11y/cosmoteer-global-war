@@ -202,7 +202,7 @@
 ### Шаг 9. Ревью и приёмка
 - [x] Goldfish drift-check: 1 свежий `reviewer` на `opencode-go/hy4-flash`; входы: `specs/001-global-war-mode/plan.md`, `tasks.md`, `spec.md`, `docs/plans/roadmap.md` (Этап 3), видение §11 п.16-18 и Приложение A, `AGENTS.md`, `docs/Tech_Mode.md`, `git diff --stat`/список файлов; сверить каждый пункт чеклиста с кодом (`path:line`) и матрицу DoD; отметить сделано/частично/не сделано.
 - [x] Гейт `reviewer` на `opencode-go/deepseek-v4.1-flash` (1214): задача, абсолютные пути изменённых файлов, что проверять (сериализация/наследование internal, `StateJson`, загрузка без мода, `GlobalWarInit` roundtrip, настройки live/restart, вкладка/диалог/черновик, HUD/строки, регрессии базы: BoostGui/BoostConfig/ModEntry/Limits, тесты); blocker/major чинить и перепроверять (максимум 2 раунда); minor в отчёт.
-- [ ] Коммиты и push в `main`; итоговые строки: `goldfish: ...`, `goldfish-drift: ...`, `ревью: ...`, `git: ...`, `истина: ...`, `spec-kit: уже есть (specs/001-global-war-mode)`.
+- [x] Коммиты и push в `main`: `c3a415b` (код и доки Этапа 3); итоговые строки: `goldfish: ...`, `goldfish-drift: ...`, `ревью: ...`, `git: ...`, `истина: ...`, `spec-kit: уже есть (specs/001-global-war-mode)`.
 - Зависимости: шаги 7-8.
 
 ## Проверка DoD (матрица)
