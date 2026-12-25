@@ -1,0 +1,15 @@
+# build outputs
+bin/
+obj/
+artifacts/
+dist/
+build/
+*.user
+*.suo
+.vs/
+
+# caches, logs, secrets, archives
+*.log
+*.tmp
+.env
+*.zip
