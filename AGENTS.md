@@ -4,32 +4,31 @@
 
 ## Что это
 Мод для Cosmoteer 0.30.5a: живой военный мир в одной огромной системе без варпов, кооп 2-4 (C# через YAML Mod Loader, свой загрузчик не пишем). Целимся в текущую 0.30.5a, Career 2.0 не ждём.
-
 ## Документы
 - Видение: `docs/Cosmoteer_Global_War_Vision_v1.md` (v1.1).
 - Ответы владельца (первоисточник): `docs/Cosmoteer_Global_War_Questions_v1.md`.
 - План этапов: `docs/plans/roadmap.md`; план базы: `docs/plans/base-boost.md`.
-- База (числа, конфиг, проверено/не проверено, чеклист): `docs/Tech_Base.md`; кооп/G1 и чеклист MP: `docs/Tech_Coop.md`.
+- База (числа, конфиг, проверено/не проверено, чеклист): `docs/Tech_Base.md`; кооп/G1: `docs/Tech_Coop.md`; режим/API Этапа 3: `docs/Tech_Mode.md`, план `specs/001-global-war-mode/plan.md`.
 
 ## Текущее состояние (25.12.2026)
-База установлена в профиль владельца (`Saved Games/Cosmoteer/76561199240971302/Mods/globalwar`); сборка 18:47 загрузилась без крашей (`BOOT ok`, `PATCHES applied=14 failed=0`, `GUI installed`).
+Установлено в профиль владельца (`Saved Games/Cosmoteer/76561199240971302/Mods/globalwar`); сборка 25.12.2026 20:58 (Этап 3) ставится и грузится: `BOOT ok`, `PATCHES applied=14 failed=0`, 41/41 тестов, режим «Глобальная война» в «Новая игра».
 - Стена 2 000 000 м (2+1 замена `100000f` + prefix камеры), скорость `MaxAbsLinearVelocity = Infinity`, `MaxBorders` ±500. Проверено: >600 м/с (601.1 на x5, пик 944.4 на x7); >100 км, камера/pathfinder не проверены (макс. 49.3 км).
 - Разгон: зарядка 10 с (drag x8, target 0.5), Active x5 (+1.0/сверх-двигатель, потолок 10, масса 3000-30000 т scale 1.0-0.5), Recovery 7.5-15 с, кулдауна нет. K (`Boost.Hotkey`), B = редактор; тепло/расплав удалены из рантайма (идея).
 - Тяга не множится (`ThrustFactor=1`), drag `1/target^3`; обычное ускорение ~62 м/с^2, предельная скорость Model-S 125.8 м/с. HUD (статус+полоса) только в Charging и Recovery; в Active плашки нет, кнопка выбрана; в Idle скрыто (требование владельца 25.12.2026). Тултип кнопки «Сверх-разгон» с описанием показывается всегда, иконка без тёмного фона.
 - Recovery: активное торможение `velocity = BrakeVelocity * exp(-rate*t)` до 1% скорости, drag отключён (factor 0), thrusters пропускают `ApplyForce` в Recovery; flight assist в Charging/Active доворачивает вектор скорости к точке `MoveCommand` (tau 0.35 с, до 1 рад/с).
 - Авто-торможение (`BoostAutoCancel.Decide`): в Charging/Active по `MoveCommand` с точкой и `dist <= max(arriveRadius, BrakeDistance(speed, RecoveryDuration))` -> Recovery (без порога выравнивания); Active в точке назначения на скорости <=1 -> `CancelToIdle`; без MoveCommand авто-отмены нет (ручная отмена K). Новая логика торможения в полёте не проверялась (проверяет владелец, агент - только краши).
 - Деталь `globalwar.super_engine` (наследует `base_med_part_terran_overclock.rules`), цена 60 steel/40 coil/10 tritanium/5 hyperium, ThrusterForce 1500, MaxHealth 5000, ProhibitBelow 18; 2 шт. -> x7.
-- Этап 2 / G1: пройден 25.12.2026 (MP-сессия на 2 ПК/2 аккаунтах, владелец хост, подтвердил «всё работает»; хост-лог 19:10-19:18 без ошибок, торможение совпало с формулой; лог клиента не приложен, протокол `docs/Tech_Coop.md`). Открыт Этап 3 (каркас режима «Глобальная война»).
-- Не проверено: >100 км, срыв зарядки уроном, save/load `super_engine` и сейв без мода, `LIMIT SPEED>600` в MP. Подробности базы: `docs/Tech_Base.md`.
+- G1 пройден 25.12.2026 (MP 2 ПК, хост-лог без ошибок, протокол `docs/Tech_Coop.md`; лог клиента не приложен). Этап 3 (каркас режима «Глобальная война»): SP-режим `[SPGameModeConfig("GlobalWarMode",...)]` в «Новая игра» (форма: Main/Observer/DevShow, сложность NormalPlus, сид, размер 1/2/4 млн м с блокировкой Start до перезапуска), `GlobalWarInit` (`TypeName="GlobalWar"`), `GlobalWarGameModeManager` (`TypeName="GlobalWarMode"`, `StateJson` schema v1, профиль owner/money/reputation/shipSlots/fleetSlots, деньги = `PlayerState.Money`, HUD-строка, вкладка настроек), настройки `globalwar.json` из формы и в игре, live `Boost.*`/`Hotkey`, `Limits.*` после перезапуска. Проверено: сборка 41/41, краш-прогон, новая война Main и QuickSave/QuickLoad в изолированном профиле (`MODE loaded`, `MODE START loaded=True`), форма и диалог настроек в профиле владельца; ошибок в логе нет. Осталось: ручной тест владельца (live-настройки, WorldRadius, Observer/DevShow, сейв без мода, вкладка в игре) - чеклист `specs/001-global-war-mode/plan.md` шаг 7.2.
+- Не проверено (база): >100 км, срыв зарядки уроном, save/load `super_engine`, `LIMIT SPEED>600` в MP; подробности `docs/Tech_Base.md`.
 - Код базы, `mod/`, `scripts/`, `src/`, `tests/`, `docs/plans/` закоммичены; GitHub: `pluginfixs-a11y/cosmoteer-global-war` (public, релиз `v0.1.0`), контрибьютор `GGhanera` (write, приглашение отправлено, ожидает принятия).
 
 ## Структура
 ```
-src/CosmoteerGlobalWar/   C#-мод (ModEntry, Limits, BoostConfig/Math/State/Manager/Patches/Network/Gui, PatchReport)
+src/CosmoteerGlobalWar/   C#-мод (ModEntry, Limits, BoostConfig/Math/State/Manager/Patches/Network/Gui, PatchReport, GlobalWarState/Init/ModeManager/ModeConfigGui/SettingsGui/Hotkey)
 mod/                      mod.rules, strings/{en,ru}.rules, ships/super_engine/
-tests/GlobalWar.Tests/    xUnit-тесты чистой логики BoostMath/BoostTimers/BoostAutoCancel (14 штук)
+tests/GlobalWar.Tests/    xUnit: BoostMath/BoostTimers/BoostAutoCancel + GlobalWarState/GlobalWarConfig (41 штука)
 scripts/                  build.ps1 (тесты+сборка+копирование mod в build/mod), install-mod.ps1, prepare-test-profile.ps1
-docs/                     видение, опросник, Tech_Base.md, plans/base-boost.md, plans/roadmap.md
+docs/                     видение, опросник, Tech_Base.md, Tech_Coop.md, Tech_Mode.md, plans/, specs/001-global-war-mode/
 ```
 
 ## Сборка, установка, запуск

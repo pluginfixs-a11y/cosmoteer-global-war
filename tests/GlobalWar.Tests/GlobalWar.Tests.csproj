@@ -14,5 +14,6 @@
   <ItemGroup>
     <Compile Include="..\..\src\CosmoteerGlobalWar\BoostConfig.cs" Link="BoostConfig.cs" />
     <Compile Include="..\..\src\CosmoteerGlobalWar\BoostMath.cs" Link="BoostMath.cs" />
+    <Compile Include="..\..\src\CosmoteerGlobalWar\GlobalWarState.cs" Link="GlobalWarState.cs" />
   </ItemGroup>
 </Project>

@@ -65,27 +65,73 @@ public static class GlobalWarConfigIO
         AllowTrailingCommas = true
     };
 
+    public static GlobalWarConfig Load(string path)
+    {
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException("Config file not found: " + path, path);
+        }
+        string json = File.ReadAllText(path);
+        GlobalWarConfig config;
+        try
+        {
+            config = JsonSerializer.Deserialize<GlobalWarConfig>(json, JsonOptions)
+                ?? throw new InvalidDataException("Config deserialized to null: " + path);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("Config JSON is malformed in " + path + ": " + ex.Message, ex);
+        }
+        var errors = ValidateAll(config);
+        if (errors.Count > 0)
+        {
+            throw new InvalidDataException("Invalid config " + path + ": " + string.Join("; ", errors));
+        }
+        return config;
+    }
+
     public static GlobalWarConfig LoadOrCreate(string path, Action<string> log)
     {
         GlobalWarConfig config;
         if (File.Exists(path))
         {
-            string json = File.ReadAllText(path);
-            config = JsonSerializer.Deserialize<GlobalWarConfig>(json, JsonOptions)
-                ?? throw new InvalidDataException("Config deserialized to null: " + path);
-            var errors = ValidateAll(config);
-            if (errors.Count > 0)
-            {
-                throw new InvalidDataException("Invalid config " + path + ": " + string.Join("; ", errors));
-            }
+            config = Load(path);
         }
         else
         {
             config = new GlobalWarConfig();
-            File.WriteAllText(path, JsonSerializer.Serialize(config, JsonOptions));
+            File.WriteAllText(path, Serialize(config));
             log("CONFIG created defaults at " + path);
         }
         return config;
+    }
+
+    public static void Save(string path, GlobalWarConfig config, Action<string>? log = null)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        if (config == null) throw new ArgumentNullException(nameof(config));
+        var errors = ValidateAll(config);
+        if (errors.Count > 0)
+        {
+            throw new InvalidDataException("Invalid config: " + string.Join("; ", errors));
+        }
+        string full = Path.GetFullPath(path);
+        string? dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+        string tmp = full + ".tmp";
+        File.WriteAllText(tmp, Serialize(config));
+        File.Move(tmp, full, overwrite: true);
+        log?.Invoke("CONFIG saved to " + full);
+    }
+
+    public static GlobalWarConfig Clone(GlobalWarConfig config)
+    {
+        if (config == null) throw new ArgumentNullException(nameof(config));
+        return JsonSerializer.Deserialize<GlobalWarConfig>(Serialize(config), JsonOptions)
+            ?? throw new InvalidDataException("Cloned config deserialized to null");
     }
 
     public static List<string> ValidateAll(GlobalWarConfig config)
@@ -97,9 +143,9 @@ public static class GlobalWarConfigIO
         }
         else
         {
-            if (!(config.Limits.WorldRadiusMeters > 100_000f) || float.IsInfinity(config.Limits.WorldRadiusMeters) || float.IsNaN(config.Limits.WorldRadiusMeters))
+            if (!(config.Limits.WorldRadiusMeters > 100_000f) || config.Limits.WorldRadiusMeters > 100_000_000f || float.IsInfinity(config.Limits.WorldRadiusMeters) || float.IsNaN(config.Limits.WorldRadiusMeters))
             {
-                errors.Add("Limits.WorldRadiusMeters must be a finite number > 100000");
+                errors.Add("Limits.WorldRadiusMeters must be a finite number > 100000 and <= 100000000");
             }
         }
         if (config.Boost == null)

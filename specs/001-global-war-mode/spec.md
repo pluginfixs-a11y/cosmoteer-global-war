@@ -2,7 +2,7 @@
 
 **Feature**: `001-global-war-mode`
 **Date**: 2026-12-25
-**Status**: Draft (готовится к Goldfish-ревью и реализации)
+**Status**: Реализовано 25.12.2026 (код, тесты 41/41, краш-прогон, форма/диалог; ручной тест владельца по плану 7.2 ещё не закрыт)
 **Source**: `docs/plans/roadmap.md` (Этап 3), `docs/Cosmoteer_Global_War_Vision_v1.md` (v1.1), ответы владельца 25.12.2026, `docs/Tech_Mode.md` (API-разведка).
 
 ## Зачем

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using HarmonyLib;
 
@@ -20,6 +21,7 @@ public static class ModEntry
     }
 
     internal static string LogPath => Path.Combine(ModDir, "global-war.log");
+    internal static string ConfigPath => Path.Combine(ModDir, "globalwar.json");
 
     internal static void Log(string message)
     {
@@ -41,6 +43,26 @@ public static class ModEntry
         }
     }
 
+    internal static void ApplyLiveConfig(GlobalWarConfig config)
+    {
+        if (config == null)
+        {
+            throw new ArgumentNullException(nameof(config));
+        }
+        var errors = GlobalWarConfigIO.ValidateAll(config);
+        if (errors.Count > 0)
+        {
+            throw new InvalidDataException("Invalid config: " + string.Join("; ", errors));
+        }
+        if (!GlobalWarHotkey.TryParse(config.Boost.Hotkey, out _))
+        {
+            throw new InvalidDataException("Boost.Hotkey is not a valid key name: " + config.Boost.Hotkey);
+        }
+        BoostManager.Configure(config);
+        BoostGui.RefreshHotkey();
+        Log("CONFIG live applied: base=" + config.Boost.BaseMultiplier.ToString(CultureInfo.InvariantCulture) + " hotkey=" + config.Boost.Hotkey);
+    }
+
     public static void AssemblyLoadInitializer()
     {
         if (_initialized)
@@ -51,8 +73,15 @@ public static class ModEntry
         try
         {
             Log("=== Global War base initializing (pid=" + Environment.ProcessId + ") ===");
-            GlobalWarConfig config = GlobalWarConfigIO.LoadOrCreate(Path.Combine(ModDir, "globalwar.json"), Log);
-            Log("CONFIG loaded: radius=" + config.Limits.WorldRadiusMeters + " charge=" + config.Boost.ChargeSeconds + "s base=" + config.Boost.BaseMultiplier + " max=" + config.Boost.MaxMultiplier);
+            GlobalWarConfig config = GlobalWarConfigIO.LoadOrCreate(ConfigPath, Log);
+            if (!GlobalWarHotkey.TryParse(config.Boost.Hotkey, out _))
+            {
+                throw new InvalidDataException("Boost.Hotkey is not a valid key name: " + config.Boost.Hotkey);
+            }
+            Log("CONFIG loaded: radius=" + config.Limits.WorldRadiusMeters.ToString(CultureInfo.InvariantCulture)
+                + " charge=" + config.Boost.ChargeSeconds.ToString(CultureInfo.InvariantCulture)
+                + "s base=" + config.Boost.BaseMultiplier.ToString(CultureInfo.InvariantCulture)
+                + " max=" + config.Boost.MaxMultiplier.ToString(CultureInfo.InvariantCulture));
             Limits.Configure(config);
             BoostManager.Configure(config);
 

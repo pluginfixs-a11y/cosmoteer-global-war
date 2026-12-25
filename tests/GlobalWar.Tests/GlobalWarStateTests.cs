@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json.Nodes;
+using GlobalWar;
+using Xunit;
+
+namespace GlobalWar.Tests;
+
+public class GlobalWarStateTests
+{
+    private static GlobalWarSaveState NewMain() => GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 2_000_000f, GlobalWarPlayMode.Main);
+
+    private static JsonObject ToNode(GlobalWarSaveState state) => (JsonObject)JsonNode.Parse(GlobalWarStateCodec.Serialize(state))!;
+
+    [Fact]
+    public void CreateNew_Main_HasExpectedDefaults()
+    {
+        var state = NewMain();
+        Assert.Equal(1, state.SchemaVersion);
+        Assert.Equal(123456789UL, state.Seed);
+        Assert.Equal(GlobalWarDifficulty.NormalPlus, state.Difficulty);
+        Assert.Equal(2_000_000f, state.WorldRadiusMeters);
+        Assert.Equal(GlobalWarPlayMode.Main, state.PlayMode);
+        Assert.NotNull(state.Profile);
+        Assert.Equal(0, state.Profile.Owner);
+        Assert.Equal(100_000, state.Profile.Money);
+        Assert.Equal(0, state.Profile.Reputation);
+        Assert.Equal(1, state.Profile.ShipSlots);
+        Assert.Equal(1, state.Profile.FleetSlots);
+        Assert.Empty(GlobalWarStateRules.ValidateState(state));
+    }
+
+    [Theory]
+    [InlineData(GlobalWarPlayMode.Observer)]
+    [InlineData(GlobalWarPlayMode.DevShow)]
+    public void CreateNew_NonMainModes_HaveZeroMoney(GlobalWarPlayMode mode)
+    {
+        var state = GlobalWarStateRules.CreateNew(42UL, GlobalWarDifficulty.Hard, 4_000_000f, mode);
+        Assert.Equal(0, state.Profile.Money);
+        Assert.Equal(1, state.Profile.ShipSlots);
+        Assert.Equal(1, state.Profile.FleetSlots);
+        Assert.Empty(GlobalWarStateRules.ValidateState(state));
+    }
+
+    [Fact]
+    public void CreateNew_InvalidArguments_Throw()
+    {
+        Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, (GlobalWarDifficulty)99, 2_000_000f, GlobalWarPlayMode.Main));
+        Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, 2_000_000f, (GlobalWarPlayMode)99));
+        Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, 100_000f, GlobalWarPlayMode.Main));
+        Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, 100_000_008f, GlobalWarPlayMode.Main));
+        Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, float.NaN, GlobalWarPlayMode.Main));
+        Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, float.PositiveInfinity, GlobalWarPlayMode.Main));
+    }
+
+    [Fact]
+    public void Codec_Roundtrip_PreservesAllFields_ForEveryPlayMode()
+    {
+        foreach (GlobalWarPlayMode mode in new[] { GlobalWarPlayMode.Main, GlobalWarPlayMode.Observer, GlobalWarPlayMode.DevShow })
+        {
+            var state = GlobalWarStateRules.CreateNew(ulong.MaxValue - 5, GlobalWarDifficulty.Hard, 3_000_000f, mode);
+            state.Profile.Owner = 2;
+            state.Profile.Money = mode == GlobalWarPlayMode.Main ? 777 : 0;
+            state.Profile.Reputation = -15;
+            state.Profile.ShipSlots = 3;
+            state.Profile.FleetSlots = 4;
+
+            string json = GlobalWarStateCodec.Serialize(state);
+            Assert.Contains("\"schemaVersion\": 1", json);
+            Assert.Contains("\"difficulty\": \"hard\"", json);
+            Assert.Contains("\"playMode\": \"" + mode.ToString().Substring(0, 1).ToLowerInvariant() + mode.ToString().Substring(1) + "\"", json);
+
+            var loaded = GlobalWarStateCodec.Deserialize(json);
+            Assert.Equal(state.SchemaVersion, loaded.SchemaVersion);
+            Assert.Equal(state.Seed, loaded.Seed);
+            Assert.Equal(state.Difficulty, loaded.Difficulty);
+            Assert.Equal(state.WorldRadiusMeters, loaded.WorldRadiusMeters);
+            Assert.Equal(state.PlayMode, loaded.PlayMode);
+            Assert.Equal(state.Profile.Owner, loaded.Profile.Owner);
+            Assert.Equal(state.Profile.Money, loaded.Profile.Money);
+            Assert.Equal(state.Profile.Reputation, loaded.Profile.Reputation);
+            Assert.Equal(state.Profile.ShipSlots, loaded.Profile.ShipSlots);
+            Assert.Equal(state.Profile.FleetSlots, loaded.Profile.FleetSlots);
+        }
+    }
+
+    [Fact]
+    public void Deserialize_RejectsUnsupportedSchemaVersions()
+    {
+        foreach (int badVersion in new[] { 0, -1 })
+        {
+            JsonObject root = ToNode(NewMain());
+            root["schemaVersion"] = badVersion;
+            Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(root.ToJsonString()));
+        }
+        JsonObject future = ToNode(NewMain());
+        future["schemaVersion"] = 99;
+        var ex = Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(future.ToJsonString()));
+        Assert.Contains("newer than supported", ex.Message);
+    }
+
+    [Fact]
+    public void Deserialize_RejectsMissingAndBrokenFields()
+    {
+        JsonObject noVersion = ToNode(NewMain());
+        noVersion.Remove("schemaVersion");
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(noVersion.ToJsonString()));
+
+        JsonObject noSeed = ToNode(NewMain());
+        noSeed.Remove("seed");
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(noSeed.ToJsonString()));
+
+        JsonObject noProfile = ToNode(NewMain());
+        noProfile["profile"] = null;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(noProfile.ToJsonString()));
+
+        JsonObject noMoney = ToNode(NewMain());
+        ((JsonObject)noMoney["profile"]!).Remove("money");
+        var ex = Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(noMoney.ToJsonString()));
+        Assert.Contains("profile.money", ex.Message);
+
+        JsonObject badDifficulty = ToNode(NewMain());
+        badDifficulty["difficulty"] = "insane";
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(badDifficulty.ToJsonString()));
+
+        JsonObject numericDifficulty = ToNode(NewMain());
+        numericDifficulty["difficulty"] = 1;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(numericDifficulty.ToJsonString()));
+
+        JsonObject badPlayMode = ToNode(NewMain());
+        badPlayMode["playMode"] = "sandbox";
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(badPlayMode.ToJsonString()));
+
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize("not json"));
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize("[1,2,3]"));
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(""));
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(null));
+    }
+
+    [Fact]
+    public void Deserialize_RejectsInvalidProfileAndRadius()
+    {
+        JsonObject negativeMoney = ToNode(NewMain());
+        ((JsonObject)negativeMoney["profile"]!)["money"] = -1;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(negativeMoney.ToJsonString()));
+
+        JsonObject negativeSlots = ToNode(NewMain());
+        ((JsonObject)negativeSlots["profile"]!)["shipSlots"] = -1;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(negativeSlots.ToJsonString()));
+
+        JsonObject smallRadius = ToNode(NewMain());
+        smallRadius["worldRadiusMeters"] = 50_000f;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(smallRadius.ToJsonString()));
+
+        JsonObject negativeOwner = ToNode(NewMain());
+        ((JsonObject)negativeOwner["profile"]!)["owner"] = -2;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(negativeOwner.ToJsonString()));
+    }
+
+    [Fact]
+    public void Serialize_InvalidState_Throws()
+    {
+        var state = NewMain();
+        state.Profile.Money = -1;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Serialize(state));
+    }
+
+    [Theory]
+    [InlineData(100_000f, false)]
+    [InlineData(100_000.1f, true)]
+    [InlineData(2_000_000f, true)]
+    [InlineData(100_000_000f, true)]
+    [InlineData(100_000_008f, false)]
+    [InlineData(float.NaN, false)]
+    [InlineData(float.PositiveInfinity, false)]
+    [InlineData(float.NegativeInfinity, false)]
+    public void ValidateRadius_Bounds(float radius, bool valid)
+    {
+        Assert.Equal(valid, GlobalWarStateRules.ValidateRadius(radius).Count == 0);
+    }
+
+    [Fact]
+    public void Migrator_MigratesSyntheticChain_1_To_3()
+    {
+        JsonObject root = ToNode(NewMain());
+        var steps = new Dictionary<int, Action<JsonObject>>
+        {
+            [1] = obj => obj["addedField"] = 42,
+            [2] = obj =>
+            {
+                obj["renamedField"] = obj["addedField"]!.DeepClone();
+                obj.Remove("addedField");
+            }
+        };
+
+        GlobalWarStateMigrator.Migrate(root, 1, 3, steps);
+
+        Assert.Equal(3, (int)root["schemaVersion"]!);
+        Assert.Equal(42, (int)root["renamedField"]!);
+        Assert.False(root.ContainsKey("addedField"));
+    }
+
+    [Fact]
+    public void Migrator_MissingStep_Throws()
+    {
+        JsonObject root = ToNode(NewMain());
+        var steps = new Dictionary<int, Action<JsonObject>>();
+        var ex = Assert.Throws<InvalidDataException>(() => GlobalWarStateMigrator.Migrate(root, 1, 2, steps));
+        Assert.Contains("No state migration", ex.Message);
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateMigrator.Migrate(root, 0, 1, steps));
+        Assert.Throws<ArgumentOutOfRangeException>(() => GlobalWarStateMigrator.Migrate(root, 2, 1, steps));
+    }
+
+    [Fact]
+    public void Production_Migrations_EmptyAtSchemaV1()
+    {
+        Assert.Equal(1, GlobalWarStateCodec.CurrentSchemaVersion);
+        Assert.Empty(GlobalWarStateMigrations.Steps);
+        var state = NewMain();
+        var loaded = GlobalWarStateCodec.Deserialize(GlobalWarStateCodec.Serialize(state));
+        Assert.Equal(123456789UL, loaded.Seed);
+    }
+
+    [Fact]
+    public void ValidateForMultiplayer_AllowsOnlyMainInMultiplayer()
+    {
+        Assert.Empty(GlobalWarStateRules.ValidateForMultiplayer(GlobalWarPlayMode.Main, true));
+        Assert.NotEmpty(GlobalWarStateRules.ValidateForMultiplayer(GlobalWarPlayMode.Observer, true));
+        Assert.NotEmpty(GlobalWarStateRules.ValidateForMultiplayer(GlobalWarPlayMode.DevShow, true));
+        Assert.Empty(GlobalWarStateRules.ValidateForMultiplayer(GlobalWarPlayMode.Observer, false));
+        Assert.Empty(GlobalWarStateRules.ValidateForMultiplayer(GlobalWarPlayMode.DevShow, false));
+        Assert.NotEmpty(GlobalWarStateRules.ValidateForMultiplayer((GlobalWarPlayMode)99, false));
+    }
+
+    [Fact]
+    public void IntegrityHash_IsStable_AndSensitiveToEveryField()
+    {
+        var state = NewMain();
+        int baseline = GlobalWarStateCodec.IntegrityHash(state);
+        Assert.Equal(baseline, GlobalWarStateCodec.IntegrityHash(GlobalWarStateCodec.Deserialize(GlobalWarStateCodec.Serialize(state))));
+
+        var mutations = new List<Action<GlobalWarSaveState>>
+        {
+            s => s.Seed = s.Seed + 1,
+            s => s.Difficulty = GlobalWarDifficulty.Easy,
+            s => s.WorldRadiusMeters = 4_000_000f,
+            s => s.PlayMode = GlobalWarPlayMode.Observer,
+            s => s.Profile.Owner = 1,
+            s => s.Profile.Money = s.Profile.Money + 1,
+            s => s.Profile.Reputation = 1,
+            s => s.Profile.ShipSlots = 2,
+            s => s.Profile.FleetSlots = 2
+        };
+        foreach (Action<GlobalWarSaveState> mutate in mutations)
+        {
+            var copy = GlobalWarStateCodec.Deserialize(GlobalWarStateCodec.Serialize(state));
+            mutate(copy);
+            Assert.NotEqual(baseline, GlobalWarStateCodec.IntegrityHash(copy));
+        }
+    }
+}

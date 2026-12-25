@@ -116,7 +116,23 @@ internal static class BoostManager
 
     public static void Configure(GlobalWarConfig config)
     {
-        Cfg = config.Boost;
+        // BoostTimers and ShipBoostState keep a reference to Cfg, so update it in place
+        // instead of replacing the object; otherwise live config changes miss existing ships.
+        BoostTuning src = config.Boost ?? throw new ArgumentNullException(nameof(config.Boost));
+        BoostTuning target = Cfg;
+        target.ChargeSeconds = src.ChargeSeconds;
+        target.BaseMultiplier = src.BaseMultiplier;
+        target.BonusPerSuperEngine = src.BonusPerSuperEngine;
+        target.MaxMultiplier = src.MaxMultiplier;
+        target.SmallShipMassTonnes = src.SmallShipMassTonnes;
+        target.HugeShipMassTonnes = src.HugeShipMassTonnes;
+        target.HugeShipSizeScale = src.HugeShipSizeScale;
+        target.ChargeMaxSpeedFactor = src.ChargeMaxSpeedFactor;
+        target.ActiveTurnRateFactor = src.ActiveTurnRateFactor;
+        target.RecoverySeconds = src.RecoverySeconds;
+        target.RecoverySmallScale = src.RecoverySmallScale;
+        target.RecoveryHugeScale = src.RecoveryHugeScale;
+        target.Hotkey = src.Hotkey;
         ModEntry.Log("BOOST config: charge=" + Cfg.ChargeSeconds + " base=" + Cfg.BaseMultiplier + " perEngine=" + Cfg.BonusPerSuperEngine + " max=" + Cfg.MaxMultiplier +
             " chargeSpeed=" + Cfg.ChargeMaxSpeedFactor + " recovery=" + Cfg.RecoverySeconds +
             " activeTurn=" + Cfg.ActiveTurnRateFactor + " hotkey=" + Cfg.Hotkey);

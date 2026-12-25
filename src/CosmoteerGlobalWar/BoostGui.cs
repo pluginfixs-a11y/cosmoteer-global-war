@@ -28,9 +28,14 @@ namespace GlobalWar;
 
 internal static class BoostGui
 {
-    private static readonly ConditionalWeakTable<GameGui, object> Installed = new ConditionalWeakTable<GameGui, object>();
+    private static readonly ConditionalWeakTable<GameGui, InstalledWidgets> Installed = new ConditionalWeakTable<GameGui, InstalledWidgets>();
     private static Texture? _iconTexture;
     private static Sprite? _iconSprite;
+
+    private sealed class InstalledWidgets
+    {
+        public ToggledImageButton Button = null!;
+    }
 
     public static void Patch(Harmony harmony, PatchReport report)
     {
@@ -54,7 +59,7 @@ internal static class BoostGui
     {
         try
         {
-            if (__instance is not CareerGameModeManager && __instance is not CreativeGameModeManager)
+            if (__instance is not CareerGameModeManager && __instance is not CreativeGameModeManager && __instance is not GlobalWarGameModeManager)
             {
                 return;
             }
@@ -67,7 +72,6 @@ internal static class BoostGui
             {
                 return;
             }
-            Installed.Add(game.Gui, new object());
             Install(game);
             ModEntry.Log("GUI installed for " + __instance.GetType().Name);
         }
@@ -100,13 +104,40 @@ internal static class BoostGui
 
     private static CustomInput CreateHotkey()
     {
-        ViKey key = ViKey.K;
         string configured = BoostManager.Cfg.Hotkey;
-        if (!string.IsNullOrWhiteSpace(configured) && Enum.TryParse(configured.Trim(), true, out ViKey parsed))
+        if (!GlobalWarHotkey.TryParse(configured, out ViKey key))
         {
-            key = parsed;
+            throw new InvalidOperationException("BOOST hotkey error: '" + configured + "' is not a valid key name");
         }
         return new CustomInput(InputContexts.SHIP_CONTROL, key);
+    }
+
+    private static string BuildTooltip()
+    {
+        return F("GlobalWar/BoostTooltip", "<b>Super Boost</b>\n\nFlight at enormous speed at the cost of shields and weapons. Hotkey: {0}.", BoostManager.Cfg.Hotkey);
+    }
+
+    internal static void RefreshHotkey()
+    {
+        try
+        {
+            string keyName = BoostManager.Cfg.Hotkey.Trim();
+            int count = 0;
+            foreach (KeyValuePair<GameGui, InstalledWidgets> entry in Installed)
+            {
+                ToggledImageButton button = entry.Value.Button;
+                button.Hotkey = CreateHotkey();
+                string tooltip = BuildTooltip();
+                button.ToolTips.Text = tooltip;
+                button.ToolTips.InputDisabledText = tooltip;
+                count++;
+            }
+            ModEntry.Log("GUI hotkey updated to " + keyName + " (" + count + " gui)");
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("GUI hotkey error: " + ex.GetType().Name + ": " + ex.Message);
+        }
     }
 
     private static string L(string key, string fallback)
@@ -130,10 +161,11 @@ internal static class BoostGui
     {
         ToggledImageButton button = new ToggledImageButton(LoadIcon(), ShipGui.SHIP_COMMAND_SWITCH);
         button.Hotkey = CreateHotkey();
-        string tooltip = F("GlobalWar/BoostTooltip", "<b>Super Boost</b>\n\nFlight at enormous speed at the cost of shields and weapons. Hotkey: {0}.", BoostManager.Cfg.Hotkey);
+        string tooltip = BuildTooltip();
         button.ToolTips.Text = tooltip;
         button.ToolTips.InputDisabledText = tooltip;
         game.Gui.ShipGui.ShipsCard._commandsBox.AddChild(button);
+        Installed.Add(game.Gui, new InstalledWidgets { Button = button });
 
         Label indicator = new Label
         {
