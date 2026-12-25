@@ -8,12 +8,12 @@
 
 ## T1. Модель, миграции и запись конфига (шаг 1)
 - [ ] `src/CosmoteerGlobalWar/GlobalWarState.cs`: `GlobalWarDifficulty`/`GlobalWarPlayMode`, `GlobalWarProfile`, `GlobalWarSaveState`, `GlobalWarStateRules` (дефолты, пресеты 1/2/4 млн, money `Main?100000:0`, валидация, MP-правило), `GlobalWarStateMigrator`, `GlobalWarStateMigrations`, `GlobalWarStateCodec` (schema v1, JSON camelCase + enum строками, диапазон `[1..1]`, `InvalidDataException` на битые/отсутствующие/будущие версии, FNV-1a IntegrityHash).
-- [ ] `src/CosmoteerGlobalWar/BoostConfig.cs`: `GlobalWarConfigIO.Save` (ValidateAll, temp+move, лог `CONFIG saved`), `Load`, `Clone`.
+- [ ] `src/CosmoteerGlobalWar/BoostConfig.cs`: `GlobalWarConfigIO.Save` (ValidateAll + верхняя граница радиуса `<= 100_000_000`, temp+move, лог `CONFIG saved`), `Load`, `Clone`.
 
 ## T2. Юнит-тесты (шаг 2)
 - [ ] `tests/GlobalWar.Tests/GlobalWar.Tests.csproj`: link `GlobalWarState.cs`.
 - [ ] `tests/GlobalWar.Tests/GlobalWarStateTests.cs`: дефолты/Main/Observer/DevShow; roundtrip всех полей и трёх режимов; `schemaVersion` нет/0/-1/99 -> ошибка; битый/отсутствующий профиль; синтетическая миграция 1->2->3; отсутствие шага; MP-правило; валидация радиуса/слотов/денег; IntegrityHash; прод-реестр пуст при v1.
-- [ ] `tests/GlobalWar.Tests/GlobalWarConfigTests.cs`: Save/Load roundtrip; дефолты без файла; невалидные значения -> ошибка; Clone независим.
+- [ ] `tests/GlobalWar.Tests/GlobalWarConfigTests.cs`: Save/Load roundtrip; дефолты без файла; невалидные значения (включая радиус > 100_000_000) -> ошибка; Clone независим.
 - [ ] `pwsh -File scripts/build.ps1`: все тесты зелёные, сборка 0 ошибок.
 
 ## T3. Строки RU/EN (шаг 3)
@@ -30,8 +30,8 @@
 
 ## T6. Форма, настройки, иконка, вкладка (шаг 6)
 - [ ] `Resources/mode_large.png` 196x196 + EmbeddedResource.
-- [ ] `GlobalWarModeConfigGui.cs`: `[SPGameModeConfig("GlobalWarMode", ...)]`, `LargeIcon`, форма (PlayMode/Difficulty/Seed/WorldSize + пресеты и «Из настроек (N м)», блокировка Start при `selected != Limits.WorldRadius`, запись в `globalwar.json` только при явном выборе другого пресета, подсказки), кнопка «Настройки мода», `CreateGame` (без перезаписи размера).
-- [ ] `GlobalWarSettingsGui.cs`: панель 15 полей (таблица плана), `GlobalWarSettingsTab` (состояние `_draft`/`_saved` в полях, `CreateSettingsGui` с `Clear` + построение из `_draft`, `HasChanges`/`RequiresRestart`, `ApplySettings`: `if (!HasChanges()) return;`, ошибки -> `OneButtonDialog` без записи, успех -> Save + ApplyLiveConfig), `RevertSettings` перечитывает файл и перестраивает виджеты; `GlobalWarSettingsDialog` (та же логика, `SettingsRestartHint`, callback в форму).
+- [ ] `GlobalWarModeConfigGui.cs`: `[SPGameModeConfig("GlobalWarMode", ...)]`, `LargeIcon`, форма (PlayMode/Difficulty/Seed/WorldSize: пресеты + варианты `SizeAppliedCustomFmt`/`SizeConfigCustomFmt` для применённого/конфигного радиуса, выбор по умолчанию = применённый радиус, блокировка Start при `selected != Limits.WorldRadius`, запись в `globalwar.json` при выборе != применённого/возврате к применённому, подсказки), кнопка «Настройки мода», `CreateGame` (без перезаписи размера).
+- [ ] `GlobalWarSettingsGui.cs`: панель 15 полей (таблица плана), `GlobalWarSettingsTab` (состояние `_draft`/`_saved` в полях, `CreateSettingsGui` с `Clear` + построение из `_draft`, `HasChanges`/`IsDraftValid`/`RequiresRestart` = `LimitsDifferFromApplied(_saved) || (IsDraftValid && LimitsDifferFromApplied(_draft))`, `ApplySettings`: `if (!HasChanges()) return;`, ошибки -> `OneButtonDialog` без записи, успех -> Save + ApplyLiveConfig), `RevertSettings` перечитывает файл и перестраивает виджеты; `GlobalWarSettingsDialog` (та же логика, `SettingsRestartHint` при валидном черновике/сохранённом конфиге с неприменёнными `Limits.*`, callback в форму).
 - [ ] `GlobalWarModeManager.GetCurrentGameSettingsTab()` -> `new GlobalWarSettingsTab(this)`.
 
 ## T7. Сборка, краш-прогон агента, ручной тест владельца (шаг 7)
