@@ -14,11 +14,13 @@ $target = Join-Path $modsDir $ModFolderName
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 
 # Copy game-mod payload only (no logs/config/cache).
-foreach ($name in @('mod.rules', 'GlobalWar.dll', 'ships', 'strings')) {
+foreach ($name in @('mod.rules', 'GlobalWar.dll', 'A_GlobalWarCore.dll', 'ships', 'strings')) {
     $src = Join-Path $ModSource $name
     if (-not (Test-Path -LiteralPath $src)) { throw "Missing build file/folder: $src" }
     Copy-Item -LiteralPath $src -Destination $target -Recurse -Force
 }
+$staleCore = Join-Path $target 'GlobalWar.Core.dll'
+if (Test-Path -LiteralPath $staleCore) { Remove-Item -LiteralPath $staleCore -Force }
 Write-Output "Installed mod files: $target"
 
 if ($NoSettings) { return }

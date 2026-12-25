@@ -592,7 +592,7 @@ internal static class BoostManager
             state.LoggedOver600 = true;
             ModEntry.Log("LIMIT SPEED>600 ship=" + ShipId(ship) + " v=" + speed.ToString("0.#") + " phase=" + phase + " maxAbsLinearVelocity=" + ship.Physics.PhysicsWrapper.MaxAbsLinearVelocity);
         }
-        if (!state.LoggedOver100km && dist > 100000f)
+        if (!state.LoggedOver100km && dist > 100000f && ship.IsHumanPlayerShip)
         {
             state.LoggedOver100km = true;
             ModEntry.Log("LIMIT DIST>100km ship=" + ShipId(ship) + " dist=" + dist.ToString("0") + " pos=" + PosOf(ship) + " phase=" + phase);

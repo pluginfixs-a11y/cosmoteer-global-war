@@ -34,6 +34,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\GlobalWar.Core\GlobalWar.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Resources\boost_icon.png" Condition="Exists('Resources\boost_icon.png')" LogicalName="GlobalWar.boost_icon.png" />
     <EmbeddedResource Include="Resources\mode_large.png" LogicalName="GlobalWar.mode_large.png" />
   </ItemGroup>

@@ -60,6 +60,7 @@ internal static class Limits
             GlobalWarWorld.WorldRadius = NonGlobalWarRadius;
             ModEntry.Log("LIMIT runtime worldRadius=" + NonGlobalWarRadius + " reason=non-globalwar mode " + __instance.GetType().Name);
         }
+        WorldPatches.ApplyRuntimeRules(globalWarActive: false);
     }
 
     public static void Patch(Harmony harmony, PatchReport report)

@@ -9,6 +9,13 @@ $save = Join-Path $Profile 'save'
 $cache = Join-Path $Profile 'cache'
 New-Item -ItemType Directory -Force -Path $save, $cache | Out-Null
 
+# Cosmoteer loads mod folders only from RootSavePath\Mods (or Steam workshop), so the test
+# profile needs its own copy of the mod to get mod.rules actions and localized strings.
+$modsDst = Join-Path $save 'Mods\globalwar'
+if (Test-Path -LiteralPath $modsDst) { Remove-Item -LiteralPath $modsDst -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $modsDst | Out-Null
+Copy-Item -Path (Join-Path $ModPath '*') -Destination $modsDst -Recurse -Force
+
 $dst = Join-Path $save 'settings.rules'
 if (-not (Test-Path -LiteralPath $OwnerSettings)) {
     throw "Owner settings not found: $OwnerSettings"
@@ -17,7 +24,7 @@ Copy-Item -LiteralPath $OwnerSettings -Destination $dst -Force
 
 $text = Get-Content -LiteralPath $dst -Raw -Encoding UTF8
 $yaml = 'D:/steam/steamapps/workshop/content/799600/3577650065'
-$modFwd = ($ModPath -replace '\\', '/')
+$modFwd = ($modsDst -replace '\\', '/')
 
 $enabledMatch = [regex]::Match($text, '(?s)EnabledMods\s*\[\s*.*?\s*\]')
 if (-not $enabledMatch.Success) { throw "EnabledMods block not found in $dst" }

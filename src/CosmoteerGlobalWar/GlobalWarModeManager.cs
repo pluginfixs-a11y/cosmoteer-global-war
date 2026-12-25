@@ -14,6 +14,7 @@ using Cosmoteer.Modes;
 using Cosmoteer.Modes.Career;
 using Cosmoteer.Ships;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.World;
 using Halfling;
 using Halfling.Geometry;
 using Halfling.Gui;
@@ -60,7 +61,13 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         {
             try
             {
-                State = GlobalWarStateCodec.Deserialize(StateJson);
+                State = GlobalWarStateCodec.Deserialize(StateJson, out int originalSchemaVersion);
+                if (originalSchemaVersion < GlobalWarStateCodec.CurrentSchemaVersion)
+                {
+                    ModEntry.Log("STATE migrated v" + originalSchemaVersion + "->v" + GlobalWarStateCodec.CurrentSchemaVersion
+                        + " world=" + (State.World != null ? "generated" : "missing")
+                        + " spawn=" + (State.WorldSpawned ? "true" : "false"));
+                }
             }
             catch (Exception ex)
             {
@@ -99,12 +106,23 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public override void FinishInitNewGame()
     {
+        WorldPatches.ApplyRuntimeRules(globalWarActive: true);
         base.FinishInitNewGame();
+        if (!State.WorldSpawned)
+        {
+            WorldSpawner.Spawn(Game, State);
+            State.WorldSpawned = true;
+        }
         if (State.PlayMode == GlobalWarPlayMode.Observer)
         {
             Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true).Money = 0;
             State.Profile.Money = 0;
+            if (Game.Sim != null)
+            {
+                Game.Sim.Camera.WorldLocation = HomeSpawnVector();
+            }
             ModEntry.Log("OBSERVER mode: no player ship");
+            WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
             return;
         }
         Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true).Money = State.Profile.Money;
@@ -113,6 +131,16 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         {
             ModEntry.Log("DEV SHOW (skeleton): world/fleets in stages 4-7/12c");
         }
+        WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
+    }
+
+    private Vector2 HomeSpawnVector()
+    {
+        if (State.World == null)
+        {
+            throw new InvalidDataException("State.World is null");
+        }
+        return new Vector2(State.World.HomeSpawn.X, State.World.HomeSpawn.Y);
     }
 
     private void SpawnStarterShip()
@@ -125,7 +153,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         ShipFile shipFile = starters[2].Ship;
         string shipName = shipFile.ShipName;
         byte[] bytes = Ship.LoadBytes(shipFile.FilePath);
-        Vector2 spawnPoint = Vector2.Zero;
+        Vector2 spawnPoint = HomeSpawnVector();
         using (Sim.Stasis.ForceSpawnsNear(spawnPoint))
         {
             Ship ship = Ship.Load(bytes, shipName, 0, blueprintsOnly: false, centerOnZero: false, spawnWithCrew: true, initializeToMax: false, builtByPlayer: true, Sim.Rand.UInt64());
@@ -182,9 +210,33 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public override void OnGameStarting(bool loaded)
     {
+        WorldPatches.ApplyRuntimeRules(globalWarActive: true);
         RepairLegacySimMode();
         base.OnGameStarting(loaded);
+        if (Game.Sim != null)
+        {
+            WorldPatches.PathfinderSelfCheck(Game.Sim, State.WorldRadiusMeters);
+            if (loaded)
+            {
+                if (!State.WorldSpawned)
+                {
+                    ModEntry.Log("WORLD legacy spawn skipped (world model only) radius=" + State.WorldRadiusMeters.ToString("0", CultureInfo.InvariantCulture)
+                        + " doodads=" + Game.Sim.Doodads.Count + " ships=" + Game.Sim.Ships.Count);
+                }
+                else
+                {
+                    ModEntry.Log("WORLD loaded radius=" + State.WorldRadiusMeters.ToString("0", CultureInfo.InvariantCulture)
+                        + " doodads=" + Game.Sim.Doodads.Count
+                        + " ships=" + Game.Sim.Ships.Count
+                        + " sectors=" + (State.World != null ? State.World.Sectors.Count : 0));
+                }
+            }
+        }
         SyncProfileFromGame();
+        if (loaded && State.WorldSpawned)
+        {
+            WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
+        }
         ModEntry.Log("MODE START loaded=" + loaded
             + " mode=" + State.PlayMode
             + " seed=" + State.Seed
@@ -195,12 +247,53 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     public override void CreateModeSpecificGui()
     {
         base.CreateModeSpecificGui();
+        WarMapBasicGui.Install(Game);
     }
 
     public override void Update()
     {
         base.Update();
         SyncProfileFromGame();
+        WorldPerfProbe.Tick(Game);
+        UpdateWorldVisibility();
+    }
+
+    private double _lastVisibilityUpdateSeconds = -1000.0;
+
+    private void UpdateWorldVisibility()
+    {
+        if (Game == null || Game.Sim == null || State.World == null)
+        {
+            return;
+        }
+        WorldModel world = State.World;
+        double now = Game.Sim.LogicalTime.Seconds;
+        if (now - _lastVisibilityUpdateSeconds < 1.0)
+        {
+            return;
+        }
+        _lastVisibilityUpdateSeconds = now;
+        Vector2 observer;
+        if (State.PlayMode == GlobalWarPlayMode.Observer)
+        {
+            observer = Game.Sim.Camera.WorldLocation;
+        }
+        else
+        {
+            observer = Game.Sim.Camera.WorldLocation;
+            foreach (Ship ship in Game.Sim.Ships)
+            {
+                if (ship.IsLocalPlayerShip)
+                {
+                    observer = ship.WorldCenter;
+                    break;
+                }
+            }
+        }
+        HexSectors.UpdatePlayerVisibility(
+            world,
+            new GlobalWar.Core.World.WorldVector2(observer.X, observer.Y),
+            0.12f * world.RadiusMeters);
     }
 
     private void SyncProfileFromGame()

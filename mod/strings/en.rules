@@ -1,3 +1,6 @@
+__Name = "English"
+__DebugOnly = false
+
 Parts
 {
 	GlobalWarSuperEngine = "Super Engine"
@@ -21,9 +24,9 @@ GlobalWar
 	DifficultyHard = "Hardcore"
 	WorldSizeLabel = "World size"
 	WorldSizeTip = "World size is chosen when creating a war and fixed in the save."
-	SizeCompact = "Small (500 000 m)"
-	SizeStandard = "Normal (1 000 000 m)"
-	SizeLarge = "Large (1 500 000 m)"
+	SizeCompact = "Small (300 000 m)"
+	SizeStandard = "Normal (425 000 m)"
+	SizeLarge = "Large (600 000 m)"
 	WorldSizeFixedHint = "World size is fixed when the war is created and does not change in an existing save."
 	PlayModeLabel = "Mode"
 	PlayModeTip = "Main war, observer or dev show for tests. Observer and dev show are available in single-player only."
@@ -39,6 +42,10 @@ GlobalWar
 	SettingsRestartHint = "Speed limit change takes effect after restarting the game."
 	SettingsInvalidFmt = "Settings were not saved: {0}"
 	SettingsHotkeyInvalidFmt = "unknown key: {0}"
+	MapButton = "War map"
+	MapTitle = "War map"
+	MapClose = "Close"
+	MapLegend = "Blue and red sectors: coalition control. Yellow: contested. Dark: fog of war. White marker: your ship."
 
 	Settings
 	{
@@ -72,3 +79,4 @@ GlobalWar
 		ForceUnlimitedTip = "Disable the vanilla ship linear speed cap. Applies after restarting the game."
 	}
 }
+

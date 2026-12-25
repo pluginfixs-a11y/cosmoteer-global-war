@@ -9,7 +9,7 @@ namespace GlobalWar.Tests;
 
 public class GlobalWarStateTests
 {
-    private static GlobalWarSaveState NewMain() => GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 1_000_000f, GlobalWarPlayMode.Main);
+    private static GlobalWarSaveState NewMain() => GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 425_000f, GlobalWarPlayMode.Main);
 
     private static JsonObject ToNode(GlobalWarSaveState state) => (JsonObject)JsonNode.Parse(GlobalWarStateCodec.Serialize(state))!;
 
@@ -17,10 +17,14 @@ public class GlobalWarStateTests
     public void CreateNew_Main_HasExpectedDefaults()
     {
         var state = NewMain();
-        Assert.Equal(1, state.SchemaVersion);
+        Assert.Equal(2, state.SchemaVersion);
         Assert.Equal(123456789UL, state.Seed);
         Assert.Equal(GlobalWarDifficulty.NormalPlus, state.Difficulty);
-        Assert.Equal(1_000_000f, state.WorldRadiusMeters);
+        Assert.Equal(425_000f, state.WorldRadiusMeters);
+        Assert.NotNull(state.World);
+        Assert.Equal(123456789UL, state.World!.Seed);
+        Assert.Equal(425_000f, state.World.RadiusMeters);
+        Assert.False(state.WorldSpawned);
         Assert.Equal(GlobalWarPlayMode.Main, state.PlayMode);
         Assert.NotNull(state.Profile);
         Assert.Equal(0, state.Profile.Owner);
@@ -34,10 +38,12 @@ public class GlobalWarStateTests
     [Fact]
     public void WorldSizeDefaultsAndPresets_MatchOwnerDecision()
     {
-        Assert.Equal(1_000_000f, GlobalWarStateRules.DefaultWorldRadiusMeters);
-        Assert.Equal(new[] { 500_000f, 1_000_000f, 1_500_000f }, GlobalWarStateRules.WorldRadiusPresets);
+        Assert.Equal(425_000f, GlobalWarStateRules.DefaultWorldRadiusMeters);
+        Assert.Equal(new[] { 300_000f, 425_000f, 600_000f }, GlobalWarStateRules.WorldRadiusPresets);
+        Assert.Empty(GlobalWarStateRules.ValidateRadius(100_000f));
         Assert.Empty(GlobalWarStateRules.ValidateRadius(2_000_000f));
         Assert.Empty(GlobalWarStateRules.ValidateRadius(4_000_000f));
+        Assert.NotEmpty(GlobalWarStateRules.ValidateRadius(99_999f));
     }
 
     [Theory]
@@ -57,7 +63,7 @@ public class GlobalWarStateTests
     {
         Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, (GlobalWarDifficulty)99, 2_000_000f, GlobalWarPlayMode.Main));
         Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, 2_000_000f, (GlobalWarPlayMode)99));
-        Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, 100_000f, GlobalWarPlayMode.Main));
+        Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, 99_999f, GlobalWarPlayMode.Main));
         Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, 100_000_008f, GlobalWarPlayMode.Main));
         Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, float.NaN, GlobalWarPlayMode.Main));
         Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, float.PositiveInfinity, GlobalWarPlayMode.Main));
@@ -76,7 +82,8 @@ public class GlobalWarStateTests
             state.Profile.FleetSlots = 4;
 
             string json = GlobalWarStateCodec.Serialize(state);
-            Assert.Contains("\"schemaVersion\": 1", json);
+            Assert.Contains("\"schemaVersion\": 2", json);
+            Assert.Contains("\"world\":", json);
             Assert.Contains("\"difficulty\": \"hard\"", json);
             Assert.Contains("\"playMode\": \"" + mode.ToString().Substring(0, 1).ToLowerInvariant() + mode.ToString().Substring(1) + "\"", json);
 
@@ -176,7 +183,8 @@ public class GlobalWarStateTests
     }
 
     [Theory]
-    [InlineData(100_000f, false)]
+    [InlineData(99_999f, false)]
+    [InlineData(100_000f, true)]
     [InlineData(100_000.1f, true)]
     [InlineData(2_000_000f, true)]
     [InlineData(100_000_000f, true)]
@@ -222,13 +230,23 @@ public class GlobalWarStateTests
     }
 
     [Fact]
-    public void Production_Migrations_EmptyAtSchemaV1()
+    public void Production_Migrations_SchemaV2ContainsV1Step()
     {
-        Assert.Equal(1, GlobalWarStateCodec.CurrentSchemaVersion);
-        Assert.Empty(GlobalWarStateMigrations.Steps);
-        var state = NewMain();
-        var loaded = GlobalWarStateCodec.Deserialize(GlobalWarStateCodec.Serialize(state));
+        Assert.Equal(2, GlobalWarStateCodec.CurrentSchemaVersion);
+        Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(1));
+
+        JsonObject v1 = ToNode(NewMain());
+        v1["schemaVersion"] = 1;
+        v1.Remove("world");
+        v1.Remove("worldSpawned");
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v1.ToJsonString());
         Assert.Equal(123456789UL, loaded.Seed);
+        Assert.Equal(425_000f, loaded.WorldRadiusMeters);
+        Assert.NotNull(loaded.World);
+        Assert.Equal(123456789UL, loaded.World!.Seed);
+        Assert.Equal(425_000f, loaded.World.RadiusMeters);
+        Assert.False(loaded.WorldSpawned);
+        Assert.Equal(100_000, loaded.Profile.Money);
     }
 
     [Fact]
@@ -243,7 +261,7 @@ public class GlobalWarStateTests
     }
 
     [Fact]
-    public void IntegrityHash_IsStable_AndSensitiveToEveryField()
+    public void IntegrityHash_IsStable_AndSensitiveToStaticWorldFields()
     {
         var state = NewMain();
         int baseline = GlobalWarStateCodec.IntegrityHash(state);
@@ -255,11 +273,8 @@ public class GlobalWarStateTests
             s => s.Difficulty = GlobalWarDifficulty.Easy,
             s => s.WorldRadiusMeters = 4_000_000f,
             s => s.PlayMode = GlobalWarPlayMode.Observer,
-            s => s.Profile.Owner = 1,
-            s => s.Profile.Money = s.Profile.Money + 1,
-            s => s.Profile.Reputation = 1,
-            s => s.Profile.ShipSlots = 2,
-            s => s.Profile.FleetSlots = 2
+            s => s.WorldSpawned = true,
+            s => s.World!.Seed = s.World.Seed + 1
         };
         foreach (Action<GlobalWarSaveState> mutate in mutations)
         {
@@ -267,5 +282,19 @@ public class GlobalWarStateTests
             mutate(copy);
             Assert.NotEqual(baseline, GlobalWarStateCodec.IntegrityHash(copy));
         }
+    }
+
+    [Fact]
+    public void IntegrityHash_IgnoresLocalProfileMirror()
+    {
+        var state = NewMain();
+        int baseline = GlobalWarStateCodec.IntegrityHash(state);
+        var copy = GlobalWarStateCodec.Deserialize(GlobalWarStateCodec.Serialize(state));
+        copy.Profile.Owner = 1;
+        copy.Profile.Money = 999_999;
+        copy.Profile.Reputation = 50;
+        copy.Profile.ShipSlots = 4;
+        copy.Profile.FleetSlots = 4;
+        Assert.Equal(baseline, GlobalWarStateCodec.IntegrityHash(copy));
     }
 }

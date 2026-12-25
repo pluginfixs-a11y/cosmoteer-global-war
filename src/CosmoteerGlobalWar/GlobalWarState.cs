@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.World;
 
 namespace GlobalWar;
 
@@ -38,6 +39,8 @@ public sealed class GlobalWarSaveState
     public float WorldRadiusMeters { get; set; } = GlobalWarStateRules.DefaultWorldRadiusMeters;
     public GlobalWarPlayMode PlayMode { get; set; } = GlobalWarPlayMode.Main;
     public GlobalWarProfile Profile { get; set; } = new GlobalWarProfile();
+    public WorldModel? World { get; set; }
+    public bool WorldSpawned { get; set; }
 }
 
 public static class GlobalWarStateRules
@@ -48,12 +51,25 @@ public static class GlobalWarStateRules
     public const int DefaultFleetSlots = 1;
     public const float MinWorldRadiusMeters = 100_000f;
     public const float MaxWorldRadiusMeters = 100_000_000f;
-    public const float DefaultWorldRadiusMeters = 1_000_000f;
+    public const float DefaultWorldRadiusMeters = 425_000f;
 
-    public static readonly float[] WorldRadiusPresets = { 500_000f, 1_000_000f, 1_500_000f };
+    public static readonly float[] WorldRadiusPresets = { 300_000f, 425_000f, 600_000f };
 
     public static GlobalWarSaveState CreateNew(ulong seed, GlobalWarDifficulty difficulty, float worldRadiusMeters, GlobalWarPlayMode playMode)
     {
+        if (!Enum.IsDefined(typeof(GlobalWarDifficulty), difficulty))
+        {
+            throw new ArgumentException("Unknown difficulty: " + difficulty, nameof(difficulty));
+        }
+        if (!Enum.IsDefined(typeof(GlobalWarPlayMode), playMode))
+        {
+            throw new ArgumentException("Unknown play mode: " + playMode, nameof(playMode));
+        }
+        var radiusErrors = ValidateRadius(worldRadiusMeters);
+        if (radiusErrors.Count > 0)
+        {
+            throw new ArgumentException("Invalid world radius: " + string.Join("; ", radiusErrors), nameof(worldRadiusMeters));
+        }
         var state = new GlobalWarSaveState
         {
             SchemaVersion = GlobalWarStateCodec.CurrentSchemaVersion,
@@ -68,7 +84,9 @@ public static class GlobalWarStateRules
                 Reputation = DefaultReputation,
                 ShipSlots = DefaultShipSlots,
                 FleetSlots = DefaultFleetSlots
-            }
+            },
+            World = WorldGenerator.Generate(seed, worldRadiusMeters),
+            WorldSpawned = false
         };
         var errors = ValidateState(state);
         if (errors.Count > 0)
@@ -81,9 +99,9 @@ public static class GlobalWarStateRules
     public static List<string> ValidateRadius(float radius)
     {
         var errors = new List<string>();
-        if (float.IsNaN(radius) || float.IsInfinity(radius) || radius <= MinWorldRadiusMeters || radius > MaxWorldRadiusMeters)
+        if (float.IsNaN(radius) || float.IsInfinity(radius) || radius < MinWorldRadiusMeters || radius > MaxWorldRadiusMeters)
         {
-            errors.Add("worldRadiusMeters must be a finite number > " + MinWorldRadiusMeters + " and <= " + MaxWorldRadiusMeters);
+            errors.Add("worldRadiusMeters must be a finite number >= " + MinWorldRadiusMeters + " and <= " + MaxWorldRadiusMeters);
         }
         return errors;
     }
@@ -109,6 +127,25 @@ public static class GlobalWarStateRules
             errors.Add("playMode is not a valid value: " + state.PlayMode);
         }
         errors.AddRange(ValidateRadius(state.WorldRadiusMeters));
+        if (state.World == null)
+        {
+            errors.Add("world is null");
+        }
+        else
+        {
+            if (state.World.Seed != state.Seed)
+            {
+                errors.Add("world.seed " + state.World.Seed + " does not match state.seed " + state.Seed);
+            }
+            if (MathF.Abs(state.World.RadiusMeters - state.WorldRadiusMeters) > MathF.Max(1f, state.WorldRadiusMeters * 1e-5f))
+            {
+                errors.Add("world.radiusMeters " + state.World.RadiusMeters + " does not match state.worldRadiusMeters " + state.WorldRadiusMeters);
+            }
+            foreach (string error in WorldGenerator.Validate(state.World, requireSectors: true, requireRadar: true))
+            {
+                errors.Add("world: " + error);
+            }
+        }
         if (state.Profile == null)
         {
             errors.Add("profile is null");
@@ -168,16 +205,63 @@ public static class GlobalWarStateMigrator
 
 public static class GlobalWarStateMigrations
 {
-    // Schema v1 is the initial state format of stage 3. When the schema changes, add a step
-    // version -> version + 1 here and bump GlobalWarStateCodec.CurrentSchemaVersion.
-    public static readonly IReadOnlyDictionary<int, Action<JsonObject>> Steps = new Dictionary<int, Action<JsonObject>>();
+    public static readonly IReadOnlyDictionary<int, Action<JsonObject>> Steps = new Dictionary<int, Action<JsonObject>>
+    {
+        [1] = MigrateV1ToV2
+    };
+
+    private static void MigrateV1ToV2(JsonObject root)
+    {
+        if (!TryGetULong(root, "seed", out ulong seed))
+        {
+            throw new InvalidDataException("State JSON v1 migration missing integer 'seed'");
+        }
+        if (!TryGetFloat(root, "worldRadiusMeters", out float radius))
+        {
+            throw new InvalidDataException("State JSON v1 migration missing number 'worldRadiusMeters'");
+        }
+        WorldModel world = WorldGenerator.Generate(seed, radius);
+        JsonNode? worldNode = JsonNode.Parse(WorldGenerator.CanonicalJson(world));
+        root["world"] = worldNode;
+        root["worldSpawned"] = false;
+    }
+
+    private static bool TryGetULong(JsonObject root, string name, out ulong value)
+    {
+        value = 0;
+        if (!root.TryGetPropertyValue(name, out JsonNode? node) || node is not JsonValue jsonValue)
+        {
+            return false;
+        }
+        return jsonValue.TryGetValue(out value);
+    }
+
+    private static bool TryGetFloat(JsonObject root, string name, out float value)
+    {
+        value = 0f;
+        if (!root.TryGetPropertyValue(name, out JsonNode? node) || node is not JsonValue jsonValue)
+        {
+            return false;
+        }
+        if (jsonValue.TryGetValue(out double d))
+        {
+            value = (float)d;
+            return true;
+        }
+        if (jsonValue.TryGetValue(out float f))
+        {
+            value = f;
+            return true;
+        }
+        return false;
+    }
 }
 
 public static class GlobalWarStateCodec
 {
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
-    private static readonly string[] RequiredTopLevel = { "schemaVersion", "seed", "difficulty", "worldRadiusMeters", "playMode", "profile" };
+    private static readonly string[] RequiredTopLevel = { "schemaVersion", "seed", "difficulty", "worldRadiusMeters", "playMode", "profile", "world", "worldSpawned" };
     private static readonly string[] RequiredProfile = { "owner", "money", "reputation", "shipSlots", "fleetSlots" };
 
     private static readonly JsonSerializerOptions JsonOptions = CreateOptions();
@@ -210,6 +294,11 @@ public static class GlobalWarStateCodec
 
     public static GlobalWarSaveState Deserialize(string? json)
     {
+        return Deserialize(json, out _);
+    }
+
+    public static GlobalWarSaveState Deserialize(string? json, out int originalSchemaVersion)
+    {
         if (string.IsNullOrWhiteSpace(json))
         {
             throw new InvalidDataException("State JSON is empty");
@@ -219,6 +308,7 @@ public static class GlobalWarStateCodec
         {
             throw new InvalidDataException("State JSON missing integer 'schemaVersion'");
         }
+        originalSchemaVersion = version;
         if (version < GlobalWarStateMigrator.FirstSchemaVersion)
         {
             throw new InvalidDataException("Unsupported schema version: " + version);
@@ -227,7 +317,8 @@ public static class GlobalWarStateCodec
         {
             throw new InvalidDataException("State schema version " + version + " is newer than supported " + CurrentSchemaVersion);
         }
-        if (version < CurrentSchemaVersion)
+        bool migrated = version < CurrentSchemaVersion;
+        if (migrated)
         {
             GlobalWarStateMigrator.Migrate(root, version, CurrentSchemaVersion, GlobalWarStateMigrations.Steps);
         }
@@ -263,12 +354,10 @@ public static class GlobalWarStateCodec
         hash = Mix(hash, (int)state.Difficulty);
         hash = Mix(hash, BitConverter.SingleToInt32Bits(state.WorldRadiusMeters));
         hash = Mix(hash, (int)state.PlayMode);
-        GlobalWarProfile? profile = state.Profile;
-        hash = Mix(hash, profile?.Owner ?? -1);
-        hash = Mix(hash, profile?.Money ?? -1);
-        hash = Mix(hash, profile?.Reputation ?? int.MinValue);
-        hash = Mix(hash, profile?.ShipSlots ?? -1);
-        hash = Mix(hash, profile?.FleetSlots ?? -1);
+        // Profile (money, owner, reputation, slots) is a per-player mirror of PlayerState and is already
+        // covered by GameRoot.GetIntegrityHash; mixing it here desyncs peers with different wallets.
+        hash = Mix(hash, state.World == null ? 0 : WorldGenerator.StaticHash(state.World));
+        hash = Mix(hash, state.WorldSpawned ? 1 : 0);
         return unchecked((int)hash);
     }
 

@@ -12,6 +12,9 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\GlobalWar.Core\GlobalWar.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="..\..\src\CosmoteerGlobalWar\BoostConfig.cs" Link="BoostConfig.cs" />
     <Compile Include="..\..\src\CosmoteerGlobalWar\BoostMath.cs" Link="BoostMath.cs" />
     <Compile Include="..\..\src\CosmoteerGlobalWar\GlobalWarState.cs" Link="GlobalWarState.cs" />

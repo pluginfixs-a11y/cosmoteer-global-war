@@ -97,3 +97,9 @@
 - Загрузка старого сейва владельца (копия `Quick-Save 2026-12-25_21-06-40.savedgame` в изолированный профиль, 21:43): в `ModsSyncDialog` выбран «Пропустить»; лог `LIMIT runtime worldRadius=2000000 reason=load save`, `MODE loaded ... worldRadius=2000000`, `SIM legacy mode repaired: old=SimModeManager new=GlobalWarSimModeManager`, `MODE START loaded=True ...`; игровой лог `Loaded game named ... 21-06-40`, Exception/NullReference нет, процесс отвечает. Старый сейв загружается со своим радиусом 2 000 000.
 - Остаётся владельцу после установки сборки 21:54: проверить загрузку своих сейвов (Main/Observer/DevShow, сделанных до исправления, и новых), три пресета размера в форме, отсутствие HUD профиля, вкладку настроек без поля WorldRadius. Сейв без мода отдельно не проверялся.
 
+## 10. Этап 4: мир и схема v2 (25.12.2026)
+
+- Правка размеров мира 25.12.2026 22:03: пресеты 300 000 / 425 000 / 600 000 м (дефолт 425 000), `ValidateRadius` принимает `>= 100_000` (фоллбэк 100 км); старые сейвы с 500k/1M/1.5M/2M/4M валидны.
+- Схема состояния поднята до v2: добавлены `world` (`WorldModel` из `GlobalWar.Core`) и `worldSpawned`; миграция v1->v2 генерирует мир и ставит `worldSpawned=false` (старый сейв не спавнит объекты, только модель). `Completion`/`IntegrityHash` включает `StaticHash` мира без тумана/радара.
+- Сборка мода теперь из двух DLL: `A_GlobalWarCore.dll` (Core, грузится первой по имени) и `GlobalWar.dll`; `install-mod.ps1` копирует обе. Подробности мира, спавна, pathfinder, FPS, секторов, карты и радара - `docs/Tech_World.md`.
+
