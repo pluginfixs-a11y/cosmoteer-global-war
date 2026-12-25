@@ -12,10 +12,10 @@
 - База (числа, конфиг, проверено/не проверено, чеклист): `docs/Tech_Base.md`.
 
 ## Текущее состояние (25.12.2026)
-База установлена в профиль владельца (`Saved Games/Cosmoteer/76561199240971302/Mods/globalwar`); сборка 18:11 загрузилась без крашей (`BOOT ok`, `PATCHES applied=14 failed=0`, `GUI installed`).
+База установлена в профиль владельца (`Saved Games/Cosmoteer/76561199240971302/Mods/globalwar`); сборка 18:47 загрузилась без крашей (`BOOT ok`, `PATCHES applied=14 failed=0`, `GUI installed`).
 - Стена 2 000 000 м (2+1 замена `100000f` + prefix камеры), скорость `MaxAbsLinearVelocity = Infinity`, `MaxBorders` ±500. Проверено: >600 м/с (601.1 на x5, пик 944.4 на x7); >100 км, камера/pathfinder не проверены (макс. 49.3 км).
 - Разгон: зарядка 10 с (drag x8, target 0.5), Active x5 (+1.0/сверх-двигатель, потолок 10, масса 3000-30000 т scale 1.0-0.5), Recovery 7.5-15 с, кулдауна нет. K (`Boost.Hotkey`), B = редактор; тепло/расплав удалены из рантайма (идея).
-- Тяга не множится (`ThrustFactor=1`), drag `1/target^3`; обычное ускорение ~62 м/с^2, предельная скорость Model-S 125.8 м/с. HUD только в Charging/Active/Recovery; тултип кнопки «Сверх-разгон» с описанием показывается всегда (требование владельца 25.12.2026), иконка без тёмного фона.
+- Тяга не множится (`ThrustFactor=1`), drag `1/target^3`; обычное ускорение ~62 м/с^2, предельная скорость Model-S 125.8 м/с. HUD (статус+полоса) только в Charging и Recovery; в Active плашки нет, кнопка выбрана; в Idle скрыто (требование владельца 25.12.2026). Тултип кнопки «Сверх-разгон» с описанием показывается всегда, иконка без тёмного фона.
 - Recovery: активное торможение `velocity = BrakeVelocity * exp(-rate*t)` до 1% скорости, drag отключён (factor 0), thrusters пропускают `ApplyForce` в Recovery; flight assist в Charging/Active доворачивает вектор скорости к точке `MoveCommand` (tau 0.35 с, до 1 рад/с).
 - Авто-торможение (`BoostAutoCancel.Decide`): в Charging/Active по `MoveCommand` с точкой и `dist <= max(arriveRadius, BrakeDistance(speed, RecoveryDuration))` -> Recovery (без порога выравнивания); Active в точке назначения на скорости <=1 -> `CancelToIdle`; без MoveCommand авто-отмены нет (ручная отмена K). Новая логика торможения в полёте не проверялась (проверяет владелец, агент - только краши).
 - Деталь `globalwar.super_engine` (наследует `base_med_part_terran_overclock.rules`), цена 60 steel/40 coil/10 tritanium/5 hyperium, ThrusterForce 1500, MaxHealth 5000, ProhibitBelow 18; 2 шт. -> x7.

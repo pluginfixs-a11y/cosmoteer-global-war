@@ -246,6 +246,16 @@ internal static class BoostGui
         }
 
         double now = (double)game.Sim.LogicalTime;
+        button.IsSelected = phase == BoostPhase.Charging || phase == BoostPhase.Active;
+        if (phase == BoostPhase.Active)
+        {
+            // Active: no persistent banner; speed and the selected button are enough.
+            indicator.Text = "";
+            bar.SelfActive = false;
+            bar.Value = 0f;
+            return;
+        }
+
         string status;
         float barValue;
         bool good = true;
@@ -255,11 +265,6 @@ internal static class BoostGui
             status = F("GlobalWar/BoostCharging", "BOOST: CHARGING {0:0} s", remaining);
             barValue = (float)state.Timers.PhaseFraction(now);
         }
-        else if (phase == BoostPhase.Active)
-        {
-            status = F("GlobalWar/BoostActive", "BOOST ACTIVE x{0:0.0}", state!.Timers.Multiplier);
-            barValue = 1f;
-        }
         else
         {
             double remaining = Math.Max(0.0, state!.Timers.RecoveryDuration - (now - state.Timers.PhaseStart));
@@ -267,8 +272,6 @@ internal static class BoostGui
             barValue = (float)state.Timers.PhaseFraction(now);
             good = false;
         }
-
-        button.IsSelected = phase == BoostPhase.Charging || phase == BoostPhase.Active;
         indicator.Text = status;
         indicator.TextRenderer.Color = good ? WidgetRules.Instance.GoodTextColor : WidgetRules.Instance.BadTextColor;
         bar.SelfActive = true;

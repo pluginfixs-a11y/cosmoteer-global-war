@@ -8,7 +8,6 @@ Parts
 GlobalWar
 {
 	BoostCharging = "BOOST: CHARGING {0:0} s"
-	BoostActive = "BOOST ACTIVE x{0:0.0}"
 	BoostRecovery = "BOOST: BRAKING {0:0} s"
 	BoostTooltip = "<b>Super Boost</b>\n\nFlight at enormous speed at the cost of shields and weapons. Hotkey: {0}."
 }
