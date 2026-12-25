@@ -15,7 +15,7 @@ public class BoostMathTests
     {
         var cfg = new GlobalWarConfig();
         Assert.Empty(GlobalWarConfigIO.ValidateAll(cfg));
-        Assert.Equal(2_000_000f, cfg.Limits.WorldRadiusMeters);
+        Assert.True(cfg.Limits.ForceUnlimitedLinearVelocity);
     }
 
     [Fact]

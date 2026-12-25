@@ -13,9 +13,6 @@ public sealed class GlobalWarConfig
 
 public sealed class LimitsConfig
 {
-    /// <summary>World radius in meters. Vanilla wall is 100000 m; default is 20x that.</summary>
-    public float WorldRadiusMeters { get; set; } = 2_000_000f;
-
     /// <summary>Force unlimited linear velocity on ship physics bodies.</summary>
     public bool ForceUnlimitedLinearVelocity { get; set; } = true;
 }
@@ -140,13 +137,6 @@ public static class GlobalWarConfigIO
         if (config.Limits == null)
         {
             errors.Add("Limits section missing");
-        }
-        else
-        {
-            if (!(config.Limits.WorldRadiusMeters > 100_000f) || config.Limits.WorldRadiusMeters > 100_000_000f || float.IsInfinity(config.Limits.WorldRadiusMeters) || float.IsNaN(config.Limits.WorldRadiusMeters))
-            {
-                errors.Add("Limits.WorldRadiusMeters must be a finite number > 100000 and <= 100000000");
-            }
         }
         if (config.Boost == null)
         {

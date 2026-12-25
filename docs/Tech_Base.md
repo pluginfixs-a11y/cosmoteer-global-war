@@ -4,7 +4,7 @@
 
 ## Что реализовано
 
-- Лимиты мира: стена радиуса 2 000 000 м (2 замены `100000f` в `SimShipsManager.FixedUpdate` + 1 в `PathfinderState.IsPassable`, prefix `SimRoot.ClampWorldViewLoc` для камеры).
+- Лимиты мира: стена читает runtime-поле `GlobalWarWorld.WorldRadius` (2 замены `ldc.r4 100000f` -> `ldsfld` в `SimShipsManager.FixedUpdate` + 1 в `PathfinderState.IsPassable`, prefix `SimRoot.ClampWorldViewLoc` для камеры). Вне режима «Глобальная война» радиус 2 000 000 м; в режиме «Глобальная война» радиус из сейва (500 000 / 1 000 000 / 1 500 000 м, дефолт 1 000 000) ставится при new/load, postfix `GameModeManager.OnGameStarting` возвращает 2 000 000 для остальных режимов.
 - Лимит скорости: `ShipPhysics.MaxAbsLinearVelocity = Infinity` (патч конструктора), `MaxBorders` ±500 в `mod/mod.rules`.
 - Сверх-разгон (`BoostManager`, `BoostMath`, `BoostPatches`, `BoostGui`, `BoostNetwork`):
   - фазы: `Idle -> Charging (10 с) -> Active (без ограничения по времени) -> Recovery (7.5-15 с) -> Idle`; кулдауна нет;
@@ -27,7 +27,7 @@
 
 | Параметр | Значение |
 |---|---|
-| `Limits.WorldRadiusMeters` | 2 000 000 |
+| Радиус мира | вне GlobalWar 2 000 000; в GlobalWar из сейва: 500 000 / 1 000 000 / 1 500 000, дефолт 1 000 000 (в `globalwar.json` не хранится) |
 | `Limits.ForceUnlimitedLinearVelocity` | true |
 | `Boost.ChargeSeconds` | 10 |
 | `Boost.BaseMultiplier` | 5 |
@@ -59,7 +59,7 @@
 
 Лог мода: `Saved Games/Cosmoteer/76561199240971302/Mods/globalwar/global-war.log`.
 
-- Загрузка мода (последняя сборка 18:11): `PATCH boost.Thruster.ApplyForce ok`, `PATCHES applied=14 failed=0`, `BOOT ok: all required patches applied` (18:11:48); 18:12:05 `GUI installed for CareerGameModeManager`; сейв загружен, игра без краша (`D:\Temp\gw_final.png`). Скриншот `D:\Temp\gw_tooltip3.png` (18:07, текст с тех пор не менялся): кнопка без тёмного фона, тултип «Сверх-разгон» с коротким описанием и подставленной горячей клавишей K.
+- Загрузка мода (историческая сборка базы 18:11; актуальная 21:54 — 15 патчей, 42 теста, см. `docs/Tech_Mode.md` §9): `PATCH boost.Thruster.ApplyForce ok`, `PATCHES applied=14 failed=0`, `BOOT ok: all required patches applied` (18:11:48); 18:12:05 `GUI installed for CareerGameModeManager`; сейв загружен, игра без краша (`D:\Temp\gw_final.png`). Скриншот `D:\Temp\gw_tooltip3.png` (18:07, текст с тех пор не менялся): кнопка без тёмного фона, тултип «Сверх-разгон» с коротким описанием и подставленной горячей клавишей K.
 - HUD и управление (сборка 17:19, проверено до фикса торможения): Idle - HUD пуст, Charging/Active/Recovery показывали статус и полосу без строк про щиты/оружие; K и кнопка включают разгон, B открывает редактор без toggle разгона, H очищает `MoveCommand`. С 18:47 плашка в Active скрыта (требование владельца 25.12.2026), кнопка в Active остаётся выбранной.
 - Ускорение (Model-S, 70.7 т): обычный разгон 6.3 -> 67.0 м/с за ~0.97 с (~62 м/с^2), предельная скорость 125.8 м/с. Active x5: 46.8 -> 195.4 м/с за 1 с (dv 148.6), `thrustFactor=1 dragFactor=0.008` (17:28:26-27); старый билд с умножением тяги давал 23.1 -> 267.3 м/с (dv 244).
 - Лимит скорости >600 м/с: 17:28:31 `LIMIT SPEED>600 v=601.1 phase=Active` (x5, super=0); со 2 сверх-двигателями (x7, m=7) пик 944.4 м/с в 17:39:32; `maxLinear=∞`.

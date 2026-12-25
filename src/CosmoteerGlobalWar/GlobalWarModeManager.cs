@@ -1,7 +1,9 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using Cosmoteer;
+using Cosmoteer.GalaxyMap;
 using Cosmoteer.Game;
 using Cosmoteer.Game.Multiplayer;
 using Cosmoteer.Generators.Simulation;
@@ -29,8 +31,6 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     [Serialize(Optional = true)]
     public string? StateJson;
 
-    private Label? _profileLabel;
-
     public GlobalWarSaveState State { get; private set; }
 
     public new GlobalWarInit Init => (GlobalWarInit)(base.Init ?? throw new InvalidDataException("Global War save has no init block"));
@@ -39,6 +39,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         : base(game, init)
     {
         State = GlobalWarStateRules.CreateNew(init.RandSeed, init.Difficulty, init.WorldRadiusMeters, init.PlayMode);
+        Limits.SetWorldRadius(State.WorldRadiusMeters, "new game");
         ModEntry.Log("MODE new: seed=" + init.RandSeed
             + " difficulty=" + init.Difficulty
             + " worldRadius=" + init.WorldRadiusMeters.ToString(CultureInfo.InvariantCulture)
@@ -67,6 +68,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
                 throw;
             }
         }
+        Limits.SetWorldRadius(State.WorldRadiusMeters, "load save");
         ModEntry.Log("MODE loaded: schemaVersion=" + State.SchemaVersion
             + " seed=" + State.Seed
             + " difficulty=" + State.Difficulty
@@ -144,11 +146,45 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         }
     }
 
+    public override SimModeManager CreateSimMode(SimRoot sim, MapNode mapNode)
+    {
+        return new GlobalWarSimModeManager(sim);
+    }
+
+    private void RepairLegacySimMode()
+    {
+        if (Game == null || Game.Sim == null)
+        {
+            return;
+        }
+        try
+        {
+            SimModeManager current = Game.Sim.Mode;
+            if (current is GlobalWarSimModeManager)
+            {
+                return;
+            }
+            FieldInfo? modeField = typeof(SimRoot).GetField("<Mode>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (modeField == null)
+            {
+                throw new MissingFieldException(typeof(SimRoot).FullName, "<Mode>k__BackingField");
+            }
+            var replacement = new GlobalWarSimModeManager(Game.Sim);
+            modeField.SetValue(Game.Sim, replacement);
+            ModEntry.Log("SIM legacy mode repaired: old=" + current.GetType().Name + " new=" + replacement.GetType().Name);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("SIM legacy repair error: " + ex.GetType().Name + ": " + ex.Message);
+            throw;
+        }
+    }
+
     public override void OnGameStarting(bool loaded)
     {
+        RepairLegacySimMode();
         base.OnGameStarting(loaded);
         SyncProfileFromGame();
-        UpdateProfileHud(force: true);
         ModEntry.Log("MODE START loaded=" + loaded
             + " mode=" + State.PlayMode
             + " seed=" + State.Seed
@@ -159,36 +195,12 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     public override void CreateModeSpecificGui()
     {
         base.CreateModeSpecificGui();
-        try
-        {
-            Label label = new Label
-            {
-                AnchorRect = AnchorPresets.TopLeft,
-                X = 10f,
-                Y = 10f,
-                Size = new Vector2(960f, 48f),
-                SelfInputActive = false
-            };
-            label.TextRenderer.Font = WidgetRules.Instance.ShadowGlowFont;
-            label.TextRenderer.FontSize = 18;
-            label.TextRenderer.HAlignment = HAlignment.Left;
-            label.TextRenderer.OversizeMode = OversizeMode.Wrap;
-            label.TextRenderer.XmlFormatting = false;
-            Game.Gui.RootWidget.AddChild(label);
-            label.Text = ProfileHudText();
-            _profileLabel = label;
-        }
-        catch (Exception ex)
-        {
-            ModEntry.LogOnce("MODE hud create error: " + ex.GetType().Name + ": " + ex.Message);
-        }
     }
 
     public override void Update()
     {
         base.Update();
         SyncProfileFromGame();
-        UpdateProfileHud();
     }
 
     private void SyncProfileFromGame()
@@ -208,39 +220,6 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         }
     }
 
-    private void UpdateProfileHud(bool force = false)
-    {
-        if (_profileLabel == null)
-        {
-            return;
-        }
-        string text = ProfileHudText();
-        if (force || !string.Equals(_profileLabel.Text, text, StringComparison.Ordinal))
-        {
-            _profileLabel.Text = text;
-        }
-    }
-
-    private string ProfileHudText()
-    {
-        try
-        {
-            string modeKey = State.PlayMode switch
-            {
-                GlobalWarPlayMode.Observer => "GlobalWar/ModeNameObserver",
-                GlobalWarPlayMode.DevShow => "GlobalWar/ModeNameDevShow",
-                _ => "GlobalWar/ModeNameMain"
-            };
-            string modeName = Strings.GetText(modeKey);
-            return Strings.FormatText("GlobalWar/ProfileHudFmt", State.Profile.Money, State.Profile.Reputation, State.Profile.ShipSlots, State.Profile.FleetSlots, modeName);
-        }
-        catch (Exception ex)
-        {
-            ModEntry.LogOnce("MODE hud error: " + ex.GetType().Name + ": " + ex.Message);
-            return "HUD error: " + ex.GetType().Name;
-        }
-    }
-
     public override void FillSaveHeaderInfo(GameSaveHandler.SaveHeaderInfo saveHeaderInfo)
     {
         SyncProfileFromGame();
@@ -256,6 +235,6 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public override SettingsTab? GetCurrentGameSettingsTab()
     {
-        return new GlobalWarSettingsTab(this);
+        return new GlobalWarSettingsTab();
     }
 }

@@ -78,8 +78,7 @@ public static class ModEntry
             {
                 throw new InvalidDataException("Boost.Hotkey is not a valid key name: " + config.Boost.Hotkey);
             }
-            Log("CONFIG loaded: radius=" + config.Limits.WorldRadiusMeters.ToString(CultureInfo.InvariantCulture)
-                + " charge=" + config.Boost.ChargeSeconds.ToString(CultureInfo.InvariantCulture)
+            Log("CONFIG loaded: charge=" + config.Boost.ChargeSeconds.ToString(CultureInfo.InvariantCulture)
                 + "s base=" + config.Boost.BaseMultiplier.ToString(CultureInfo.InvariantCulture)
                 + " max=" + config.Boost.MaxMultiplier.ToString(CultureInfo.InvariantCulture));
             Limits.Configure(config);

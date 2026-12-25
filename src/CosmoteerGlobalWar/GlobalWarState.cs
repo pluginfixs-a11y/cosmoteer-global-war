@@ -48,9 +48,9 @@ public static class GlobalWarStateRules
     public const int DefaultFleetSlots = 1;
     public const float MinWorldRadiusMeters = 100_000f;
     public const float MaxWorldRadiusMeters = 100_000_000f;
-    public const float DefaultWorldRadiusMeters = 2_000_000f;
+    public const float DefaultWorldRadiusMeters = 1_000_000f;
 
-    public static readonly float[] WorldRadiusPresets = { 1_000_000f, 2_000_000f, 4_000_000f };
+    public static readonly float[] WorldRadiusPresets = { 500_000f, 1_000_000f, 1_500_000f };
 
     public static GlobalWarSaveState CreateNew(ulong seed, GlobalWarDifficulty difficulty, float worldRadiusMeters, GlobalWarPlayMode playMode)
     {

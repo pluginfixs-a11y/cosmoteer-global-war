@@ -9,7 +9,7 @@ namespace GlobalWar.Tests;
 
 public class GlobalWarStateTests
 {
-    private static GlobalWarSaveState NewMain() => GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 2_000_000f, GlobalWarPlayMode.Main);
+    private static GlobalWarSaveState NewMain() => GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 1_000_000f, GlobalWarPlayMode.Main);
 
     private static JsonObject ToNode(GlobalWarSaveState state) => (JsonObject)JsonNode.Parse(GlobalWarStateCodec.Serialize(state))!;
 
@@ -20,7 +20,7 @@ public class GlobalWarStateTests
         Assert.Equal(1, state.SchemaVersion);
         Assert.Equal(123456789UL, state.Seed);
         Assert.Equal(GlobalWarDifficulty.NormalPlus, state.Difficulty);
-        Assert.Equal(2_000_000f, state.WorldRadiusMeters);
+        Assert.Equal(1_000_000f, state.WorldRadiusMeters);
         Assert.Equal(GlobalWarPlayMode.Main, state.PlayMode);
         Assert.NotNull(state.Profile);
         Assert.Equal(0, state.Profile.Owner);
@@ -29,6 +29,15 @@ public class GlobalWarStateTests
         Assert.Equal(1, state.Profile.ShipSlots);
         Assert.Equal(1, state.Profile.FleetSlots);
         Assert.Empty(GlobalWarStateRules.ValidateState(state));
+    }
+
+    [Fact]
+    public void WorldSizeDefaultsAndPresets_MatchOwnerDecision()
+    {
+        Assert.Equal(1_000_000f, GlobalWarStateRules.DefaultWorldRadiusMeters);
+        Assert.Equal(new[] { 500_000f, 1_000_000f, 1_500_000f }, GlobalWarStateRules.WorldRadiusPresets);
+        Assert.Empty(GlobalWarStateRules.ValidateRadius(2_000_000f));
+        Assert.Empty(GlobalWarStateRules.ValidateRadius(4_000_000f));
     }
 
     [Theory]

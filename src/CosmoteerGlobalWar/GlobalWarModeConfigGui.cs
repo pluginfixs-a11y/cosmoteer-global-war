@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using Cosmoteer.Game;
@@ -13,8 +12,6 @@ using Halfling.Graphics;
 using Halfling.Graphics.Text;
 using Halfling.Gui;
 using Halfling.Gui.Components.DataBinding;
-using Halfling.Gui.Components.Hierarchy;
-using Halfling.Gui.Components.Selection;
 using Halfling.Performance;
 
 namespace GlobalWar;
@@ -28,10 +25,7 @@ internal sealed class GlobalWarSPModeConfigGui : SPModeConfigGui
     private readonly DropList _difficulty;
     private readonly ULongEditField _seed;
     private readonly DropList _worldSize;
-    private readonly Label _worldHint;
-    private List<float> _sizeRadii = new List<float>();
-    private bool _suppressSizeEvents;
-    private string? _pendingConfigError;
+    private readonly float[] _sizeRadii = GlobalWarStateRules.WorldRadiusPresets;
 
     public static ISprite LargeIcon
     {
@@ -57,8 +51,6 @@ internal sealed class GlobalWarSPModeConfigGui : SPModeConfigGui
             return _largeIcon;
         }
     }
-
-    public override bool CanStartNewGame => SelectedRadius() == Limits.WorldRadius;
 
     public GlobalWarSPModeConfigGui()
     {
@@ -95,17 +87,24 @@ internal sealed class GlobalWarSPModeConfigGui : SPModeConfigGui
 
         _worldSize = new DropList();
         _worldSize.ToolTips.TextProvider = Strings.KeyString("GlobalWar/WorldSizeTip");
+        _worldSize.ListBox.Children.BindToData(_sizeRadii, radius =>
+        {
+            ListItem item = new ListItem();
+            item.TextProvider = Strings.KeyString(SizeKeyFor(radius));
+            item.ToolTips.TextProvider = Strings.KeyString("GlobalWar/WorldSizeTip");
+            return item;
+        });
+        int defaultSizeIndex = IndexOfRadius(GlobalWarStateRules.DefaultWorldRadiusMeters);
+        _worldSize.ListBox.Children[defaultSizeIndex].IsSelected = true;
         SPModeConfigGui.WrapInLabeledBox(_worldSize, this, Strings.KeyString("GlobalWar/WorldSizeLabel"), 45f);
-        ((ISelectionManager)_worldSize.ListBox.SelectionManager).WidgetSelected += (_, _) => OnWorldSizeChanged();
 
-        _worldHint = new Label();
-        _worldHint.AutoSize.AutoHeightMode = AutoSizeMode.Enable;
-        _worldHint.TextRenderer.OversizeMode = OversizeMode.Wrap;
-        _worldHint.TextRenderer.XmlFormatting = false;
-        _worldHint.TextRenderer.Padding = new Borders(0f, 0f, 0f, 6f);
-        AddChild(_worldHint);
-
-        RebuildWorldSizeOptions();
+        Label hint = new Label();
+        hint.TextProvider = Strings.KeyString("GlobalWar/WorldSizeFixedHint");
+        hint.AutoSize.AutoHeightMode = AutoSizeMode.Enable;
+        hint.TextRenderer.OversizeMode = OversizeMode.Wrap;
+        hint.TextRenderer.XmlFormatting = false;
+        hint.TextRenderer.Padding = new Borders(0f, 0f, 0f, 6f);
+        AddChild(hint);
 
         Button settingsButton = new Button();
         settingsButton.Height = 32f;
@@ -114,7 +113,7 @@ internal sealed class GlobalWarSPModeConfigGui : SPModeConfigGui
         {
             try
             {
-                App.Director.PushState(new GlobalWarSettingsDialog(OnSettingsApplied));
+                App.Director.PushState(new GlobalWarSettingsDialog());
             }
             catch (Exception ex)
             {
@@ -122,18 +121,6 @@ internal sealed class GlobalWarSPModeConfigGui : SPModeConfigGui
             }
         };
         AddChild(settingsButton);
-        ((IFrameEvents)this).BeforeFrameInput += (_, _) => ShowPendingConfigError();
-    }
-
-    private void ShowPendingConfigError()
-    {
-        if (_pendingConfigError == null)
-        {
-            return;
-        }
-        string message = _pendingConfigError;
-        _pendingConfigError = null;
-        GlobalWarSettingsPanel.ShowError(message);
     }
 
     private static string ModeKey(GlobalWarPlayMode mode)
@@ -156,147 +143,35 @@ internal sealed class GlobalWarSPModeConfigGui : SPModeConfigGui
         };
     }
 
-    private static string SizeKeyFor(float radius, float applied, float configured)
+    private static string SizeKeyFor(float radius)
     {
         if (radius == GlobalWarStateRules.WorldRadiusPresets[0]) return "GlobalWar/SizeCompact";
         if (radius == GlobalWarStateRules.WorldRadiusPresets[1]) return "GlobalWar/SizeStandard";
         if (radius == GlobalWarStateRules.WorldRadiusPresets[2]) return "GlobalWar/SizeLarge";
-        if (radius == applied && applied != configured) return "GlobalWar/SizeAppliedCustomFmt";
-        return "GlobalWar/SizeConfigCustomFmt";
+        throw new InvalidOperationException("Unknown world radius preset: " + FormatMeters(radius));
     }
 
-    private static int IndexOfRadius(List<float> radii, float radius)
+    private int IndexOfRadius(float radius)
     {
-        for (int i = 0; i < radii.Count; i++)
+        for (int i = 0; i < _sizeRadii.Length; i++)
         {
-            if (radii[i] == radius)
+            if (_sizeRadii[i] == radius)
             {
                 return i;
             }
         }
-        return -1;
+        throw new InvalidOperationException("World radius default is not in presets: " + FormatMeters(radius));
     }
 
-    private void RebuildWorldSizeOptions()
+    private static int SelectedIndex(DropList list)
     {
-        GlobalWarConfig cfg = GlobalWarSettingsPanel.LoadConfigForUi("new game form", out string? error);
-        if (error != null)
+        var selected = list.SelectedWidget;
+        int index = selected == null ? -1 : list.ListBox.Children.IndexOf(selected);
+        if (index < 0)
         {
-            _pendingConfigError = error;
+            throw new InvalidOperationException("No selected item in DropList");
         }
-        float applied = Limits.WorldRadius;
-        float configured = cfg.Limits.WorldRadiusMeters;
-        List<float> radii = new List<float>(GlobalWarStateRules.WorldRadiusPresets);
-        if (IndexOfRadius(radii, applied) < 0)
-        {
-            radii.Add(applied);
-        }
-        if (IndexOfRadius(radii, configured) < 0)
-        {
-            radii.Add(configured);
-        }
-        _sizeRadii = radii;
-        _suppressSizeEvents = true;
-        try
-        {
-            _worldSize.ListBox.Children.Clear();
-            _worldSize.ListBox.Children.BindToData(_sizeRadii, radius =>
-            {
-                ListItem item = new ListItem();
-                string key = SizeKeyFor(radius, applied, configured);
-                if (key.EndsWith("Fmt", StringComparison.Ordinal))
-                {
-                    item.TextProvider = Strings.KeyStringFmt(key, FormatMeters(radius));
-                }
-                else
-                {
-                    item.TextProvider = Strings.KeyString(key);
-                }
-                item.ToolTips.TextProvider = Strings.KeyString("GlobalWar/WorldSizeTip");
-                return item;
-            });
-            int index = IndexOfRadius(_sizeRadii, configured);
-            if (index < 0)
-            {
-                index = IndexOfRadius(_sizeRadii, applied);
-            }
-            if (index < 0)
-            {
-                index = 0;
-            }
-            _worldSize.ListBox.Children[index].IsSelected = true;
-        }
-        finally
-        {
-            _suppressSizeEvents = false;
-        }
-        UpdateWorldHint();
-    }
-
-    private float SelectedRadius()
-    {
-        int index = _worldSize.ListBox.Children.IndexOf(_worldSize.SelectedWidget);
-        if (index >= 0 && index < _sizeRadii.Count)
-        {
-            return _sizeRadii[index];
-        }
-        return Limits.WorldRadius;
-    }
-
-    private void OnWorldSizeChanged()
-    {
-        if (_suppressSizeEvents)
-        {
-            return;
-        }
-        float selected = SelectedRadius();
-        float applied = Limits.WorldRadius;
-        try
-        {
-            GlobalWarConfig cfg = GlobalWarConfigIO.Load(ModEntry.ConfigPath);
-            if (selected == applied)
-            {
-                if (cfg.Limits.WorldRadiusMeters != applied)
-                {
-                    cfg.Limits.WorldRadiusMeters = applied;
-                    GlobalWarConfigIO.Save(ModEntry.ConfigPath, cfg, ModEntry.Log);
-                    ModEntry.Log("WORLD size restored to applied " + FormatMeters(applied) + " in " + ModEntry.ConfigPath);
-                }
-            }
-            else
-            {
-                if (cfg.Limits.WorldRadiusMeters != selected)
-                {
-                    cfg.Limits.WorldRadiusMeters = selected;
-                    GlobalWarConfigIO.Save(ModEntry.ConfigPath, cfg, ModEntry.Log);
-                }
-                ModEntry.Log("WORLD size pending restart: selected=" + FormatMeters(selected) + " applied=" + FormatMeters(applied));
-            }
-        }
-        catch (Exception ex)
-        {
-            string message = "WORLD size save error: " + ex.GetType().Name + ": " + ex.Message;
-            ModEntry.Log(message);
-            _pendingConfigError = message;
-            RebuildWorldSizeOptions();
-            InvokeCanStartNewGameRefreshed();
-            return;
-        }
-        UpdateWorldHint();
-        InvokeCanStartNewGameRefreshed();
-    }
-
-    private void OnSettingsApplied()
-    {
-        try
-        {
-            RebuildWorldSizeOptions();
-            InvokeCanStartNewGameRefreshed();
-        }
-        catch (Exception ex)
-        {
-            ModEntry.Log("CONFIG form refresh error: " + ex.GetType().Name + ": " + ex.Message);
-        }
+        return index;
     }
 
     private static string FormatMeters(float meters)
@@ -304,37 +179,16 @@ internal sealed class GlobalWarSPModeConfigGui : SPModeConfigGui
         return meters.ToString("0.###", CultureInfo.InvariantCulture);
     }
 
-    private void UpdateWorldHint()
-    {
-        float applied = Limits.WorldRadius;
-        float selected = SelectedRadius();
-        if (selected == applied)
-        {
-            _worldHint.Text = Strings.FormatText("GlobalWar/WorldSizeAppliedHint", FormatMeters(applied));
-        }
-        else
-        {
-            _worldHint.Text = Strings.FormatText("GlobalWar/WorldSizeRestartHint", FormatMeters(selected), FormatMeters(applied));
-        }
-    }
-
     public override GameRoot CreateGame()
     {
-        float radius = SelectedRadius();
-        if (radius != Limits.WorldRadius)
+        int sizeIndex = SelectedIndex(_worldSize);
+        if (sizeIndex >= _sizeRadii.Length)
         {
-            throw new InvalidOperationException("World size " + FormatMeters(radius) + " is not applied yet; restart the game first");
+            throw new InvalidOperationException("World size index out of range: " + sizeIndex);
         }
-        int playModeIndex = _playMode.ListBox.Children.IndexOf(_playMode.SelectedWidget);
-        if (playModeIndex < 0)
-        {
-            playModeIndex = (int)GlobalWarPlayMode.Main;
-        }
-        int difficultyIndex = _difficulty.ListBox.Children.IndexOf(_difficulty.SelectedWidget);
-        if (difficultyIndex < 0)
-        {
-            difficultyIndex = (int)GlobalWarDifficulty.NormalPlus;
-        }
+        float radius = _sizeRadii[sizeIndex];
+        int playModeIndex = SelectedIndex(_playMode);
+        int difficultyIndex = SelectedIndex(_difficulty);
         ulong seed = _seed.Value;
         var init = new GlobalWarInit(null, seed, difficultyIndex, radius, playModeIndex);
         ModEntry.Log("NEWGAME request seed=" + seed

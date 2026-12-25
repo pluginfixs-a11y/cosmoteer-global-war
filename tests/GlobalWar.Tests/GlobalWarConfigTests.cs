@@ -25,7 +25,6 @@ public class GlobalWarConfigTests
             var cfg = new GlobalWarConfig();
             cfg.Boost.BaseMultiplier = 6.0;
             cfg.Boost.Hotkey = "J";
-            cfg.Limits.WorldRadiusMeters = 1_000_000f;
             cfg.Limits.ForceUnlimitedLinearVelocity = false;
 
             var logs = new List<string>();
@@ -38,8 +37,8 @@ public class GlobalWarConfigTests
             var loaded = GlobalWarConfigIO.Load(path);
             Assert.Equal(6.0, loaded.Boost.BaseMultiplier);
             Assert.Equal("J", loaded.Boost.Hotkey);
-            Assert.Equal(1_000_000f, loaded.Limits.WorldRadiusMeters);
             Assert.False(loaded.Limits.ForceUnlimitedLinearVelocity);
+            Assert.DoesNotContain("WorldRadiusMeters", File.ReadAllText(path));
         }
         finally
         {
@@ -57,7 +56,8 @@ public class GlobalWarConfigTests
             var logs = new List<string>();
             var cfg = GlobalWarConfigIO.LoadOrCreate(path, logs.Add);
             Assert.True(File.Exists(path));
-            Assert.Equal(2_000_000f, cfg.Limits.WorldRadiusMeters);
+            Assert.True(cfg.Limits.ForceUnlimitedLinearVelocity);
+            Assert.DoesNotContain("WorldRadiusMeters", File.ReadAllText(path));
             Assert.Equal(5.0, cfg.Boost.BaseMultiplier);
             Assert.Equal("K", cfg.Boost.Hotkey);
             Assert.Contains(logs, l => l.Contains("CONFIG created defaults", StringComparison.Ordinal));
@@ -82,16 +82,6 @@ public class GlobalWarConfigTests
             Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Save(path, lowBase));
             Assert.False(File.Exists(path));
 
-            var tooBigRadius = new GlobalWarConfig();
-            tooBigRadius.Limits.WorldRadiusMeters = 100_000_008f;
-            Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Save(path, tooBigRadius));
-            Assert.False(File.Exists(path));
-
-            var smallRadius = new GlobalWarConfig();
-            smallRadius.Limits.WorldRadiusMeters = 50_000f;
-            Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Save(path, smallRadius));
-            Assert.False(File.Exists(path));
-
             var emptyHotkey = new GlobalWarConfig();
             emptyHotkey.Boost.Hotkey = "  ";
             Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Save(path, emptyHotkey));
@@ -114,12 +104,12 @@ public class GlobalWarConfigTests
     {
         var cfg = new GlobalWarConfig();
         cfg.Boost.BaseMultiplier = 7.0;
-        cfg.Limits.WorldRadiusMeters = 4_000_000f;
+        cfg.Limits.ForceUnlimitedLinearVelocity = false;
         var clone = GlobalWarConfigIO.Clone(cfg);
         cfg.Boost.BaseMultiplier = 3.0;
-        cfg.Limits.WorldRadiusMeters = 1_000_000f;
+        cfg.Limits.ForceUnlimitedLinearVelocity = true;
         Assert.Equal(7.0, clone.Boost.BaseMultiplier);
-        Assert.Equal(4_000_000f, clone.Limits.WorldRadiusMeters);
+        Assert.False(clone.Limits.ForceUnlimitedLinearVelocity);
     }
 
     [Fact]
@@ -130,6 +120,11 @@ public class GlobalWarConfigTests
         {
             string path = Path.Combine(dir, "globalwar.json");
             File.WriteAllText(path, "{ \"Limits\": { \"WorldRadiusMeters\": 100000008 }, \"Boost\": {} }");
+            GlobalWarConfig legacy = GlobalWarConfigIO.Load(path);
+            Assert.True(legacy.Limits.ForceUnlimitedLinearVelocity);
+            Assert.DoesNotContain("WorldRadiusMeters", GlobalWarConfigIO.Serialize(legacy));
+
+            File.WriteAllText(path, "{ \"Boost\": { \"BaseMultiplier\": 0.5 } }");
             Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
 
             File.WriteAllText(path, "not json");

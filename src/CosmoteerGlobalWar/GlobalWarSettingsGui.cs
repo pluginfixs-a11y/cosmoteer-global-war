@@ -30,7 +30,6 @@ internal sealed class GlobalWarSettingsPanel
     private FloatEditField? _recoverySmallScale;
     private FloatEditField? _recoveryHugeScale;
     private TextEditField? _hotkey;
-    private FloatEditField? _worldRadius;
     private ToggleButton? _forceUnlimited;
     private Label? _restartHint;
 
@@ -59,8 +58,6 @@ internal sealed class GlobalWarSettingsPanel
         parent.AddChild(UITools.WrapInLabeledBox(_hotkey, Strings.KeyString("GlobalWar/Settings/Hotkey"), 55f));
 
         AddSection(parent, "GlobalWar/SettingsSectionRestart");
-
-        _worldRadius = AddFloat(parent, draft.Limits.WorldRadiusMeters, 100_001f, 100_000_000f, "WorldRadius");
 
         _forceUnlimited = new ToggleButton(ToggleButton.Style.Check);
         _forceUnlimited.Height = 32f;
@@ -122,7 +119,6 @@ internal sealed class GlobalWarSettingsPanel
         if (_recoverySmallScale != null) _draft.Boost.RecoverySmallScale = _recoverySmallScale.Value;
         if (_recoveryHugeScale != null) _draft.Boost.RecoveryHugeScale = _recoveryHugeScale.Value;
         if (_hotkey != null) _draft.Boost.Hotkey = _hotkey.Text;
-        if (_worldRadius != null) _draft.Limits.WorldRadiusMeters = _worldRadius.Value;
         if (_forceUnlimited != null) _draft.Limits.ForceUnlimitedLinearVelocity = _forceUnlimited.IsSelected;
     }
 
@@ -175,8 +171,7 @@ internal sealed class GlobalWarSettingsPanel
 
     public static bool LimitsDifferFromApplied(GlobalWarConfig config)
     {
-        return config.Limits.WorldRadiusMeters != Limits.WorldRadius
-            || config.Limits.ForceUnlimitedLinearVelocity != Limits.ForceUnlimitedLinearVelocity;
+        return config.Limits.ForceUnlimitedLinearVelocity != Limits.ForceUnlimitedLinearVelocity;
     }
 
     public static bool ApplyDraft(GlobalWarConfig draft)
@@ -214,9 +209,8 @@ internal sealed class GlobalWarSettingsTab : SettingsTab
     private bool _pageHooked;
     private string? _pendingConfigError;
 
-    public GlobalWarSettingsTab(GlobalWarGameModeManager? mode)
+    public GlobalWarSettingsTab()
     {
-        _ = mode;
         _saved = GlobalWarSettingsPanel.LoadConfigForUi("settings tab", out string? error);
         _pendingConfigError = error;
         _draft = GlobalWarConfigIO.Clone(_saved);
@@ -325,15 +319,13 @@ internal sealed class GlobalWarSettingsTab : SettingsTab
 
 internal sealed class GlobalWarSettingsDialog : DialogBase
 {
-    private readonly Action? _onApplied;
     private readonly GlobalWarSettingsPanel _panel = new();
     private GlobalWarConfig _saved;
     private GlobalWarConfig _draft;
     private string? _pendingConfigError;
 
-    public GlobalWarSettingsDialog(Action? onApplied = null)
+    public GlobalWarSettingsDialog()
     {
-        _onApplied = onApplied;
         _saved = GlobalWarSettingsPanel.LoadConfigForUi("settings dialog", out string? error);
         _pendingConfigError = error;
         _draft = GlobalWarConfigIO.Clone(_saved);
@@ -420,6 +412,5 @@ internal sealed class GlobalWarSettingsDialog : DialogBase
         }
         _saved = GlobalWarConfigIO.Clone(_draft);
         _panel.UpdateRestartHint();
-        _onApplied?.Invoke();
     }
 }

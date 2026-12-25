@@ -3,6 +3,8 @@
 **Feature**: `001-global-war-mode` | **Date**: 2026-12-25 | **Spec**: [spec.md](./spec.md) | **Tasks**: [tasks.md](./tasks.md)
 **Repo**: `D:\work\cosmoteer-global-war` (git, main). **API note**: `docs/Tech_Mode.md` (декомпил проверен 25.12.2026).
 
+> Актуальные поправки после ручного теста владельца 25.12.2026: разделы «Правки после ручного теста владельца 25.12.2026» и «Уточнения после Goldfish-ревью и реализации» в конце файла. Старые пункты про HUD профиля, размер 2/4 млн, `WorldRadius` в настройках и перезапуск размера заменены ими (история первого прохода).
+
 ## Цель (дословно из roadmap, Этап 3)
 
 > Реализовать точку входа режима и меню: новая война (сид, сложность, размер), загрузка, режим наблюдателя/основной (уточнить: наблюдатель и Dev-«шоу» - SP-only; в MP только основной), Dev-режим «шоу» (SP-only).
@@ -214,7 +216,7 @@
 | Тесты новой игры и roundtrip JSON-состояния | xUnit (шаг 2) | `GlobalWarStateTests`: дефолты, roundtrip Main/Observer/DevShow, валидация, MP-правило, IntegrityHash |
 | Миграция vN→vN+1 | xUnit (шаг 2) | `GlobalWarStateMigrator`: синтетическая цепочка 1->2->3, ошибка без шага; продакшн v1; диапазон `[1..1]`; `schemaVersion` 0/-1/99 отклоняются |
 | Сохранение/загрузка Halfling (`GameRoot`, `GlobalWarInit`, `StateJson`) | ручной тест | in-game save/exit/load: `MODE loaded` печатает `init={difficulty,worldRadius,playMode}` и state; расхождений нет; `STATE missing` отсутствует |
-| Сейв без мода | ручной тест | `ModsSyncDialog` -> пропуск; `Misc/LoadGameError`; в `Logs\log *.txt` `Type name 'GlobalWarMode'` и `is not a deserializable subclass of 'Cosmoteer.Modes.GameModeManager'`; после возврата мода сейв грузится; запись в `Tech_Mode.md` |
+| Сейв без мода | не требуется | По решению владельца 25.12.2026 («сейв и так крашится»); ожидаемое поведение без мода описано в `Tech_Mode.md` §4 |
 | Настройки `Boost.BaseMultiplier` | ручной тест | файл + лог `BOOST config ... base=6`, `BOOST toggle ... plannedM=6`; возврат 5 |
 | Настройки `Hotkey` | ручной тест | файл + лог `GUI hotkey updated to J`, тултип/кнопка; невалидный `Hotkey="999"` -> диалог ошибки, файл не изменён |
 | Настройки `WorldRadius`/размер мира | ручной тест | файл + предупреждение; после перезапуска `LIMIT config worldRadius=1000000` и `LIMIT patched ... -> 1000000`; форма блокирует Start при расхождении; кастомный радиус = вариант «Из настроек» без перезаписи |
@@ -233,3 +235,35 @@
 - **UI/ручной тест**: если владелец не смог проверить пункт, он остаётся «не проверено»; не объявлять DoD закрытым без факта (лог/скриншот/подтверждение).
 - **Объём**: не тащить генерацию мира/MP-режим/экономику; Dev-«шоу» — только точка входа/флаг, Observer — без корабля игрока.
 - **Тест без мода**: бэкап `settings.rules` и `Mods\globalwar` до, восстановление после, проверка загрузки сейва после восстановления.
+
+## Правки после ручного теста владельца 25.12.2026
+
+Ответы владельца (первоисточник):
+1. HUD профиля в левом верхнем углу: «вот это надо убрать, бесполезная инфа. (если только не для теста)». Также: «при заходе в мир краш» (падение при загрузке сейва).
+2. Observer и DevShow: «оба заходят, сделал 2 быстрых сейва но заходить не пробовал».
+3. Живые настройки: «вроде работает, всё проверять не стал».
+4. Размер мира: «мир во время игры нельзя же менять? какой игрок создал в таком и играет, чтоб не ломать сюжетные точки и постройки. 4000км работает, однако это слишком большое. 1500км это большой, 1000км это нормальный, 500км это малый мир».
+5. Дефолты без файла: «это и сам можешь сделать».
+6. Сейв без мода: «сейв и так крашится».
+7. Вкладка в игре: «вроде работает».
+
+### Причина краша загрузки (по логу владельца)
+`Logs\log 2026-12-25 21_04_20.txt`: после `Loaded game named 'Quick-Save 2026-12-25_21-06-40'` и `MODE START loaded=True` падение `System.NullReferenceException` в `Cosmoteer.Modes.SimModeManager.AreAllies` из `MinimapWidget.Update`. Причина: `GlobalWarGameModeManager.CreateSimMode` возвращает базовый `SimModeManager` (`[SerialDerivedType(TypeName="None")]`), у которого нет `[GenericConstructor]`; при загрузке `Sim` не восстанавливается (`Game => Sim.Game` даёт NRE), в отличие от `CareerSimModeManager` (его generic ctor вызывает `base(SerialState.CurrentOperation.GetCustomObject<SimRoot>())`).
+
+### Решения
+- **Загрузка**: добавить `GlobalWarSimModeManager : SimModeManager` (`[ReflectiveSerialization(Explicit = true)] [SerialDerivedType(TypeName = "GlobalWarSim")]`, public ctor `(SimRoot sim) : base(sim)`, private `[GenericConstructor]` с `base(SerialState.CurrentOperation.GetCustomObject<SimRoot>())` + `SerialState`/`ReflectiveRead` как в Career). `GlobalWarGameModeManager.CreateSimMode` возвращает его. Для старых сейвов с `SimMode` типа `None` в `OnGameStarting` восстановить ссылку `Sim` у базового `SimModeManager` (reflection по backing field `<Sim>k__BackingField`; при неудаче лог, не тихий пропуск). Проверить загрузку старых сейвов владельца и новых.
+- **HUD профиля**: удалить `_profileLabel`, `CreateModeSpecificGui`-метку, `UpdateProfileHud`, `ProfileHudText`; `CreateModeSpecificGui` только `base.CreateModeSpecificGui()` (кнопка/HUD разгона ставится postfix `BoostGui`). Строку `ProfileHudFmt` из строк и плана убрать.
+- **Размер мира**: фиксируется при создании войны в сейве, не меняется в существующем сохранении и не показывается в настройках. Пресеты и дефолт: `500_000` (малый), `1_000_000` (нормальный, дефолт), `1_500_000` (большой); 2 млн и 4 млн пресеты убрать. `LimitsConfig` больше не хранит `WorldRadiusMeters` (старый ключ в файле игнорируется при чтении); валидация радиуса остаётся в `GlobalWarStateRules`/`GlobalWarInit` (`>100000`, `<=100000000`). Рантайм: публичное поле `GlobalWarWorld.WorldRadius` (старт 2 000 000 для не-GlobalWar; в GlobalWar ставится из сейва), `WallTranspiler` заменяет `ldc.r4 100000f` на `ldsfld GlobalWarWorld.WorldRadius` (runtime-чтение, не литерал), камерный prefix читает поле; `Limits.SetWorldRadius(radius, reason)` пишет и логирует `LIMIT runtime worldRadius=... reason=...`; вызывается в new-ctor (`new game`) и generic-ctor (`load`) до создания/загрузки `SimRoot` (проверить порядок `GameRoot` ctor/load). `Limits.Configure` задаёт только `ForceUnlimitedLinearVelocity`. Форма: только три пресета, по умолчанию 1 000 000, подсказка «Размер мира фиксируется при создании войны и не меняется в существующем сохранении», без чтения/записи `globalwar.json`, без блокировки Start и pending-логики; `CreateGame` передаёт выбранный радиус в `GlobalWarInit`. Настройки: поле `WorldRadius` убрать, `LimitsDifferFromApplied`/`RequiresRestart` только по `ForceUnlimitedLinearVelocity`.
+- **Строки RU/EN**: `SizeCompact` = малый 500 000 м, `SizeStandard` = нормальный 1 000 000 м, `SizeLarge` = большой 1 500 000 м; добавить `WorldSizeFixedHint`; убрать `ProfileHudFmt`, `SizeAppliedCustomFmt`, `SizeConfigCustomFmt`, `WorldSizeAppliedHint`, `WorldSizeRestartHint`, `Settings/WorldRadius` и tip; проверить отсутствие запрещённых символов.
+- **Тесты**: обновить `GlobalWarStateTests` (дефолт 1 000 000, пресеты 500k/1M/1.5M), `GlobalWarConfigTests` (без `WorldRadiusMeters`; старый JSON с лишним `WorldRadiusMeters` читается); сборка зелёная.
+- **Проверка**: сборка/тесты; изолированный профиль: удаление `globalwar.json` -> `CONFIG created defaults` (пункт 5 владельца, агент делает сам); новая война 500k/1M и load без краша (в игровом логе нет NRE, создаётся `GlobalWarSimModeManager`); загрузка старого сейва владельца (копия) с repair; в логе `LIMIT runtime worldRadius=...`; HUD профиля отсутствует; вкладка настроек без поля WorldRadius. После установки владелец проверяет загрузку своих сейвов и пресеты размера, старые сейвы Observer/DevShow.
+
+### Уточнения после Goldfish-ревью и реализации (25.12.2026)
+
+- Legacy-сейвы: вместо ручного заполнения полей базового `SimModeManager` (`Sim` и `CullLocks` оба null после `GetUninitializedObject`) `RepairLegacySimMode()` в `OnGameStarting` до `base.OnGameStarting` подменяет `SimRoot.<Mode>k__BackingField` новым `GlobalWarSimModeManager(Game.Sim)`; при ошибке reflection бросает исключение (лог + throw, не тихий пропуск). Новые сейвы пишут `SimMode` типа `GlobalWarSim` с `[GenericConstructor]` и `Sim` из `SerialState`.
+- Радиус: `GlobalWarWorld.WorldRadius` (public static float) стартует с 2 000 000 для не-GlobalWar сцены; в new/load конструкторах `GlobalWarGameModeManager` ставится `Limits.SetWorldRadius(State.WorldRadiusMeters, ...)` из `State` (не `Init`, при отсутствии State fallback на Init). Postfix `GameModeManager.OnGameStarting` возвращает 2 000 000 для не-GlobalWar режимов (Career/ваниль после GlobalWar 500k в том же процессе). Патчей 15.
+- `WallTranspiler` мутирует существующую `CodeInstruction` (`instruction.opcode = OpCodes.Ldsfld; instruction.operand = WorldRadiusField`) с сохранением labels/blocks; поле `GlobalWarWorld.WorldRadius` публичное, чтобы IL игры мог его читать. Лог `LIMIT patched ... -> ldsfld GlobalWarWorld.WorldRadius (current ...)`.
+- Удаление `LimitsConfig.WorldRadiusMeters`: убраны также лог `ModEntry` (`CONFIG loaded: charge=...`), валидация в `BoostConfig.ValidateAll`, `WorldRadius`/`WorldRadiusTip` в строках, поле формы/настроек и `OnSettingsApplied`-callback; старый JSON с лишним ключом читается (лишнее поле игнорируется), `GlobalWarConfigTests` проверяет это и отсутствие ключа при сохранении. `BoostMathTests.Defaults_AreValid` обновлён.
+- HUD профиля: удалены `_profileLabel`, `UpdateProfileHud`, `ProfileHudText`, ключ `ProfileHudFmt`; `CreateModeSpecificGui` только `base.CreateModeSpecificGui()` (postfix `BoostGui` ставит кнопку/индикатор разгона).
+- Строки: `WorldSizeTip`, `SizeCompact/SizeStandard/SizeLarge`, `WorldSizeFixedHint`, `SettingsRestartHint` обновлены под фиксированный размер и только `ForceUnlimited` после перезапуска; удалены `SizeAppliedCustomFmt`, `SizeConfigCustomFmt`, `WorldSizeAppliedHint`, `WorldSizeRestartHint`, `ProfileHudFmt`, `Settings/WorldRadius`, `Settings/WorldRadiusTip`.
+- Проверка агента 21:39-21:43: `CONFIG created defaults` без файла, 42/42 тестов, 15 патчей, форма с 3 пресетами и дефолтом Нормальный 1M, новая война 1M (`LIMIT runtime worldRadius=1000000 reason=new game`), QuickSave/QuickLoad без краша (`reason=load save`), старый сейв владельца 2M грузится с `SIM legacy mode repaired`, HUD профиля нет. Детали в `docs/Tech_Mode.md` §9. Остаётся владельцу перепроверить загрузку своих сейвов и пресеты после установки 21:54.

@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using Cosmoteer.Modes;
 using Cosmoteer.Nebulas;
 using Cosmoteer.Ships;
 using Cosmoteer.Simulation;
@@ -10,20 +12,54 @@ using HarmonyLib;
 
 namespace GlobalWar;
 
+/// <summary>
+/// Runtime world radius read by patched wall/pathfinder/camera code. Public so patched Cosmoteer IL can ldsfld it.
+/// </summary>
+public static class GlobalWarWorld
+{
+    public static float WorldRadius = 2_000_000f;
+}
+
 internal static class Limits
 {
     public const float VanillaWall = 100000f;
+    public const float NonGlobalWarRadius = 2_000_000f;
 
-    public static float WorldRadius { get; private set; } = 2_000_000f;
+    public static float WorldRadius => GlobalWarWorld.WorldRadius;
     public static bool ForceUnlimitedLinearVelocity { get; private set; } = true;
     public static int ReplacedWallConstants { get; private set; }
     private static bool _velocityLogged;
+    private static readonly FieldInfo WorldRadiusField = AccessTools.Field(typeof(GlobalWarWorld), nameof(GlobalWarWorld.WorldRadius))
+        ?? throw new MissingFieldException(typeof(GlobalWarWorld).FullName, nameof(GlobalWarWorld.WorldRadius));
 
     public static void Configure(GlobalWarConfig config)
     {
-        WorldRadius = config.Limits.WorldRadiusMeters;
         ForceUnlimitedLinearVelocity = config.Limits.ForceUnlimitedLinearVelocity;
-        ModEntry.Log("LIMIT config worldRadius=" + WorldRadius + " (vanilla " + VanillaWall + ", x" + (WorldRadius / VanillaWall).ToString("0.##") + ") forceUnlimitedLinearVelocity=" + ForceUnlimitedLinearVelocity);
+        ModEntry.Log("LIMIT config forceUnlimitedLinearVelocity=" + ForceUnlimitedLinearVelocity + " defaultWorldRadius=" + WorldRadius);
+    }
+
+    public static void SetWorldRadius(float radius, string reason)
+    {
+        var errors = GlobalWarStateRules.ValidateRadius(radius);
+        if (errors.Count > 0)
+        {
+            throw new InvalidDataException("Invalid runtime world radius for " + reason + ": " + string.Join("; ", errors));
+        }
+        GlobalWarWorld.WorldRadius = radius;
+        ModEntry.Log("LIMIT runtime worldRadius=" + radius + " reason=" + reason);
+    }
+
+    private static void GameModeOnGameStartingPostfix(GameModeManager __instance)
+    {
+        if (__instance is GlobalWarGameModeManager)
+        {
+            return;
+        }
+        if (GlobalWarWorld.WorldRadius != NonGlobalWarRadius)
+        {
+            GlobalWarWorld.WorldRadius = NonGlobalWarRadius;
+            ModEntry.Log("LIMIT runtime worldRadius=" + NonGlobalWarRadius + " reason=non-globalwar mode " + __instance.GetType().Name);
+        }
     }
 
     public static void Patch(Harmony harmony, PatchReport report)
@@ -67,6 +103,21 @@ internal static class Limits
         {
             report.Fail("speed.ShipPhysics.ctor", ex);
         }
+
+        try
+        {
+            MethodInfo? onStarting = AccessTools.Method(typeof(GameModeManager), nameof(GameModeManager.OnGameStarting), new[] { typeof(bool) });
+            if (onStarting == null)
+            {
+                throw new MissingMethodException("GameModeManager.OnGameStarting not found");
+            }
+            harmony.Patch(onStarting, postfix: new HarmonyMethod(typeof(Limits), nameof(GameModeOnGameStartingPostfix)));
+            report.Ok("wall.GameModeManager.OnGameStarting (postfix)");
+        }
+        catch (Exception ex)
+        {
+            report.Fail("wall.GameModeManager.OnGameStarting", ex);
+        }
     }
 
     private static void PatchOne(Harmony harmony, PatchReport report, string name, MethodBase? target, string transpilerName, int expected)
@@ -95,7 +146,8 @@ internal static class Limits
         {
             if (instruction.opcode == OpCodes.Ldc_R4 && instruction.operand is float f && f == VanillaWall)
             {
-                instruction.operand = WorldRadius;
+                instruction.opcode = OpCodes.Ldsfld;
+                instruction.operand = WorldRadiusField;
                 replaced++;
             }
             yield return instruction;
@@ -105,7 +157,7 @@ internal static class Limits
         {
             throw new InvalidOperationException("Unexpected native world boundary count in " + original.DeclaringType?.FullName + "." + original.Name + ": expected " + expected + ", replaced " + replaced + " (game version mismatch?)");
         }
-        ModEntry.Log("LIMIT patched " + original.DeclaringType?.Name + "." + original.Name + " replacements=" + replaced + " -> " + WorldRadius);
+        ModEntry.Log("LIMIT patched " + original.DeclaringType?.Name + "." + original.Name + " replacements=" + replaced + " -> ldsfld GlobalWarWorld.WorldRadius (current " + WorldRadius + ")");
     }
 
     private static bool ClampCameraPrefix(SimRoot __instance, Halfling.Geometry.Vector2 worldLoc, ref Halfling.Geometry.Vector2 __result)
