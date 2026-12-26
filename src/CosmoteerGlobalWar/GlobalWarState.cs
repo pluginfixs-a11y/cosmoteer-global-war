@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 
 namespace GlobalWar;
@@ -41,6 +42,7 @@ public sealed class GlobalWarSaveState
     public GlobalWarProfile Profile { get; set; } = new GlobalWarProfile();
     public WorldModel? World { get; set; }
     public bool WorldSpawned { get; set; }
+    public StrategyState? Strategy { get; set; }
 }
 
 public static class GlobalWarStateRules
@@ -70,6 +72,7 @@ public static class GlobalWarStateRules
         {
             throw new ArgumentException("Invalid world radius: " + string.Join("; ", radiusErrors), nameof(worldRadiusMeters));
         }
+        WorldModel world = WorldGenerator.Generate(seed, worldRadiusMeters);
         var state = new GlobalWarSaveState
         {
             SchemaVersion = GlobalWarStateCodec.CurrentSchemaVersion,
@@ -85,8 +88,9 @@ public static class GlobalWarStateRules
                 ShipSlots = DefaultShipSlots,
                 FleetSlots = DefaultFleetSlots
             },
-            World = WorldGenerator.Generate(seed, worldRadiusMeters),
-            WorldSpawned = false
+            World = world,
+            WorldSpawned = false,
+            Strategy = StrategyInitializer.Create(seed, worldRadiusMeters, world)
         };
         var errors = ValidateState(state);
         if (errors.Count > 0)
@@ -157,7 +161,172 @@ public static class GlobalWarStateRules
             if (state.Profile.ShipSlots < 0) errors.Add("profile.shipSlots must be >= 0");
             if (state.Profile.FleetSlots < 0) errors.Add("profile.fleetSlots must be >= 0");
         }
+        if (state.Strategy == null)
+        {
+            errors.Add("strategy is null");
+        }
+        else if (state.World != null)
+        {
+            ValidateStrategy(state.Strategy, state.Seed, state.World, errors);
+        }
         return errors;
+    }
+
+    public static void ValidateStrategy(StrategyState strategy, ulong seed, WorldModel world, List<string> errors)
+    {
+        if (strategy.Version != 1) errors.Add("strategy.version must be 1, got " + strategy.Version);
+        if (strategy.Seed != seed) errors.Add("strategy.seed does not match state.seed");
+        if (strategy.Tick < 0) errors.Add("strategy.tick must be >= 0");
+        if (strategy.Fleets == null) errors.Add("strategy.fleets is null");
+        if (strategy.Convoys == null) errors.Add("strategy.convoys is null");
+        if (strategy.Stations == null) errors.Add("strategy.stations is null");
+        if (strategy.Sectors == null) errors.Add("strategy.sectors is null");
+        if (strategy.Events == null) errors.Add("strategy.events is null");
+        if (strategy.PendingPairs == null) errors.Add("strategy.pendingPairs is null");
+        if (errors.Count > 0)
+        {
+            return;
+        }
+        float maxR = world.RadiusMeters * StrategyInitializer.MaxPositionFraction + 1f;
+        var pointIds = new HashSet<int>();
+        for (int i = 0; i < world.StrategicPoints.Count; i++)
+        {
+            pointIds.Add(world.StrategicPoints[i].Id);
+        }
+        var stationIds = new HashSet<int>();
+        int maxStationId = 0;
+        for (int i = 0; i < strategy.Stations.Count; i++)
+        {
+            StationRecord station = strategy.Stations[i];
+            if (station == null) { errors.Add("strategy.stations[" + i + "] is null"); continue; }
+            if (!stationIds.Add(station.Id)) errors.Add("strategy.stations duplicate id " + station.Id);
+            if (station.Id > maxStationId) maxStationId = station.Id;
+            if (i > 0 && strategy.Stations[i - 1] != null && strategy.Stations[i - 1].Id >= station.Id) errors.Add("strategy.stations not sorted by id at " + station.Id);
+            if (station.StrategicPointId.HasValue && !pointIds.Contains(station.StrategicPointId.Value)) errors.Add("strategy.stations[" + station.Id + "] unknown strategicPointId " + station.StrategicPointId.Value);
+            if (!FiniteNonNegative(station.Health)) errors.Add("strategy.stations[" + station.Id + "].health invalid");
+            if (!ValidPosition(station.Position, maxR)) errors.Add("strategy.stations[" + station.Id + "] position outside 0.9R");
+            if (station.Inventory == null) errors.Add("strategy.stations[" + station.Id + "].inventory is null");
+            else if (!ValidCargo(station.Inventory)) errors.Add("strategy.stations[" + station.Id + "].inventory has negative/NaN");
+        }
+        var shipIds = new HashSet<int>();
+        var fleetIds = new HashSet<int>();
+        int maxFleetId = 0;
+        for (int i = 0; i < strategy.Fleets.Count; i++)
+        {
+            FleetRecord fleet = strategy.Fleets[i];
+            if (fleet == null) { errors.Add("strategy.fleets[" + i + "] is null"); continue; }
+            if (!fleetIds.Add(fleet.Id)) errors.Add("strategy.fleets duplicate id " + fleet.Id);
+            if (fleet.Id > maxFleetId) maxFleetId = fleet.Id;
+            if (i > 0 && strategy.Fleets[i - 1] != null && strategy.Fleets[i - 1].Id >= fleet.Id) errors.Add("strategy.fleets not sorted by id at " + fleet.Id);
+            if (!ValidPosition(fleet.Position, maxR)) errors.Add("strategy.fleets[" + fleet.Id + "] position outside 0.9R");
+            if (fleet.TargetPosition.HasValue && !ValidPosition(fleet.TargetPosition.Value, maxR)) errors.Add("strategy.fleets[" + fleet.Id + "] target outside 0.9R");
+            if (!stationIds.Contains(fleet.HomeStationId)) errors.Add("strategy.fleets[" + fleet.Id + "] unknown homeStationId " + fleet.HomeStationId);
+            if (fleet.Ships == null) { errors.Add("strategy.fleets[" + fleet.Id + "].ships is null"); continue; }
+            if (fleet.RetreatTicks < 0 || fleet.StateTicks < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative ticks");
+            ValidateShips(fleet.Ships, "fleet " + fleet.Id, shipIds, errors, maxR);
+        }
+        var convoyIds = new HashSet<int>();
+        var fieldIds = new HashSet<int>();
+        int maxConvoyId = 0;
+        for (int i = 0; i < world.AsteroidFields.Count; i++) fieldIds.Add(world.AsteroidFields[i].Id);
+        for (int i = 0; i < strategy.Convoys.Count; i++)
+        {
+            ConvoyRecord convoy = strategy.Convoys[i];
+            if (convoy == null) { errors.Add("strategy.convoys[" + i + "] is null"); continue; }
+            if (!convoyIds.Add(convoy.Id)) errors.Add("strategy.convoys duplicate id " + convoy.Id);
+            if (convoy.Id > maxConvoyId) maxConvoyId = convoy.Id;
+            if (i > 0 && strategy.Convoys[i - 1] != null && strategy.Convoys[i - 1].Id >= convoy.Id) errors.Add("strategy.convoys not sorted by id at " + convoy.Id);
+            if (!ValidPosition(convoy.Position, maxR)) errors.Add("strategy.convoys[" + convoy.Id + "] position outside 0.9R");
+            if (!stationIds.Contains(convoy.FromStationId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown fromStationId " + convoy.FromStationId);
+            if (!stationIds.Contains(convoy.ToStationId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown toStationId " + convoy.ToStationId);
+            if (convoy.Kind == ConvoyKind.Mining && !fieldIds.Contains(convoy.FieldId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown fieldId " + convoy.FieldId);
+            if (convoy.Ships == null) { errors.Add("strategy.convoys[" + convoy.Id + "].ships is null"); continue; }
+            if (convoy.StateTicks < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative stateTicks");
+            if (convoy.Cargo == null || !ValidCargo(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has negative/NaN");
+            ValidateShips(convoy.Ships, "convoy " + convoy.Id, shipIds, errors, maxR);
+        }
+        long prevEventId = long.MinValue;
+        for (int i = 0; i < strategy.Events.Count; i++)
+        {
+            StrategyEvent ev = strategy.Events[i];
+            if (ev == null) { errors.Add("strategy.events[" + i + "] is null"); continue; }
+            if (ev.Tick < 0) errors.Add("strategy.events[" + ev.Id + "] negative tick");
+            if (ev.Id <= 0 || ev.Id <= prevEventId) errors.Add("strategy.events not strictly increasing at " + ev.Id);
+            if (strategy.LastEventId < ev.Id) errors.Add("strategy.lastEventId " + strategy.LastEventId + " < event id " + ev.Id);
+            prevEventId = ev.Id;
+        }
+        if (strategy.Events.Count > StrategyConstants.EventCapacity)
+        {
+            errors.Add("strategy.events exceeds capacity");
+        }
+        for (int i = 0; i < strategy.Sectors.Count; i++)
+        {
+            SectorState sector = strategy.Sectors[i];
+            if (sector == null) { errors.Add("strategy.sectors[" + i + "] is null"); continue; }
+            if (sector.BattleCount < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative battleCount");
+            if (i > 0 && strategy.Sectors[i - 1] != null)
+            {
+                SectorState prev = strategy.Sectors[i - 1];
+                int cmp = prev.Q != sector.Q ? prev.Q.CompareTo(sector.Q) : prev.R.CompareTo(sector.R);
+                if (cmp >= 0) errors.Add("strategy.sectors not sorted at " + sector.Q + "," + sector.R);
+            }
+        }
+        if (strategy.NextFleetId <= 0 || strategy.NextConvoyId <= 0 || strategy.NextStationId <= 0 || strategy.NextShipId <= 0)
+        {
+            errors.Add("strategy.next*Id must be positive");
+        }
+        int maxShipId = 0;
+        foreach (int id in shipIds)
+        {
+            if (id > maxShipId) maxShipId = id;
+        }
+        if (strategy.NextFleetId <= maxFleetId) errors.Add("strategy.nextFleetId " + strategy.NextFleetId + " <= max fleet id " + maxFleetId);
+        if (strategy.NextConvoyId <= maxConvoyId) errors.Add("strategy.nextConvoyId " + strategy.NextConvoyId + " <= max convoy id " + maxConvoyId);
+        if (strategy.NextStationId <= maxStationId) errors.Add("strategy.nextStationId " + strategy.NextStationId + " <= max station id " + maxStationId);
+        if (strategy.NextShipId <= maxShipId) errors.Add("strategy.nextShipId " + strategy.NextShipId + " <= max ship id " + maxShipId);
+    }
+
+    private static void ValidateShips(List<ShipRecord> ships, string owner, HashSet<int> shipIds, List<string> errors, float maxR)
+    {
+        for (int i = 0; i < ships.Count; i++)
+        {
+            ShipRecord ship = ships[i];
+            if (ship == null) { errors.Add("strategy." + owner + ".ships[" + i + "] is null"); continue; }
+            if (!shipIds.Add(ship.Id)) errors.Add("strategy ships duplicate id " + ship.Id);
+            if (i > 0 && ships[i - 1] != null && ships[i - 1].Id >= ship.Id) errors.Add("strategy." + owner + " ships not sorted at " + ship.Id);
+            if (string.IsNullOrWhiteSpace(ship.BlueprintId)) errors.Add("strategy ship " + ship.Id + " empty blueprintId");
+            if (!FiniteNonNegative(ship.HealthFraction) || ship.HealthFraction > 1f) errors.Add("strategy ship " + ship.Id + " healthFraction invalid");
+            if (ship.Crew < 0) errors.Add("strategy ship " + ship.Id + " negative crew");
+            if (!FiniteNonNegative(ship.Supplies) || !FiniteNonNegative(ship.Ammo) || !FiniteNonNegative(ship.Fuel) || !FiniteNonNegative(ship.Energy)) errors.Add("strategy ship " + ship.Id + " negative supplies");
+            if (!ValidPosition(ship.Position, maxR)) errors.Add("strategy ship " + ship.Id + " position outside 0.9R");
+            if (ship.Cargo == null || !ValidCargo(ship.Cargo)) errors.Add("strategy ship " + ship.Id + " cargo has negative/NaN");
+        }
+    }
+
+    private static bool FiniteNonNegative(float value)
+    {
+        return !float.IsNaN(value) && !float.IsInfinity(value) && value >= 0f;
+    }
+
+    private static bool ValidPosition(WorldVector2 pos, float maxR)
+    {
+        if (float.IsNaN(pos.X) || float.IsNaN(pos.Y) || float.IsInfinity(pos.X) || float.IsInfinity(pos.Y))
+        {
+            return false;
+        }
+        return pos.Length <= maxR;
+    }
+
+    private static bool ValidCargo(SortedDictionary<string, float> cargo)
+    {
+        foreach (KeyValuePair<string, float> kv in cargo)
+        {
+            if (string.IsNullOrEmpty(kv.Key) || !FiniteNonNegative(kv.Value))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static List<string> ValidateForMultiplayer(GlobalWarPlayMode playMode, bool isMultiplayer)
@@ -207,8 +376,36 @@ public static class GlobalWarStateMigrations
 {
     public static readonly IReadOnlyDictionary<int, Action<JsonObject>> Steps = new Dictionary<int, Action<JsonObject>>
     {
-        [1] = MigrateV1ToV2
+        [1] = MigrateV1ToV2,
+        [2] = MigrateV2ToV3
     };
+
+    private static void MigrateV2ToV3(JsonObject root)
+    {
+        if (!TryGetULong(root, "seed", out ulong seed))
+        {
+            throw new InvalidDataException("State JSON v2 migration missing integer 'seed'");
+        }
+        if (!TryGetFloat(root, "worldRadiusMeters", out float radius))
+        {
+            throw new InvalidDataException("State JSON v2 migration missing number 'worldRadiusMeters'");
+        }
+        if (!root.TryGetPropertyValue("world", out JsonNode? worldNode) || worldNode is not JsonObject)
+        {
+            throw new InvalidDataException("State JSON v2 migration missing world object");
+        }
+        WorldModel world;
+        try
+        {
+            world = WorldGenerator.DeserializeJson(worldNode.ToJsonString());
+        }
+        catch (Exception ex) when (ex is not InvalidDataException)
+        {
+            throw new InvalidDataException("State JSON v2 migration invalid world: " + ex.Message, ex);
+        }
+        StrategyState strategy = StrategyInitializer.Create(seed, radius, world);
+        root["strategy"] = JsonNode.Parse(StrategyHash.CanonicalJson(strategy));
+    }
 
     private static void MigrateV1ToV2(JsonObject root)
     {
@@ -259,9 +456,9 @@ public static class GlobalWarStateMigrations
 
 public static class GlobalWarStateCodec
 {
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
-    private static readonly string[] RequiredTopLevel = { "schemaVersion", "seed", "difficulty", "worldRadiusMeters", "playMode", "profile", "world", "worldSpawned" };
+    private static readonly string[] RequiredTopLevel = { "schemaVersion", "seed", "difficulty", "worldRadiusMeters", "playMode", "profile", "world", "worldSpawned", "strategy" };
     private static readonly string[] RequiredProfile = { "owner", "money", "reputation", "shipSlots", "fleetSlots" };
 
     private static readonly JsonSerializerOptions JsonOptions = CreateOptions();
@@ -358,6 +555,12 @@ public static class GlobalWarStateCodec
         // covered by GameRoot.GetIntegrityHash; mixing it here desyncs peers with different wallets.
         hash = Mix(hash, state.World == null ? 0 : WorldGenerator.StaticHash(state.World));
         hash = Mix(hash, state.WorldSpawned ? 1 : 0);
+        if (state.Strategy != null)
+        {
+            ulong strategyHash = Convert.ToUInt64(StrategyHash.Compute(state.Strategy), 16);
+            hash = Mix(hash, (int)(strategyHash & 0xFFFFFFFFUL));
+            hash = Mix(hash, (int)(strategyHash >> 32));
+        }
         return unchecked((int)hash);
     }
 

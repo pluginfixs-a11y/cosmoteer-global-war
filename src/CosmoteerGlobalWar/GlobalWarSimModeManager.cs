@@ -1,5 +1,6 @@
 using Cosmoteer.Modes;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.Strategy;
 using Halfling.Serialization;
 using Halfling.Serialization.Generic;
 
@@ -21,5 +22,15 @@ internal sealed class GlobalWarSimModeManager : SimModeManager
         using SerialState serialState = SerialState.BeginOperation();
         serialState.SetCustomObject((SimModeManager?)this);
         reader.ReflectiveRead(this);
+    }
+
+    public override bool AreEnemies(int player1, int player2)
+    {
+        return StrategyFactions.AreEnemiesByPlayerIndex(player1, player2);
+    }
+
+    public override bool AreAllies(int player1, int player2)
+    {
+        return StrategyFactions.AreAlliesByPlayerIndex(player1, player2);
     }
 }

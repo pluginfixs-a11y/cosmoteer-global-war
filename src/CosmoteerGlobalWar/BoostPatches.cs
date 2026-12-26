@@ -27,6 +27,8 @@ internal static class BoostPatches
         PatchOne(harmony, report, "boost.ArcShield.ValidateShieldHit", AccessTools.DeclaredMethod(typeof(ArcShield), "ValidateShieldHit"), nameof(ShieldValidatePrefix), null);
         PatchOne(harmony, report, "boost.Part.OnHealthChanged", AccessTools.DeclaredMethod(typeof(Part), "OnHealthChanged"), nameof(PartHealthChangedPrefix), null);
         PatchOne(harmony, report, "boost.GameModeManager.AllowMPInput", AccessTools.DeclaredMethod(typeof(GameModeManager), "AllowMPInput"), null, nameof(AllowInputPostfix));
+        PatchOne(harmony, report, "strategy.GameModeManager.AllowMPInput", AccessTools.DeclaredMethod(typeof(GameModeManager), "AllowMPInput"), null, nameof(StrategyAllowInputPostfix));
+        PatchOne(harmony, report, "strategy.GameSaveHandler.TrySaveAsAsync", AccessTools.DeclaredMethod(typeof(Cosmoteer.Game.GameSaveHandler), "TrySaveAsAsync"), nameof(SavePreparePrefix), null);
     }
 
     private static void PatchOne(Harmony harmony, PatchReport report, string name, MethodBase? target, string? prefix, string? postfix)
@@ -174,6 +176,22 @@ internal static class BoostPatches
     private static void PartHealthChangedPrefix(Part __instance, int oldHealth, int newHealth)
     {
         BoostManager.OnPartDamaged(__instance, newHealth < oldHealth);
+    }
+
+    private static void StrategyAllowInputPostfix(MPInput mpInput, ref bool __result)
+    {
+        if (mpInput is MPStrategyInputV1)
+        {
+            __result = true;
+        }
+    }
+
+    private static void SavePreparePrefix(Cosmoteer.Game.GameSaveHandler __instance)
+    {
+        if (__instance._game?.Mode is GlobalWarGameModeManager manager)
+        {
+            manager.PrepareStrategySaveCache();
+        }
     }
 
     private static void AllowInputPostfix(MPInput mpInput, ref bool __result)

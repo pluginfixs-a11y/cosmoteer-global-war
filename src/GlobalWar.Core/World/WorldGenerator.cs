@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -623,6 +624,14 @@ public static class WorldGenerator
     {
         if (model == null) throw new ArgumentNullException(nameof(model));
         return JsonSerializer.Serialize(model, JsonOptions);
+    }
+
+    public static WorldModel DeserializeJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) throw new ArgumentException("World JSON is empty", nameof(json));
+        WorldModel? model = JsonSerializer.Deserialize<WorldModel>(json, JsonOptions);
+        if (model == null) throw new InvalidDataException("World JSON deserialized to null");
+        return model;
     }
 
     /// <summary>

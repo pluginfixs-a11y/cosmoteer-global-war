@@ -1,0 +1,331 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using Cosmoteer;
+using Cosmoteer.Data;
+using Cosmoteer.Game;
+using Cosmoteer.Generators.Simulation;
+using Cosmoteer.Resources;
+using Cosmoteer.Ships.Parts;
+using Cosmoteer.Ships;
+using Cosmoteer.Simulation;
+using GlobalWar.Core.Strategy;
+using GlobalWar.Core.World;
+using Halfling;
+using Halfling.Geometry;
+using Halfling.ObjectBits;
+using Halfling.Serialization.ObjectBits;
+
+namespace GlobalWar;
+
+/// <summary>
+/// Game-side materialization helpers for the strategic layer (plan 006): real Ship &lt;-&gt; ShipRecord
+/// round-trip via ObjectBits full runtime state, or from vanilla builtin ship blueprints.
+/// </summary>
+internal static class StrategyAdapter
+{
+    public const string TagPrefix = "globalwar.strat.";
+
+    public static string TagFor(int shipRecordId)
+    {
+        return TagPrefix + shipRecordId.ToString(CultureInfo.InvariantCulture);
+    }
+
+    public static bool TryParseTag(string tag, out int shipRecordId)
+    {
+        shipRecordId = 0;
+        if (!tag.StartsWith(TagPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return int.TryParse(tag.Substring(TagPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out shipRecordId);
+    }
+
+    public static (int ok, int missing) VerifyBlueprints()
+    {
+        int ok = 0;
+        int missing = 0;
+        var missingList = new List<string>();
+        foreach (string id in BlueprintCatalog.AllIds())
+        {
+            if (GameApp.Rules.BuiltinShips.TryGetShip(new ID<BuiltinShipRules>(id), out _))
+            {
+                ok++;
+            }
+            else
+            {
+                missing++;
+                if (missingList.Count < 8)
+                {
+                    missingList.Add(id);
+                }
+            }
+        }
+        if (missing > 0)
+        {
+            ModEntry.Log("STRAT blueprint missing count=" + missing.ToString(CultureInfo.InvariantCulture) + " ids=" + string.Join(",", missingList));
+        }
+        return (ok, missing);
+    }
+
+    public static string EncodeShipState(Ship ship, out int rawBytes)
+    {
+        var node = new OBNode();
+        App.ObjectBitsSerializer.Write(node, ship);
+        using var stream = new MemoryStream();
+        node.WriteTo(stream);
+        byte[] raw = stream.ToArray();
+        rawBytes = raw.Length;
+        using var compressed = new MemoryStream();
+        using (var gzip = new System.IO.Compression.GZipStream(compressed, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+        {
+            gzip.Write(raw, 0, raw.Length);
+        }
+        return Convert.ToBase64String(compressed.ToArray());
+    }
+
+    public static Ship? DecodeShipState(string base64, int version)
+    {
+        byte[] bytes = Convert.FromBase64String(base64);
+        if (version < 2)
+        {
+            using var rawStream = new MemoryStream(bytes);
+            var rawNode = new OBNode(rawStream);
+            return App.ObjectBitsSerializer.Read<Ship>(rawNode);
+        }
+        using var input = new MemoryStream(bytes);
+        using var gzip = new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        gzip.CopyTo(output);
+        output.Position = 0;
+        var node = new OBNode(output);
+        return App.ObjectBitsSerializer.Read<Ship>(node);
+    }
+
+    private static readonly (string ResourceId, string CargoKey)[] CargoMap =
+    {
+        ("iron", "iron"), ("copper", "copper"), ("carbon", "carbon"), ("gold", "gold"),
+        ("tritanium", "tritanium"), ("sulfur", "sulfur"), ("uranium", "uranium"), ("hyperium", "hyperium"),
+        ("coil", "coil"), ("steel", "steel"), ("processor", "processor"), ("diamond", "diamond"),
+        ("tristeel", "tristeel"), ("enriched_uranium", "enriched_uranium")
+    };
+
+    private static readonly string[] AmmoResourceIds =
+    {
+        "bullet", "missile_part_he", "missile_part_emp", "missile_part_nuke", "missile_part_thermal"
+    };
+
+    private static float ResourceTotal(Ship ship, string resourceId)
+    {
+        try
+        {
+            return ship.Resources.GetResourceTotal(new ID<ResourceRules>(resourceId));
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT resource error id=" + resourceId + ": " + ex.GetType().Name + ": " + ex.Message);
+            return 0f;
+        }
+    }
+
+    public static void CaptureSummary(Ship ship, ShipRecord record)
+    {
+        try
+        {
+            float health = 0f;
+            float maxHealth = 0f;
+            foreach (Part part in ship.Parts)
+            {
+                int partMax = part.Rules.MaxHealth;
+                if (partMax <= 0)
+                {
+                    continue;
+                }
+                health += Math.Min(part.Health, partMax);
+                maxHealth += partMax;
+            }
+            if (maxHealth > 0f)
+            {
+                record.HealthFraction = Math.Clamp(health / maxHealth, 0f, 1f);
+            }
+            record.Crew = ship.Crew.Assigned.Count;
+            record.Position = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y);
+
+            // Summary fields are in strategic 0..100 units (same scale as the initial records).
+            float ammo = 0f;
+            for (int i = 0; i < AmmoResourceIds.Length; i++)
+            {
+                ammo += ResourceTotal(ship, AmmoResourceIds[i]);
+            }
+            float fuel = ResourceTotal(ship, "hyperium");
+            float energy = ResourceTotal(ship, "battery");
+            record.Ammo = Math.Clamp(ammo, 0f, 100f);
+            record.Fuel = Math.Clamp(fuel, 0f, 100f);
+            record.Energy = Math.Clamp(energy, 0f, 100f);
+            record.Supplies = Math.Clamp((record.Ammo + record.Fuel + record.Energy) / 3f, 0f, 100f);
+            record.Cargo.Clear();
+            for (int i = 0; i < CargoMap.Length; i++)
+            {
+                float amount = ResourceTotal(ship, CargoMap[i].ResourceId);
+                if (amount > 0f)
+                {
+                    record.Cargo[CargoMap[i].CargoKey] = amount;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT summary error ship=" + record.Id + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    public static Vector2 FormationPosition(WorldVector2 basePos, int index, float maxRadius)
+    {
+        // Index 0 (lead ship) stays exactly on the record position: dematerialization stores the
+        // lead ship position back into Fleet/Convoy.Position, so any offset here would drift it.
+        float x = basePos.X;
+        float y = basePos.Y;
+        if (index > 0)
+        {
+            float angle = index * 2.399963f;
+            float radius = 250f + (index % 4) * 150f;
+            x += MathF.Cos(angle) * radius;
+            y += MathF.Sin(angle) * radius;
+        }
+        var len = MathF.Sqrt(x * x + y * y);
+        if (len > maxRadius && len > 1e-3f)
+        {
+            float k = maxRadius / len;
+            x *= k;
+            y *= k;
+        }
+        return new Vector2(x, y);
+    }
+
+    public static Ship? CreateShip(
+        GameRoot game,
+        ShipRecord record,
+        Vector2 position,
+        out string error,
+        out bool restored)
+    {
+        error = "";
+        restored = false;
+        Ship? ship = null;
+        try
+        {
+            if (!string.IsNullOrEmpty(record.StateBytes))
+            {
+                ship = DecodeShipState(record.StateBytes!, record.StateBytesVersion);
+                restored = ship != null;
+                if (ship == null)
+                {
+                    error = "decode returned null";
+                    return null;
+                }
+            }
+            else
+            {
+                if (!GameApp.Rules.BuiltinShips.TryGetShip(new ID<BuiltinShipRules>(record.BlueprintId), out BuiltinShipRules? rules))
+                {
+                    error = "blueprint missing: " + record.BlueprintId;
+                    return null;
+                }
+                int playerIndex = StrategyFactions.PlayerIndexFor(record.FactionId, record.Class == ShipClass.Civilian);
+                ship = rules.File.LoadFullShip(playerIndex, blueprintsOnly: false, centerOnZero: false, spawnWithCrew: true, initializeToMax: true, builtByPlayer: false, randSeed: (ulong)(uint)record.Id);
+                if (ship == null)
+                {
+                    error = "LoadFullShip returned null";
+                    return null;
+                }
+                ship.Metadata.PlayerIndex = playerIndex;
+            }
+            ship.WorldCenter = position;
+            ship.Tags ??= new HashSet<ID<SimObjectSpawner>>();
+            ship.Tags.Add(new ID<SimObjectSpawner>(TagFor(record.Id)));
+            game.Sim.Ships.Add(ship, giveDefaultCommand: false, reseedShipRand: false);
+            game.Sim.Ships.RefreshShipPosition(ship);
+            return ship;
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetType().Name + ": " + ex.Message;
+            if (ship != null && ship.ExistsInSim(game.Sim))
+            {
+                try
+                {
+                    game.Sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+                }
+                catch (Exception removeEx)
+                {
+                    ModEntry.LogOnce("STRAT create cleanup error: " + removeEx.GetType().Name + ": " + removeEx.Message);
+                }
+            }
+            return null;
+        }
+    }
+
+    public static ShipRecord? FindShipRecord(StrategyState strategy, int shipRecordId, out string owner)
+    {
+        owner = "";
+        for (int i = 0; i < strategy.Fleets.Count; i++)
+        {
+            FleetRecord fleet = strategy.Fleets[i];
+            for (int j = 0; j < fleet.Ships.Count; j++)
+            {
+                if (fleet.Ships[j].Id == shipRecordId)
+                {
+                    owner = "F" + fleet.Id.ToString(CultureInfo.InvariantCulture);
+                    return fleet.Ships[j];
+                }
+            }
+        }
+        for (int i = 0; i < strategy.Convoys.Count; i++)
+        {
+            ConvoyRecord convoy = strategy.Convoys[i];
+            for (int j = 0; j < convoy.Ships.Count; j++)
+            {
+                if (convoy.Ships[j].Id == shipRecordId)
+                {
+                    owner = "C" + convoy.Id.ToString(CultureInfo.InvariantCulture);
+                    return convoy.Ships[j];
+                }
+            }
+        }
+        return null;
+    }
+
+    public static bool TryFindOwnerKey(StrategyState strategy, int shipRecordId, out StrategyRecordKind kind, out int recordId)
+    {
+        kind = StrategyRecordKind.Fleet;
+        recordId = 0;
+        for (int i = 0; i < strategy.Fleets.Count; i++)
+        {
+            FleetRecord fleet = strategy.Fleets[i];
+            for (int j = 0; j < fleet.Ships.Count; j++)
+            {
+                if (fleet.Ships[j].Id == shipRecordId)
+                {
+                    kind = StrategyRecordKind.Fleet;
+                    recordId = fleet.Id;
+                    return true;
+                }
+            }
+        }
+        for (int i = 0; i < strategy.Convoys.Count; i++)
+        {
+            ConvoyRecord convoy = strategy.Convoys[i];
+            for (int j = 0; j < convoy.Ships.Count; j++)
+            {
+                if (convoy.Ships[j].Id == shipRecordId)
+                {
+                    kind = StrategyRecordKind.Convoy;
+                    recordId = convoy.Id;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

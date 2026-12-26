@@ -209,8 +209,10 @@ public class WorldGeneratorTests
         root["schemaVersion"] = 1;
         root.Remove("world");
         root.Remove("worldSpawned");
+        root.Remove("strategy");
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(root.ToJsonString());
-        Assert.Equal(2, loaded.SchemaVersion);
+        Assert.Equal(3, loaded.SchemaVersion);
+        Assert.NotNull(loaded.Strategy);
         Assert.Equal(555UL, loaded.Seed);
         Assert.Equal(600_000f, loaded.WorldRadiusMeters, 3);
         Assert.NotNull(loaded.World);

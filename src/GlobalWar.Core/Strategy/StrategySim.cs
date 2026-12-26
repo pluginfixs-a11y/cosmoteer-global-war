@@ -1,0 +1,789 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using GlobalWar.Core.World;
+
+namespace GlobalWar.Core.Strategy;
+
+public sealed class StrategyTickContext
+{
+    public WorldModel World { get; init; } = null!;
+    public List<WorldVector2> PlayerAnchors { get; init; } = new List<WorldVector2>();
+    public float MaterializeRadius { get; init; } = StrategyConstants.MaterializeRadiusMeters;
+    public float DematerializeRadius { get; init; } = StrategyConstants.DematerializeRadiusMeters;
+}
+
+public static class StrategyConstants
+{
+    public const int TickSeconds = 1;
+    public const float ContactMeters = 8000f;
+    public const float PatrolRadiusMeters = 25000f;
+    public const float MaterializeRadiusMeters = 30000f;
+    public const float DematerializeRadiusMeters = 35000f;
+    public const int MinRealShipBudget = 100;
+    public const int MaxRealShipBudget = 200;
+    public const int RealShipBudget = 200;
+    public const int EventCapacity = 256;
+    public const float LargeSpeed = 70f;
+    public const float MediumSpeed = 90f;
+    public const float SmallSpeed = 120f;
+    public const float ConvoySpeed = 80f;
+    public const float MiningSpeed = 100f;
+    public const float PirateSpeed = 110f;
+    public const float StationProductionPerTick = 0.02f;
+    public const float StationCap = 5000f;
+    public const float SupplyDrainPerShip = 0.002f;
+    public const float SupplyResupplyPerTick = 2f;
+    public const float RepairPerTick = 0.01f;
+    public const float MinerRatePerTransport = 0.5f;
+    public const float MinerCapacityPerTransport = 200f;
+    public const int LoadTicks = 30;
+    public const int UnloadTicks = 30;
+    public const int MiningMaxTicks = 240;
+    public const int BattleCooldownTicks = 1800;
+}
+
+public static class StrategySim
+{
+    private const float MaxPositionFraction = 0.9f;
+
+    public static void Tick(StrategyState state, StrategyTickContext ctx)
+    {
+        if (state == null)
+        {
+            throw new ArgumentNullException(nameof(state));
+        }
+        if (ctx == null || ctx.World == null)
+        {
+            throw new ArgumentNullException(nameof(ctx));
+        }
+        WorldModel world = ctx.World;
+        float maxR = world.RadiusMeters * MaxPositionFraction;
+        state.Tick++;
+        long tick = state.Tick;
+
+        var stations = new Dictionary<int, StationRecord>();
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            StationRecord station = state.Stations[i];
+            stations[station.Id] = station;
+            ProduceStation(station, tick);
+        }
+
+        var fields = new Dictionary<int, AsteroidFieldRecord>();
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            fields[world.AsteroidFields[i].Id] = world.AsteroidFields[i];
+        }
+
+        TickFleets(state, ctx, stations, maxR, tick);
+        TickConvoys(state, ctx, stations, fields, maxR, tick);
+
+        TickContacts(state, ctx, stations, tick, maxR);
+
+        // Drop any fleet/convoy whose ships were all lost (order independent: sort by id first).
+        var destroyedFleets = new List<FleetRecord>();
+        for (int i = 0; i < state.Fleets.Count; i++)
+        {
+            if (state.Fleets[i].Ships.Count == 0)
+            {
+                destroyedFleets.Add(state.Fleets[i]);
+            }
+        }
+        destroyedFleets.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int i = 0; i < destroyedFleets.Count; i++)
+        {
+            FleetRecord fleet = destroyedFleets[i];
+            AddEvent(state, StrategyEventKind.FleetDestroyed, fleet.FactionId, -1, fleet.Position,
+                "fleet-destroyed faction=" + fleet.FactionId.ToString(CultureInfo.InvariantCulture) + " id=" + fleet.Id.ToString(CultureInfo.InvariantCulture));
+            state.Fleets.Remove(fleet);
+        }
+        var destroyedConvoys = new List<ConvoyRecord>();
+        for (int i = 0; i < state.Convoys.Count; i++)
+        {
+            if (state.Convoys[i].Ships.Count == 0)
+            {
+                destroyedConvoys.Add(state.Convoys[i]);
+            }
+        }
+        destroyedConvoys.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int i = 0; i < destroyedConvoys.Count; i++)
+        {
+            ConvoyRecord convoy = destroyedConvoys[i];
+            AddEvent(state, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
+                "convoy-lost faction=" + convoy.FactionId.ToString(CultureInfo.InvariantCulture) + " id=" + convoy.Id.ToString(CultureInfo.InvariantCulture));
+            state.Convoys.Remove(convoy);
+        }
+    }
+
+    private static void ProduceStation(StationRecord station, long tick)
+    {
+        station.LastProductionTick = tick;
+        SortedDictionary<string, float> inv = station.Inventory;
+        foreach (string key in StrategyInitializer.StationStock)
+        {
+            float add = key is "supplies" or "ammo" or "fuel" ? StrategyConstants.StationProductionPerTick : StrategyConstants.StationProductionPerTick * 0.5f;
+            if (!inv.TryGetValue(key, out float current))
+            {
+                current = 0f;
+            }
+            // Unloading/mining can push a stockpile above StationCap; production must not clamp it down.
+            float cap = MathF.Max(StrategyConstants.StationCap, current);
+            inv[key] = MathF.Min(cap, current + add);
+        }
+    }
+
+    private static void TickFleets(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, float maxR, long tick)
+    {
+        float materializeRadius = ctx.MaterializeRadius;
+        foreach (FleetRecord fleet in state.Fleets)
+        {
+            if (IsPinned(fleet.Ships))
+            {
+                continue;
+            }
+            stations.TryGetValue(fleet.HomeStationId, out StationRecord? home);
+            WorldVector2 homePos = home != null ? home.Position : fleet.PatrolCenter;
+            float speed = FleetSpeed(fleet.Kind);
+
+            if (fleet.State == FleetState.Retreat)
+            {
+                fleet.TargetPosition = homePos;
+                bool arrivedHome = MoveToward(fleet.Position, homePos, speed, out WorldVector2 homeNext);
+                fleet.Position = homeNext;
+                if (arrivedHome)
+                {
+                    fleet.State = FleetState.Patrol;
+                    fleet.PatrolCenter = homePos;
+                    fleet.TargetPosition = null;
+                }
+            }
+            else
+            {
+                if (fleet.State == FleetState.Patrol)
+                {
+                    if ((tick + fleet.Id) % 300 == 0)
+                    {
+                        ulong rngSeed = state.Seed ^ (ulong)tick * 0x9E3779B97F4A7C15UL ^ (ulong)(uint)fleet.Id;
+                        var rng = new SplitMix64(rngSeed);
+                        WorldVector2 target = StrategyInitializer.ClampToDisk(
+                            fleet.PatrolCenter + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(5000f, StrategyConstants.PatrolRadiusMeters)), maxR);
+                        fleet.TargetPosition = target;
+                        fleet.State = FleetState.EnRoute;
+                    }
+                }
+                else if (fleet.TargetPosition.HasValue)
+                {
+                    WorldVector2 target = StrategyInitializer.ClampToDisk(fleet.TargetPosition.Value, maxR);
+                    bool arrived = MoveToward(fleet.Position, target, speed, out WorldVector2 next);
+                    fleet.Position = next;
+                    if (arrived)
+                    {
+                        fleet.State = FleetState.Patrol;
+                        fleet.TargetPosition = null;
+                    }
+                }
+                else
+                {
+                    fleet.State = FleetState.Patrol;
+                }
+            }
+
+            fleet.Position = StrategyInitializer.ClampToDisk(fleet.Position, maxR);
+            float homeDist = fleet.Position.DistanceTo(homePos);
+            if (home != null && homeDist <= 5000f)
+            {
+                float avgSupplies = ResupplyAndRepair(fleet.Ships);
+                if (avgSupplies < 99f)
+                {
+                    // Stay docked until fully supplied.
+                    fleet.State = FleetState.Patrol;
+                    fleet.TargetPosition = null;
+                    continue;
+                }
+            }
+            else
+            {
+                DrainSupplies(fleet.Ships);
+            }
+
+            float avg = AverageSupplies(fleet.Ships);
+            if (avg < 20f && home != null && fleet.State != FleetState.Retreat)
+            {
+                fleet.State = FleetState.Retreat;
+                fleet.TargetPosition = homePos;
+            }
+        }
+    }
+
+    private static void TickConvoys(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR, long tick)
+    {
+        foreach (ConvoyRecord convoy in state.Convoys)
+        {
+            if (IsPinned(convoy.Ships))
+            {
+                continue;
+            }
+            if (convoy.Kind == ConvoyKind.Trade)
+            {
+                TickTradeConvoy(convoy, stations, maxR);
+            }
+            else
+            {
+                TickMiningConvoy(convoy, stations, fields, maxR);
+            }
+            convoy.Position = StrategyInitializer.ClampToDisk(convoy.Position, maxR);
+        }
+    }
+
+    private static void TickTradeConvoy(ConvoyRecord convoy, Dictionary<int, StationRecord> stations, float maxR)
+    {
+        if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? from) || !stations.TryGetValue(convoy.ToStationId, out StationRecord? to))
+        {
+            return;
+        }
+        switch (convoy.State)
+        {
+            case ConvoyState.Loading:
+                convoy.StateTicks++;
+                if (convoy.StateTicks >= StrategyConstants.LoadTicks)
+                {
+                    LoadCargo(convoy, from);
+                    convoy.State = ConvoyState.EnRoute;
+                    convoy.StateTicks = 0;
+                }
+                break;
+            case ConvoyState.EnRoute:
+                bool tradeArrived = MoveToward(convoy.Position, to.Position, StrategyConstants.ConvoySpeed, out WorldVector2 tradeNext);
+                convoy.Position = tradeNext;
+                if (tradeArrived)
+                {
+                    convoy.State = ConvoyState.Unloading;
+                    convoy.StateTicks = 0;
+                }
+                break;
+            case ConvoyState.Unloading:
+                convoy.StateTicks++;
+                if (convoy.StateTicks >= StrategyConstants.UnloadTicks)
+                {
+                    UnloadCargo(convoy, to);
+                    convoy.State = ConvoyState.Returning;
+                    convoy.StateTicks = 0;
+                }
+                break;
+            case ConvoyState.Returning:
+                bool returnedArrived = MoveToward(convoy.Position, from.Position, StrategyConstants.ConvoySpeed, out WorldVector2 returnedNext);
+                convoy.Position = returnedNext;
+                if (returnedArrived)
+                {
+                    convoy.State = ConvoyState.Loading;
+                    convoy.StateTicks = 0;
+                }
+                break;
+            default:
+                convoy.State = ConvoyState.Returning;
+                break;
+        }
+    }
+
+    private static void TickMiningConvoy(ConvoyRecord convoy, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR)
+    {
+        if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? home) || !fields.TryGetValue(convoy.FieldId, out AsteroidFieldRecord? field))
+        {
+            return;
+        }
+        int transports = 0;
+        for (int i = 0; i < convoy.Ships.Count; i++)
+        {
+            if (convoy.Ships[i].Role == ShipRole.Transport)
+            {
+                transports++;
+            }
+        }
+        if (transports <= 0)
+        {
+            transports = 1;
+        }
+        float capacity = StrategyConstants.MinerCapacityPerTransport * transports;
+        switch (convoy.State)
+        {
+            case ConvoyState.EnRoute:
+                bool toFieldArrived = MoveToward(convoy.Position, field.Position, StrategyConstants.MiningSpeed, out WorldVector2 toFieldNext);
+                convoy.Position = toFieldNext;
+                if (toFieldArrived)
+                {
+                    convoy.State = ConvoyState.Loading;
+                    convoy.StateTicks = 0;
+                }
+                break;
+            case ConvoyState.Loading:
+                convoy.StateTicks++;
+                if (!convoy.Cargo.TryGetValue("ore", out float ore))
+                {
+                    ore = 0f;
+                }
+                ore = MathF.Min(capacity, ore + StrategyConstants.MinerRatePerTransport * transports);
+                convoy.Cargo["ore"] = ore;
+                if (ore >= capacity - 0.001f || convoy.StateTicks >= StrategyConstants.MiningMaxTicks)
+                {
+                    convoy.State = ConvoyState.Returning;
+                    convoy.StateTicks = 0;
+                }
+                break;
+            case ConvoyState.Returning:
+                bool toHomeArrived = MoveToward(convoy.Position, home.Position, StrategyConstants.MiningSpeed, out WorldVector2 toHomeNext);
+                convoy.Position = toHomeNext;
+                if (toHomeArrived)
+                {
+                    convoy.State = ConvoyState.Unloading;
+                    convoy.StateTicks = 0;
+                }
+                break;
+            case ConvoyState.Unloading:
+                convoy.StateTicks++;
+                if (convoy.StateTicks >= StrategyConstants.UnloadTicks)
+                {
+                    if (convoy.Cargo.TryGetValue("ore", out float oreUnload))
+                    {
+                        home.Inventory.TryGetValue("iron", out float iron);
+                        home.Inventory["iron"] = MathF.Min(StrategyConstants.StationCap * 4f, iron + oreUnload);
+                    }
+                    convoy.Cargo.Clear();
+                    convoy.State = ConvoyState.EnRoute;
+                    convoy.StateTicks = 0;
+                }
+                break;
+            default:
+                convoy.State = ConvoyState.EnRoute;
+                break;
+        }
+    }
+
+    private static void LoadCargo(ConvoyRecord convoy, StationRecord from)
+    {
+        int transports = 0;
+        for (int i = 0; i < convoy.Ships.Count; i++)
+        {
+            if (convoy.Ships[i].Role == ShipRole.Transport)
+            {
+                transports++;
+            }
+        }
+        float capacity = 40f * Math.Max(1, transports);
+        string[] goods = StrategyInitializer.Goods;
+        string goodA = goods[(int)((uint)convoy.Id % (uint)goods.Length)];
+        string goodB = goods[(int)(((uint)convoy.Id + 3u) % (uint)goods.Length)];
+        LoadGood(convoy, from, goodA, capacity);
+        if (goodB != goodA)
+        {
+            LoadGood(convoy, from, goodB, capacity * 0.5f);
+        }
+    }
+
+    private static void LoadGood(ConvoyRecord convoy, StationRecord from, string good, float capacity)
+    {
+        from.Inventory.TryGetValue(good, out float available);
+        if (available <= 0f)
+        {
+            return;
+        }
+        float current = convoy.Cargo.TryGetValue(good, out float c) ? c : 0f;
+        float take = MathF.Min(MathF.Min(available, capacity - current), 40f);
+        if (take <= 0f)
+        {
+            return;
+        }
+        from.Inventory[good] = available - take;
+        convoy.Cargo[good] = current + take;
+    }
+
+    private static void UnloadCargo(ConvoyRecord convoy, StationRecord to)
+    {
+        foreach (KeyValuePair<string, float> kv in convoy.Cargo)
+        {
+            to.Inventory.TryGetValue(kv.Key, out float current);
+            to.Inventory[kv.Key] = MathF.Min(StrategyConstants.StationCap * 4f, current + kv.Value);
+        }
+        convoy.Cargo.Clear();
+    }
+
+    private sealed class UnitRef
+    {
+        public bool IsFleet;
+        public FleetRecord? Fleet;
+        public ConvoyRecord? Convoy;
+        public int Id;
+        public int Faction;
+        public WorldVector2 Position;
+    }
+
+    private static void TickContacts(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, long tick, float maxR)
+    {
+        var units = new List<UnitRef>(state.Fleets.Count + state.Convoys.Count);
+        for (int i = 0; i < state.Fleets.Count; i++)
+        {
+            FleetRecord fleet = state.Fleets[i];
+            units.Add(new UnitRef { IsFleet = true, Fleet = fleet, Id = fleet.Id, Faction = fleet.FactionId, Position = fleet.Position });
+        }
+        for (int i = 0; i < state.Convoys.Count; i++)
+        {
+            ConvoyRecord convoy = state.Convoys[i];
+            units.Add(new UnitRef { IsFleet = false, Convoy = convoy, Id = convoy.Id, Faction = convoy.FactionId, Position = convoy.Position });
+        }
+        units.Sort((a, b) => a.Id.CompareTo(b.Id));
+        if (state.PendingPairs.Count > 0)
+        {
+            var fleetIdSet = new HashSet<int>();
+            var convoyIdSet = new HashSet<int>();
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (units[i].IsFleet)
+                {
+                    fleetIdSet.Add(units[i].Id);
+                }
+                else
+                {
+                    convoyIdSet.Add(units[i].Id);
+                }
+            }
+            state.PendingPairs.RemoveAll(pair => !PendingPairExists(pair, fleetIdSet, convoyIdSet));
+        }
+
+        const float cell = StrategyConstants.ContactMeters;
+        var grid = new Dictionary<long, List<int>>();
+        for (int i = 0; i < units.Count; i++)
+        {
+            long key = CellKey(units[i].Position, cell);
+            if (!grid.TryGetValue(key, out List<int>? bucket))
+            {
+                bucket = new List<int>();
+                grid[key] = bucket;
+            }
+            bucket.Add(i);
+        }
+
+        var pending = new HashSet<string>(state.PendingPairs, StringComparer.Ordinal);
+        float contactSq = StrategyConstants.ContactMeters * StrategyConstants.ContactMeters;
+        float materializeSq = ctx.MaterializeRadius * ctx.MaterializeRadius;
+
+        var resolved = new List<(UnitRef A, UnitRef B)>();
+        for (int i = 0; i < units.Count; i++)
+        {
+            UnitRef a = units[i];
+            int cx = (int)MathF.Floor(a.Position.X / cell);
+            int cy = (int)MathF.Floor(a.Position.Y / cell);
+            for (int ox = -1; ox <= 1; ox++)
+            {
+                for (int oy = -1; oy <= 1; oy++)
+                {
+                    long key = ((long)(cx + ox) << 32) ^ (uint)(cy + oy);
+                    if (!grid.TryGetValue(key, out List<int>? bucket))
+                    {
+                        continue;
+                    }
+                    for (int k = 0; k < bucket.Count; k++)
+                    {
+                        int j = bucket[k];
+                        if (j <= i)
+                        {
+                            continue;
+                        }
+                        UnitRef b = units[j];
+                        if (!StrategyFactions.Hostile(a.Faction, b.Faction))
+                        {
+                            continue;
+                        }
+                        long cooldownA = a.IsFleet ? a.Fleet!.NextBattleTick : a.Convoy!.NextBattleTick;
+                        long cooldownB = b.IsFleet ? b.Fleet!.NextBattleTick : b.Convoy!.NextBattleTick;
+                        if (tick < cooldownA || tick < cooldownB)
+                        {
+                            continue;
+                        }
+                        if (a.Position.DistanceSquaredTo(b.Position) > contactSq)
+                        {
+                            continue;
+                        }
+                        string pairKey = PairKey(a, b);
+                        // A pinned (materialized) record has real ships in the sim: abstract auto-battle
+                        // must never remove its records behind the real ships' back (that left stale tags
+                        // and desynced StateJson). Such contacts stay pending until the real fight.
+                        bool anyPinned = a.IsFleet ? IsPinned(a.Fleet!.Ships) : IsPinned(a.Convoy!.Ships);
+                        if (!anyPinned)
+                        {
+                            anyPinned = b.IsFleet ? IsPinned(b.Fleet!.Ships) : IsPinned(b.Convoy!.Ships);
+                        }
+                        bool nearPlayer = anyPinned;
+                        if (!nearPlayer && ctx.PlayerAnchors.Count > 0)
+                        {
+                            WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
+                            for (int p = 0; p < ctx.PlayerAnchors.Count; p++)
+                            {
+                                if (ctx.PlayerAnchors[p].DistanceSquaredTo(mid) <= materializeSq)
+                                {
+                                    nearPlayer = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (nearPlayer)
+                        {
+                            if (pending.Add(pairKey))
+                            {
+                                WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
+                                AddEvent(state, StrategyEventKind.BattlePendingReal, a.Faction, b.Faction, mid,
+                                    string.Format(CultureInfo.InvariantCulture, "battle-pending tick={0} a={1} b={2}", tick, a.Id, b.Id));
+                            }
+                            continue;
+                        }
+                        pending.Remove(pairKey);
+                        resolved.Add((a, b));
+                    }
+                }
+            }
+        }
+
+        foreach ((UnitRef a, UnitRef b) in resolved)
+        {
+            List<ShipRecord> shipsA = a.IsFleet ? a.Fleet!.Ships : a.Convoy!.Ships;
+            List<ShipRecord> shipsB = b.IsFleet ? b.Fleet!.Ships : b.Convoy!.Ships;
+            if (shipsA.Count == 0 || shipsB.Count == 0)
+            {
+                continue;
+            }
+            WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
+            AutoBattleResult result = AutoBattle.Resolve(shipsA, a.Faction, shipsB, b.Faction, state.Seed, tick, a.Id, b.Id);
+            long nextBattle = tick + StrategyConstants.BattleCooldownTicks;
+            if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle; else a.Convoy!.NextBattleTick = nextBattle;
+            if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle; else b.Convoy!.NextBattleTick = nextBattle;
+            AddEvent(state, StrategyEventKind.BattleResolved, a.Faction, b.Faction, mid, result.Summary);
+            RecordSectorBattle(state, ctx.World, mid, tick, result.Winner);
+            RetreatIfBroken(a, result.RawPowerA, result.RawPowerB, result.Winner, stations);
+            RetreatIfBroken(b, result.RawPowerB, result.RawPowerA, result.Winner, stations);
+        }
+
+        state.PendingPairs = pending.OrderBy(p => p, StringComparer.Ordinal).ToList();
+    }
+
+    private static void RetreatIfBroken(UnitRef unit, float ownRaw, float otherRaw, int winnerFaction, Dictionary<int, StationRecord> stations)
+    {
+        if (winnerFaction == unit.Faction || otherRaw <= 0f)
+        {
+            return;
+        }
+        float ratio = ownRaw / otherRaw;
+        if (ratio >= AutoBattle.RetreatThreshold)
+        {
+            return;
+        }
+        if (unit.IsFleet && unit.Fleet != null)
+        {
+            FleetRecord fleet = unit.Fleet;
+            stations.TryGetValue(fleet.HomeStationId, out StationRecord? home);
+            fleet.State = FleetState.Retreat;
+            fleet.RetreatTicks = 0;
+            fleet.TargetPosition = home != null ? home.Position : fleet.PatrolCenter;
+        }
+        else if (unit.Convoy != null)
+        {
+            unit.Convoy.State = ConvoyState.Returning;
+            unit.Convoy.StateTicks = 0;
+        }
+    }
+
+    private static void RecordSectorBattle(StrategyState state, WorldModel world, WorldVector2 pos, long tick, int winnerFaction)
+    {
+        float hexRadius = HexSectors.HexRadiusMetersFor(world.RadiusMeters);
+        HexCoord hex = HexSectors.WorldToHex(pos, hexRadius);
+        for (int i = 0; i < state.Sectors.Count; i++)
+        {
+            SectorState sector = state.Sectors[i];
+            if (sector.Q == hex.Q && sector.R == hex.R)
+            {
+                sector.BattleCount++;
+                sector.LastBattleTick = tick;
+                sector.OwnerFactionId = winnerFaction;
+                return;
+            }
+        }
+    }
+
+    public static bool NotifyShipLost(StrategyState state, int shipRecordId, long tick, WorldVector2 pos)
+    {
+        for (int i = 0; i < state.Fleets.Count; i++)
+        {
+            FleetRecord fleet = state.Fleets[i];
+            int index = fleet.Ships.FindIndex(s => s.Id == shipRecordId);
+            if (index >= 0)
+            {
+                fleet.Ships.RemoveAt(index);
+                AddEvent(state, StrategyEventKind.ShipLost, fleet.FactionId, -1, pos,
+                    string.Format(CultureInfo.InvariantCulture, "ship-lost fleet={0} ship={1} tick={2}", fleet.Id, shipRecordId, tick));
+                if (fleet.Ships.Count == 0)
+                {
+                    state.Fleets.RemoveAt(i);
+                    AddEvent(state, StrategyEventKind.FleetDestroyed, fleet.FactionId, -1, fleet.Position,
+                        string.Format(CultureInfo.InvariantCulture, "fleet-destroyed faction={0} id={1}", fleet.FactionId, fleet.Id));
+                }
+                return true;
+            }
+        }
+        for (int i = 0; i < state.Convoys.Count; i++)
+        {
+            ConvoyRecord convoy = state.Convoys[i];
+            int index = convoy.Ships.FindIndex(s => s.Id == shipRecordId);
+            if (index >= 0)
+            {
+                convoy.Ships.RemoveAt(index);
+                AddEvent(state, StrategyEventKind.ShipLost, convoy.FactionId, -1, pos,
+                    string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, shipRecordId, tick));
+                if (convoy.Ships.Count == 0)
+                {
+                    state.Convoys.RemoveAt(i);
+                    AddEvent(state, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
+                        string.Format(CultureInfo.InvariantCulture, "convoy-lost faction={0} id={1}", convoy.FactionId, convoy.Id));
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void AddEvent(StrategyState state, StrategyEventKind kind, int factionA, int factionB, WorldVector2 pos, string summary)
+    {
+        var ev = new StrategyEvent
+        {
+            Id = ++state.LastEventId,
+            Tick = state.Tick,
+            Kind = kind,
+            FactionA = factionA,
+            FactionB = factionB,
+            Position = pos,
+            Summary = summary
+        };
+        state.Events.Add(ev);
+        while (state.Events.Count > StrategyConstants.EventCapacity)
+        {
+            state.Events.RemoveAt(0);
+        }
+    }
+
+    public static bool IsPinned(List<ShipRecord> ships)
+    {
+        for (int i = 0; i < ships.Count; i++)
+        {
+            if (ships[i].IsPinned)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static float FleetSpeed(FleetKind kind)
+    {
+        return kind switch
+        {
+            FleetKind.Large => StrategyConstants.LargeSpeed,
+            FleetKind.Medium => StrategyConstants.MediumSpeed,
+            FleetKind.Small => StrategyConstants.SmallSpeed,
+            _ => StrategyConstants.PirateSpeed
+        };
+    }
+
+    private static bool MoveToward(WorldVector2 pos, WorldVector2 target, float speed, out WorldVector2 next)
+    {
+        float dx = target.X - pos.X;
+        float dy = target.Y - pos.Y;
+        float distSq = dx * dx + dy * dy;
+        if (distSq <= speed * speed)
+        {
+            next = target;
+            return true;
+        }
+        float dist = MathF.Sqrt(distSq);
+        float inv = speed / dist;
+        next = new WorldVector2(pos.X + dx * inv, pos.Y + dy * inv);
+        return false;
+    }
+
+    private static void DrainSupplies(List<ShipRecord> ships)
+    {
+        for (int i = 0; i < ships.Count; i++)
+        {
+            ShipRecord ship = ships[i];
+            ship.Supplies = MathF.Max(0f, ship.Supplies - StrategyConstants.SupplyDrainPerShip);
+        }
+    }
+
+    private static void ResupplyAndRepairInternal(List<ShipRecord> ships)
+    {
+        for (int i = 0; i < ships.Count; i++)
+        {
+            ShipRecord ship = ships[i];
+            ship.Supplies = MathF.Min(100f, ship.Supplies + StrategyConstants.SupplyResupplyPerTick);
+            ship.Ammo = MathF.Min(100f, ship.Ammo + StrategyConstants.SupplyResupplyPerTick);
+            ship.Fuel = MathF.Min(100f, ship.Fuel + StrategyConstants.SupplyResupplyPerTick);
+            ship.Energy = MathF.Min(100f, ship.Energy + StrategyConstants.SupplyResupplyPerTick);
+            ship.HealthFraction = MathF.Min(1f, ship.HealthFraction + StrategyConstants.RepairPerTick);
+        }
+    }
+
+    private static float ResupplyAndRepair(List<ShipRecord> ships)
+    {
+        ResupplyAndRepairInternal(ships);
+        return AverageSupplies(ships);
+    }
+
+    public static float AverageSupplies(List<ShipRecord> ships)
+    {
+        if (ships.Count == 0)
+        {
+            return 0f;
+        }
+        float total = 0f;
+        for (int i = 0; i < ships.Count; i++)
+        {
+            total += ships[i].Supplies;
+        }
+        return total / ships.Count;
+    }
+
+    private static bool PendingPairExists(string pair, HashSet<int> fleetIds, HashSet<int> convoyIds)
+    {
+        int colon = pair.IndexOf(':');
+        if (colon <= 1 || colon >= pair.Length - 1)
+        {
+            return false;
+        }
+        return PendingUnitExists(pair.Substring(0, colon), fleetIds, convoyIds)
+            && PendingUnitExists(pair.Substring(colon + 1), fleetIds, convoyIds);
+    }
+
+    private static bool PendingUnitExists(string key, HashSet<int> fleetIds, HashSet<int> convoyIds)
+    {
+        if (key.Length < 2 || !int.TryParse(key.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id))
+        {
+            return false;
+        }
+        if (key[0] == 'F')
+        {
+            return fleetIds.Contains(id);
+        }
+        return key[0] == 'C' && convoyIds.Contains(id);
+    }
+
+    private static string PairKey(UnitRef a, UnitRef b)
+    {
+        string ka = (a.IsFleet ? "F" : "C") + a.Id.ToString(CultureInfo.InvariantCulture);
+        string kb = (b.IsFleet ? "F" : "C") + b.Id.ToString(CultureInfo.InvariantCulture);
+        return string.CompareOrdinal(ka, kb) < 0 ? ka + ":" + kb : kb + ":" + ka;
+    }
+
+    private static long CellKey(WorldVector2 pos, float cell)
+    {
+        int cx = (int)MathF.Floor(pos.X / cell);
+        int cy = (int)MathF.Floor(pos.Y / cell);
+        return ((long)cx << 32) ^ (uint)cy;
+    }
+}

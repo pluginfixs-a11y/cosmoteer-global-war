@@ -36,11 +36,18 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public new GlobalWarInit Init => (GlobalWarInit)(base.Init ?? throw new InvalidDataException("Global War save has no init block"));
 
+    private readonly StrategyRuntime _strategy = new StrategyRuntime();
+    private int _cachedMoney;
+    private int _cachedReputation;
+
     public GlobalWarGameModeManager(GameRoot game, GlobalWarInit init)
         : base(game, init)
     {
         State = GlobalWarStateRules.CreateNew(init.RandSeed, init.Difficulty, init.WorldRadiusMeters, init.PlayMode);
         Limits.SetWorldRadius(State.WorldRadiusMeters, "new game");
+        _cachedMoney = State.Profile.Money;
+        _cachedReputation = State.Profile.Reputation;
+        _strategy.Bind(State);
         ModEntry.Log("MODE new: seed=" + init.RandSeed
             + " difficulty=" + init.Difficulty
             + " worldRadius=" + init.WorldRadiusMeters.ToString(CultureInfo.InvariantCulture)
@@ -65,7 +72,8 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
                 if (originalSchemaVersion < GlobalWarStateCodec.CurrentSchemaVersion)
                 {
                     ModEntry.Log("STATE migrated v" + originalSchemaVersion + "->v" + GlobalWarStateCodec.CurrentSchemaVersion
-                        + " world=" + (State.World != null ? "generated" : "missing")
+                        + " world=" + (originalSchemaVersion < 2 ? "generated" : "kept")
+                        + " strategy=init"
                         + " spawn=" + (State.WorldSpawned ? "true" : "false"));
                 }
             }
@@ -76,6 +84,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             }
         }
         Limits.SetWorldRadius(State.WorldRadiusMeters, "load save");
+        _cachedMoney = State.Profile.Money;
+        _cachedReputation = State.Profile.Reputation;
+        _strategy.Bind(State);
         ModEntry.Log("MODE loaded: schemaVersion=" + State.SchemaVersion
             + " seed=" + State.Seed
             + " difficulty=" + State.Difficulty
@@ -99,9 +110,16 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public override void WriteTo(GenericSerialWriter writer)
     {
-        SyncProfileFromGame();
-        StateJson = GlobalWarStateCodec.Serialize(State);
+        // Save runs on a background thread (GameSaveHandler Task.Run): only use main-thread caches,
+        // never touch Game/Sim/State here.
+        StateJson = _strategy.CachedStateJson;
         base.WriteTo(writer);
+    }
+
+    public void PrepareStrategySaveCache()
+    {
+        // Called on the main thread from the TrySaveAsAsync prefix right before Task.Run.
+        _strategy.RebuildCache(State);
     }
 
     public override void FinishInitNewGame()
@@ -237,6 +255,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         {
             WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
         }
+        _strategy.OnGameStarting(Game, State, loaded);
         ModEntry.Log("MODE START loaded=" + loaded
             + " mode=" + State.PlayMode
             + " seed=" + State.Seed
@@ -257,6 +276,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         WorldPerfProbe.Tick(Game);
         UpdateWorldVisibility();
         _asteroidLod.Tick(Game, State);
+        _strategy.Update(Game, State);
     }
 
     private readonly AsteroidFieldLod _asteroidLod = new AsteroidFieldLod();
@@ -309,6 +329,8 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         {
             PlayerState playerState = Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true);
             State.Profile.Money = playerState.Money;
+            _cachedMoney = State.Profile.Money;
+            _cachedReputation = State.Profile.Reputation;
         }
         catch (Exception ex)
         {
@@ -318,9 +340,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public override void FillSaveHeaderInfo(GameSaveHandler.SaveHeaderInfo saveHeaderInfo)
     {
-        SyncProfileFromGame();
-        saveHeaderInfo.Credits = State.Profile.Money;
-        saveHeaderInfo.Fame = State.Profile.Reputation;
+        // Called on the background save thread too: use the main-thread profile cache.
+        saveHeaderInfo.Credits = _cachedMoney;
+        saveHeaderInfo.Fame = _cachedReputation;
     }
 
     public override void GetIntegrityHash(IntegrityHash iHash)

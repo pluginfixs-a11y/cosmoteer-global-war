@@ -1,0 +1,53 @@
+using System;
+using Cosmoteer.Game;
+using Cosmoteer.Game.Multiplayer;
+using Halfling.Network;
+using Halfling.Serialization;
+
+namespace GlobalWar;
+
+/// <summary>
+/// Stage 5 skeleton of the coop strategic contract (StrategyProtocol snapshot/delta/ack/reject).
+/// The input type is registered and allowed in AllowMPInput, but sending/applying is implemented in
+/// stage 13 (full 2-4 player sync); in stage 5 the strategic layer itself is disabled in multiplayer.
+/// </summary>
+[ReflectiveSerialization(Explicit = true)]
+[SerialDerivedType(TypeName = "GWStratV1")]
+internal sealed class MPStrategyInputV1 : MPInput
+{
+    private const int MaxPayloadLength = 2_000_000;
+
+    [Serialize]
+    public string MessageType { get; private set; } = "snapshot";
+
+    [Serialize]
+    public long Seq { get; private set; }
+
+    [Serialize]
+    public string Payload { get; private set; } = "";
+
+    private MPStrategyInputV1()
+    {
+    }
+
+    internal MPStrategyInputV1(string messageType, long seq, string payload)
+    {
+        MessageType = messageType;
+        Seq = seq;
+        Payload = payload;
+    }
+
+    public override void Execute(GameRoot game, int playerIndex, MessengerID playerID, bool force = false)
+    {
+        if (Payload.Length > MaxPayloadLength)
+        {
+            ModEntry.LogOnce("STRAT net rejected reason=payload-too-large");
+            return;
+        }
+        ModEntry.LogOnce("STRAT mp contract only type=" + MessageType + " seq=" + Seq.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        _ = game;
+        _ = playerIndex;
+        _ = playerID;
+        _ = force;
+    }
+}

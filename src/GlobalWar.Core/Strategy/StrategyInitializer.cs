@@ -1,0 +1,446 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using GlobalWar.Core.World;
+
+namespace GlobalWar.Core.Strategy;
+
+public static class StrategyInitializer
+{
+    public const ulong Salt = 0x5354524154454735UL;
+    public const int LargeFleetsPerSide = 12;
+    public const int MediumFleetsPerSide = 32;
+    public const int SmallFleetsPerSide = 64;
+    public const int StationsPerSide = 104;
+    public const int ConvoysPerSide = 32;
+    public const int MiningConvoysPerSide = 2;
+    public const int PirateFleets = 16;
+    public const int PirateBases = 8;
+    public const int TraderConvoys = 8;
+
+    public const float MaxPositionFraction = 0.9f;
+    public static readonly string[] Goods = { "iron", "copper", "carbon", "gold", "tritanium", "sulfur", "uranium", "hyperium" };
+    public static readonly string[] StationStock = { "supplies", "ammo", "fuel", "iron", "copper", "carbon" };
+
+    public static StrategyState Create(ulong seed, float radius, WorldModel world)
+    {
+        if (world == null)
+        {
+            throw new ArgumentNullException(nameof(world));
+        }
+        if (world.Seed != seed)
+        {
+            throw new ArgumentException("World seed does not match strategy seed");
+        }
+        if (MathF.Abs(world.RadiusMeters - radius) > 1f)
+        {
+            throw new ArgumentException("World radius does not match strategy radius");
+        }
+        float maxR = radius * MaxPositionFraction;
+        var rng = new SplitMix64(seed ^ Salt);
+        var state = new StrategyState { Version = 1, Seed = seed, Tick = 0 };
+
+        int stationId = 20000;
+        int fleetId = 1;
+        int convoyId = 10000;
+        int shipId = 100000;
+
+        // Stations: world strategic points first, then procedural to reach StationsPerSide per coalition.
+        var stationsByFaction = new Dictionary<int, List<StationRecord>>();
+        foreach (int faction in new[] { 0, 1 })
+        {
+            var list = new List<StationRecord>();
+            foreach (StrategicPoint point in world.StrategicPoints.Where(p => p.FactionId == faction).OrderBy(p => p.Id))
+            {
+                var record = new StationRecord
+                {
+                    Id = stationId++,
+                    StrategicPointId = point.Id,
+                    Kind = point.Kind,
+                    FactionId = faction,
+                    Position = point.Position,
+                    RadiusMeters = point.RadiusMeters,
+                    Health = 1f,
+                    Inventory = NewStationInventory()
+                };
+                list.Add(record);
+            }
+            var extraKinds = new[] { StrategicPointKind.Station, StrategicPointKind.Base, StrategicPointKind.Hub, StrategicPointKind.Shipyard, StrategicPointKind.RadarTower, StrategicPointKind.Deposit };
+            int extraIndex = 0;
+            while (list.Count < StationsPerSide)
+            {
+                WorldVector2 pos = SampleStationPosition(rng, radius, maxR, list, world);
+                var record = new StationRecord
+                {
+                    Id = stationId++,
+                    StrategicPointId = null,
+                    Kind = extraKinds[extraIndex % extraKinds.Length],
+                    FactionId = faction,
+                    Position = pos,
+                    RadiusMeters = 800f,
+                    Health = 1f,
+                    Inventory = NewStationInventory()
+                };
+                extraIndex++;
+                list.Add(record);
+            }
+            list.Sort((a, b) => a.Id.CompareTo(b.Id));
+            stationsByFaction[faction] = list;
+            state.Stations.AddRange(list);
+        }
+
+        // Pirate bases near asteroid fields.
+        var fieldOrder = Enumerable.Range(0, world.AsteroidFields.Count).OrderBy(i => HashIndex(seed, i, 1)).ThenBy(i => i).ToList();
+        var pirateBases = new List<StationRecord>();
+        for (int i = 0; i < PirateBases && i < fieldOrder.Count; i++)
+        {
+            AsteroidFieldRecord field = world.AsteroidFields[fieldOrder[i]];
+            WorldVector2 pos = ClampToDisk(field.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(3000f, 6000f)), maxR);
+            var record = new StationRecord
+            {
+                Id = stationId++,
+                StrategicPointId = null,
+                Kind = StrategicPointKind.Base,
+                FactionId = StrategyFactions.Pirates,
+                Position = pos,
+                RadiusMeters = 800f,
+                Health = 1f,
+                Inventory = NewStationInventory()
+            };
+            pirateBases.Add(record);
+            state.Stations.Add(record);
+        }
+
+        // Fleets per coalition.
+        foreach (int faction in new[] { 0, 1 })
+        {
+            List<StationRecord> own = stationsByFaction[faction];
+            for (int i = 0; i < LargeFleetsPerSide + MediumFleetsPerSide + SmallFleetsPerSide; i++)
+            {
+                FleetKind kind = i < LargeFleetsPerSide ? FleetKind.Large
+                    : i < LargeFleetsPerSide + MediumFleetsPerSide ? FleetKind.Medium
+                    : FleetKind.Small;
+                StationRecord home = own[rng.NextInt(0, own.Count)];
+                WorldVector2 pos = ClampToDisk(home.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(2000f, 9000f)), maxR);
+                var fleet = new FleetRecord
+                {
+                    Id = fleetId++,
+                    FactionId = faction,
+                    Kind = kind,
+                    Position = pos,
+                    PatrolCenter = pos,
+                    HomeStationId = home.Id,
+                    State = FleetState.Patrol
+                };
+                int combatCount = kind == FleetKind.Large ? 12 : kind == FleetKind.Medium ? 6 : 3 + rng.NextInt(0, 3);
+                ShipClass combatClass = kind == FleetKind.Large ? ShipClass.Large : kind == FleetKind.Medium ? ShipClass.Medium : ShipClass.Small;
+                for (int c = 0; c < combatCount; c++)
+                {
+                    fleet.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Combat, combatClass, pos));
+                }
+                if (kind == FleetKind.Large || kind == FleetKind.Medium)
+                {
+                    int escortCount = kind == FleetKind.Large ? 2 : 2;
+                    for (int e = 0; e < escortCount; e++)
+                    {
+                        fleet.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Escort, ShipClass.Medium, pos));
+                    }
+                }
+                if (kind == FleetKind.Large)
+                {
+                    for (int t = 0; t < 2; t++)
+                    {
+                        fleet.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Transport, ShipClass.Civilian, pos));
+                    }
+                }
+                fleet.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
+                state.Fleets.Add(fleet);
+            }
+        }
+
+        // Home guard: first Medium fleet of coalition A near HomeSpawn (materialized in a new game).
+        FleetRecord homeGuard = state.Fleets.First(f => f.FactionId == StrategyFactions.CoalitionA && f.Kind == FleetKind.Medium);
+        StationRecord homeStationA = stationsByFaction[StrategyFactions.CoalitionA].OrderBy(s => s.Position.DistanceSquaredTo(world.HomeSpawn)).ThenBy(s => s.Id).First();
+        WorldVector2 guardPos = ClampToDisk(world.HomeSpawn + WorldVector2.FromPolar(0.7f, 16000f), maxR);
+        homeGuard.HomeStationId = homeStationA.Id;
+        homeGuard.Position = guardPos;
+        homeGuard.PatrolCenter = guardPos;
+        foreach (ShipRecord ship in homeGuard.Ships)
+        {
+            ship.Position = guardPos;
+        }
+
+        // Convoys per coalition.
+        foreach (int faction in new[] { 0, 1 })
+        {
+            List<StationRecord> own = stationsByFaction[faction];
+            for (int i = 0; i < ConvoysPerSide; i++)
+            {
+                StationRecord from = own[rng.NextInt(0, own.Count)];
+                StationRecord to = own[rng.NextInt(0, own.Count)];
+                int guard = 0;
+                while (to.Id == from.Id && guard++ < 16)
+                {
+                    to = own[rng.NextInt(0, own.Count)];
+                }
+                if (to.Id == from.Id)
+                {
+                    to = own[(own.IndexOf(from) + 1) % own.Count];
+                }
+                var convoy = new ConvoyRecord
+                {
+                    Id = convoyId++,
+                    FactionId = faction,
+                    Kind = ConvoyKind.Trade,
+                    Position = from.Position,
+                    FromStationId = from.Id,
+                    ToStationId = to.Id,
+                    State = ConvoyState.Loading,
+                    StateTicks = rng.NextInt(0, 30)
+                };
+                for (int t = 0; t < 4; t++)
+                {
+                    convoy.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Transport, ShipClass.Civilian, from.Position));
+                }
+                for (int e = 0; e < 2; e++)
+                {
+                    convoy.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Escort, ShipClass.Medium, from.Position));
+                }
+                convoy.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
+                state.Convoys.Add(convoy);
+            }
+            for (int i = 0; i < MiningConvoysPerSide; i++)
+            {
+                AsteroidFieldRecord field = world.AsteroidFields[rng.NextInt(0, world.AsteroidFields.Count)];
+                StationRecord from = own.OrderBy(s => s.Position.DistanceSquaredTo(field.Position)).ThenBy(s => s.Id).First();
+                var convoy = new ConvoyRecord
+                {
+                    Id = convoyId++,
+                    FactionId = faction,
+                    Kind = ConvoyKind.Mining,
+                    Position = from.Position,
+                    FromStationId = from.Id,
+                    ToStationId = from.Id,
+                    FieldId = field.Id,
+                    State = ConvoyState.EnRoute,
+                    StateTicks = 0
+                };
+                convoy.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Transport, ShipClass.Civilian, from.Position));
+                convoy.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Escort, ShipClass.Medium, from.Position));
+                convoy.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
+                state.Convoys.Add(convoy);
+            }
+        }
+
+        // First trade convoy of coalition A near HomeSpawn.
+        ConvoyRecord homeConvoy = state.Convoys.First(c => c.FactionId == StrategyFactions.CoalitionA && c.Kind == ConvoyKind.Trade);
+        List<StationRecord> nearHome = stationsByFaction[StrategyFactions.CoalitionA].OrderBy(s => s.Position.DistanceSquaredTo(world.HomeSpawn)).ThenBy(s => s.Id).Take(2).ToList();
+        WorldVector2 convoyPos = ClampToDisk(world.HomeSpawn + WorldVector2.FromPolar(2.1f, 20000f), maxR);
+        homeConvoy.FromStationId = nearHome[0].Id;
+        homeConvoy.ToStationId = nearHome[^1].Id;
+        homeConvoy.Position = convoyPos;
+        homeConvoy.State = ConvoyState.EnRoute;
+        homeConvoy.StateTicks = 0;
+        foreach (ShipRecord ship in homeConvoy.Ships)
+        {
+            ship.Position = convoyPos;
+        }
+
+        // Pirates: 16 fleets in 16 fields (after bases in the ordering).
+        for (int i = 0; i < PirateFleets; i++)
+        {
+            AsteroidFieldRecord field = world.AsteroidFields[fieldOrder[(i + PirateBases) % fieldOrder.Count]];
+            WorldVector2 pos = ClampToDisk(field.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(2000f, 4000f)), maxR);
+            var fleet = new FleetRecord
+            {
+                Id = fleetId++,
+                FactionId = StrategyFactions.Pirates,
+                Kind = FleetKind.Pirate,
+                Position = pos,
+                PatrolCenter = pos,
+                HomeStationId = pirateBases[i % pirateBases.Count].Id,
+                State = FleetState.Patrol
+            };
+            int count = 4 + rng.NextInt(0, 5);
+            for (int s = 0; s < count; s++)
+            {
+                ShipClass cls = s % 2 == 0 && count >= 6 ? ShipClass.Medium : ShipClass.Small;
+                fleet.Ships.Add(NewShip(ref shipId, seed, rng, StrategyFactions.Pirates, ShipRole.Combat, cls, pos));
+            }
+            fleet.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
+            state.Fleets.Add(fleet);
+        }
+
+        // Traders: 8 convoys.
+        List<StationRecord> tradeStations = state.Stations.Where(s => s.FactionId == 0 || s.FactionId == 1).OrderBy(s => s.Id).ToList();
+        for (int i = 0; i < TraderConvoys; i++)
+        {
+            StationRecord from = tradeStations[rng.NextInt(0, tradeStations.Count)];
+            StationRecord to = tradeStations[rng.NextInt(0, tradeStations.Count)];
+            if (to.Id == from.Id)
+            {
+                to = tradeStations[(tradeStations.IndexOf(from) + 1) % tradeStations.Count];
+            }
+            var convoy = new ConvoyRecord
+            {
+                Id = convoyId++,
+                FactionId = StrategyFactions.Traders,
+                Kind = ConvoyKind.Trade,
+                Position = from.Position,
+                FromStationId = from.Id,
+                ToStationId = to.Id,
+                State = ConvoyState.Loading,
+                StateTicks = rng.NextInt(0, 30)
+            };
+            for (int t = 0; t < 3; t++)
+            {
+                convoy.Ships.Add(NewShip(ref shipId, seed, rng, StrategyFactions.Traders, ShipRole.Transport, ShipClass.Civilian, from.Position));
+            }
+            convoy.Ships.Add(NewShip(ref shipId, seed, rng, StrategyFactions.Traders, ShipRole.Escort, ShipClass.Medium, from.Position));
+            convoy.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
+            state.Convoys.Add(convoy);
+        }
+
+        // Fleet / convoy position sync (ships follow their unit position at start).
+        foreach (FleetRecord fleet in state.Fleets)
+        {
+            foreach (ShipRecord ship in fleet.Ships)
+            {
+                ship.Position = fleet.Position;
+            }
+        }
+        foreach (ConvoyRecord convoy in state.Convoys)
+        {
+            foreach (ShipRecord ship in convoy.Ships)
+            {
+                ship.Position = convoy.Position;
+            }
+        }
+
+        // Sectors from world control.
+        foreach (HexSectorState sector in world.Sectors.OrderBy(s => s.Q).ThenBy(s => s.R))
+        {
+            int owner = -1;
+            foreach (KeyValuePair<int, float> kv in sector.ControlByFaction.OrderBy(k => k.Key))
+            {
+                if (kv.Value >= SectorControlRules.ControlledThreshold)
+                {
+                    owner = kv.Key;
+                    break;
+                }
+            }
+            state.Sectors.Add(new SectorState { Q = sector.Q, R = sector.R, OwnerFactionId = owner });
+        }
+
+        // Sort everything deterministically.
+        state.Fleets.Sort((a, b) => a.Id.CompareTo(b.Id));
+        state.Convoys.Sort((a, b) => a.Id.CompareTo(b.Id));
+        state.Stations.Sort((a, b) => a.Id.CompareTo(b.Id));
+        state.Sectors.Sort((a, b) => a.Q != b.Q ? a.Q.CompareTo(b.Q) : a.R.CompareTo(b.R));
+        state.NextFleetId = fleetId;
+        state.NextConvoyId = convoyId;
+        state.NextStationId = stationId;
+        state.NextShipId = shipId;
+        return state;
+    }
+
+    private static SortedDictionary<string, float> NewStationInventory()
+    {
+        var inventory = new SortedDictionary<string, float>(StringComparer.Ordinal);
+        foreach (string key in StationStock)
+        {
+            inventory[key] = 1000f;
+        }
+        foreach (string key in Goods)
+        {
+            if (!inventory.ContainsKey(key))
+            {
+                inventory[key] = 200f;
+            }
+        }
+        return inventory;
+    }
+
+    private static ShipRecord NewShip(ref int shipId, ulong seed, SplitMix64 rng, int factionId, ShipRole role, ShipClass shipClass, WorldVector2 pos)
+    {
+        string blueprintFaction = StrategyFactions.BlueprintFactionFor(factionId);
+        string blueprint = role == ShipRole.Escort
+            ? BlueprintCatalog.PickEscort(blueprintFaction, rng.NextUInt64())
+            : role is ShipRole.Transport or ShipRole.Miner
+                ? BlueprintCatalog.Pick(blueprintFaction, ShipClass.Civilian, rng.NextUInt64())
+                : BlueprintCatalog.Pick(blueprintFaction, shipClass, rng.NextUInt64());
+        int crew = shipClass switch
+        {
+            ShipClass.Small => 6,
+            ShipClass.Medium => 20,
+            ShipClass.Large => 60,
+            _ => 8
+        };
+        int id = shipId++;
+        return new ShipRecord
+        {
+            Id = id,
+            BlueprintId = blueprint,
+            Role = role,
+            FactionId = factionId,
+            Class = shipClass,
+            Position = pos,
+            HealthFraction = 1f,
+            Crew = crew,
+            Supplies = 100f,
+            Ammo = 100f,
+            Fuel = 100f,
+            Energy = 100f
+        };
+    }
+
+    private static WorldVector2 SampleStationPosition(SplitMix64 rng, float radius, float maxR, List<StationRecord> existing, WorldModel world)
+    {
+        for (int attempt = 0; attempt < 64; attempt++)
+        {
+            float angle = rng.NextFloat(0f, MathF.PI * 2f);
+            float dist = rng.NextFloat(0.12f, 0.84f) * radius;
+            WorldVector2 pos = WorldVector2.FromPolar(angle, dist);
+            bool ok = true;
+            for (int i = 0; i < existing.Count; i++)
+            {
+                if (existing[i].Position.DistanceSquaredTo(pos) < 5000f * 5000f)
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+            {
+                foreach (AsteroidFieldRecord field in world.AsteroidFields)
+                {
+                    if (field.Position.DistanceTo(pos) < field.RadiusMeters + 4000f)
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok)
+            {
+                return ClampToDisk(pos, maxR);
+            }
+        }
+        return WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(0.2f, 0.8f) * radius);
+    }
+
+    public static WorldVector2 ClampToDisk(WorldVector2 pos, float maxRadius)
+    {
+        float len = pos.Length;
+        if (len <= maxRadius || len <= 1e-6f)
+        {
+            return pos;
+        }
+        return pos * (maxRadius / len);
+    }
+
+    private static ulong HashIndex(ulong seed, int index, ulong salt)
+    {
+        return new SplitMix64(seed ^ (ulong)index * 0x9E3779B97F4A7C15UL ^ salt).NextUInt64();
+    }
+}
