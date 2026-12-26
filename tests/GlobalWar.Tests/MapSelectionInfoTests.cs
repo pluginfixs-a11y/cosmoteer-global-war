@@ -10,20 +10,6 @@ public class MapSelectionInfoTests
 {
     private const ulong Seed = 424242UL;
 
-    private static MapInfoField Field(MapSelectionInfo info, string label)
-    {
-        MapInfoField? field = info.Fields.FirstOrDefault(f => f.LabelKey == MapSelectionInfo.KeyPrefix + label);
-        Assert.NotNull(field);
-        return field!;
-    }
-
-    private static MapInfoField? OptionalField(MapSelectionInfo info, string label)
-    {
-        return info.Fields.FirstOrDefault(f => f.LabelKey == MapSelectionInfo.KeyPrefix + label);
-    }
-
-    private static string Inv(float value, string format) => value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
-
     private static void SetSectorVisibility(WorldModel world, WorldVector2 pos, SectorVisibility visibility)
     {
         float hexRadius = HexSectors.HexRadiusMetersFor(world.RadiusMeters);
@@ -41,7 +27,7 @@ public class MapSelectionInfoTests
     }
 
     [Fact]
-    public void Sector_Explored_ShowsOnlyStatusAndNote()
+    public void Sector_Explored_ShowsOnlyStatusAndDescription()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
         HexSectorState sector = world.Sectors.First(s => s.StrategicPointIds.Count > 0);
@@ -54,14 +40,15 @@ public class MapSelectionInfoTests
         Assert.Equal(MapSelectionInfo.KeyPrefix + "SectorTitle", info.TitleKey);
         Assert.Equal(sector.Q + ", " + sector.R, info.TitleArg);
         Assert.Equal(MapSelectionInfo.KeyPrefix + "StatusExplored", info.StatusKey);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "NoteNoExactData", info.NoteKey);
-        Assert.Empty(info.Fields);
         Assert.Empty(info.Control);
         Assert.Empty(info.Points);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescSectorExplored", info.Description.Key);
+        Assert.Equal(new[] { sector.Q.ToString(), sector.R.ToString() }, info.Description.Args);
+        Assert.Equal("", info.Description.SecondKey);
     }
 
     [Fact]
-    public void Sector_VisibleWithPoints_ShowsControlAndPoints()
+    public void Sector_VisibleWithPoints_ShowsControlPointsAndDescription()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
         HexSectorState sector = world.Sectors.First(s => s.StrategicPointIds.Count > 1);
@@ -69,13 +56,6 @@ public class MapSelectionInfoTests
         MapSelectionInfo? info = MapSelectionInfo.BuildSectorInfo(world, sector);
         Assert.NotNull(info);
         Assert.Equal(MapSelectionInfo.KeyPrefix + "StatusVisible", info!.StatusKey);
-        Assert.Equal("", info.NoteKey);
-
-        MapInfoField center = Field(info, "FieldCenter");
-        Assert.Equal(Inv(sector.CenterX / 1000f, "0.0") + ", " + Inv(sector.CenterY / 1000f, "0.0"), center.ValueText);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "UnitKm", center.UnitKey);
-        MapInfoField cls = Field(info, "FieldClass");
-        Assert.Equal(MapSelectionInfo.ClassKey(HexSectors.Classify(sector)), cls.ValueKey);
 
         Assert.NotEmpty(info.Control);
         Assert.Equal(100, info.Control.Sum(c => c.Percent));
@@ -96,14 +76,25 @@ public class MapSelectionInfoTests
             Assert.Equal(MapSelectionInfo.KindKey(model.Kind), entry.KindKey);
             Assert.Equal(MapSelectionInfo.FactionKey(model.FactionId), entry.FactionKey);
         }
+
+        string expectedKey = HexSectors.Classify(sector) == SectorClass.Contested
+            ? MapSelectionInfo.KeyPrefix + "DescSectorContested"
+            : MapSelectionInfo.KeyPrefix + "DescSectorControlled";
+        Assert.Equal(expectedKey, info.Description.Key);
+        Assert.Equal(sector.Q.ToString(), info.Description.Args[0]);
+        Assert.Equal(sector.R.ToString(), info.Description.Args[1]);
+        Assert.StartsWith("@GlobalWar/WarMap/Faction", info.Description.Args[2]);
+        Assert.Equal(info.Points.Count.ToString(), info.Description.Args[4]);
+
         string summary = info.DebugSummary();
         Assert.Contains("kind=Sector", summary);
         Assert.Contains("points=[", summary);
         Assert.Contains("control=[", summary);
+        Assert.Contains("desc=", summary);
     }
 
     [Fact]
-    public void Sector_VisibleWithoutPoints_HasNoFakeControl()
+    public void Sector_VisibleWithoutControl_DescribesNeutralWithoutFakeControl()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
         HexSectorState? sector = world.Sectors.FirstOrDefault(s =>
@@ -114,7 +105,8 @@ public class MapSelectionInfoTests
         Assert.NotNull(info);
         Assert.Empty(info!.Control);
         Assert.Empty(info.Points);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "NoteNoControl", info.NoteKey);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescSectorNeutral", info.Description.Key);
+        Assert.Equal(new[] { sector.Q.ToString(), sector.R.ToString(), "0" }, info.Description.Args);
         Assert.Empty(MapSelectionInfo.BuildControlShares(sector.ControlByFaction));
     }
 
@@ -136,51 +128,66 @@ public class MapSelectionInfoTests
         RadarSource source = world.Radar.Sources.First(s => s.Kind == RadarSourceKind.Tower);
         StrategicPoint point = world.StrategicPoints.First(p => p.Id == source.Id);
         SetSectorVisibility(world, point.Position, SectorVisibility.Visible);
+        world.PlayerFactionId = point.FactionId;
 
         MapSelectionInfo? info = MapSelectionInfo.BuildPointInfo(world, point);
         Assert.NotNull(info);
         Assert.Equal(MapSelectionKind.Point, info!.Kind);
         Assert.Equal(point.Id, info.Id);
         Assert.Equal(MapSelectionInfo.KindKey(point.Kind), info.TitleKey);
-        Assert.Equal(point.Id.ToString(), info.TitleArg);
-        Assert.Equal(MapSelectionInfo.KindKey(point.Kind), Field(info, "FieldKind").ValueKey);
-        Assert.Equal(MapSelectionInfo.FactionKey(point.FactionId), Field(info, "FieldFaction").ValueKey);
-        Assert.Equal(point.Id.ToString(), Field(info, "FieldId").ValueText);
-        Assert.Equal(Inv(point.Position.X / 1000f, "0.0") + ", " + Inv(point.Position.Y / 1000f, "0.0"), Field(info, "FieldCoords").ValueText);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "UnitKm", Field(info, "FieldCoords").UnitKey);
-        Assert.Equal(point.IsKeyPoint ? MapSelectionInfo.KeyPrefix + "Yes" : MapSelectionInfo.KeyPrefix + "No", Field(info, "FieldKeyPoint").ValueKey);
+        Assert.Equal("", info.TitleArg);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescPointOwn", info.Description.Key);
+        Assert.Equal("@GlobalWar/WarMap/" + KindName(point.Kind), info.Description.Args[0]);
+        Assert.Equal(point.IsKeyPoint ? "@GlobalWar/WarMap/DescKeyPointSuffix" : "", info.Description.Args[1]);
 
-        Assert.Equal(((int)MathF.Round(point.RadiusMeters)).ToString(), Field(info, "FieldRadius").ValueText);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "UnitMeters", Field(info, "FieldRadius").UnitKey);
-
-        Assert.Equal(MapSelectionInfo.RadarKindKey(RadarSourceKind.Tower), Field(info, "FieldRadarKind").ValueKey);
-        Assert.Equal(Inv(source.RangeMeters / 1000f, "0.0"), Field(info, "FieldRadarRange").ValueText);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "UnitKm", Field(info, "FieldRadarRange").UnitKey);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "RadarActive", Field(info, "FieldRadarActive").ValueKey);
-        MapInfoField? anti = OptionalField(info, "FieldAntiRadarRange");
-        if (source.AntiRadarRangeMeters > 0f)
+        bool hasAnti = source.AntiRadarRangeMeters > 0f;
+        Assert.Equal(MapSelectionInfo.KeyPrefix + (hasAnti ? "DescPointRadarAnti" : "DescPointRadar"), info.Description.SecondKey);
+        Assert.Equal(MapDescriptions.Km(source.RangeMeters), info.Description.SecondArgs[0]);
+        if (hasAnti)
         {
-            Assert.NotNull(anti);
-            Assert.Equal(Inv(source.AntiRadarRangeMeters / 1000f, "0.0"), anti!.ValueText);
+            Assert.Equal(MapDescriptions.Km(source.AntiRadarRangeMeters), info.Description.SecondArgs[1]);
+            Assert.Equal("@GlobalWar/WarMap/" + (source.IsActive ? "RadarActive" : "RadarInactive"), info.Description.SecondArgs[2]);
         }
         else
         {
-            Assert.Null(anti);
+            Assert.Equal("@GlobalWar/WarMap/" + (source.IsActive ? "RadarActive" : "RadarInactive"), info.Description.SecondArgs[1]);
         }
-        Assert.Contains("FieldRadarRange=" + Inv(source.RangeMeters / 1000f, "0.0"), info.DebugSummary());
+        Assert.Contains("desc=GlobalWar/WarMap/DescPointOwn", info.DebugSummary());
+    }
+
+    private static string KindName(StrategicPointKind kind)
+    {
+        string key = MapSelectionInfo.KindKey(kind);
+        return key.Substring(MapSelectionInfo.KeyPrefix.Length);
     }
 
     [Fact]
-    public void Point_WithoutRadarSource_HasNoRadarFields()
+    public void Point_Relation_OwnOtherNeutral()
+    {
+        WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
+        StrategicPoint point = world.StrategicPoints.First(p => p.Kind == StrategicPointKind.Base);
+        SetSectorVisibility(world, point.Position, SectorVisibility.Visible);
+
+        world.PlayerFactionId = 0;
+        point.FactionId = 0;
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescPointOwn", MapSelectionInfo.BuildPointInfo(world, point)!.Description.Key);
+        point.FactionId = 1;
+        MapSelectionInfo other = MapSelectionInfo.BuildPointInfo(world, point)!;
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescPointEnemy", other.Description.Key);
+        Assert.Equal("@GlobalWar/WarMap/Faction1", other.Description.Args[1]);
+        point.FactionId = -1;
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescPointNeutral", MapSelectionInfo.BuildPointInfo(world, point)!.Description.Key);
+    }
+
+    [Fact]
+    public void Point_WithoutRadarSource_HasNoRadarSentence()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
         StrategicPoint point = world.StrategicPoints.First(p => p.Kind == StrategicPointKind.Deposit);
         SetSectorVisibility(world, point.Position, SectorVisibility.Visible);
         MapSelectionInfo? info = MapSelectionInfo.BuildPointInfo(world, point);
         Assert.NotNull(info);
-        Assert.Null(OptionalField(info!, "FieldRadarRange"));
-        Assert.Null(OptionalField(info!, "FieldRadarKind"));
-        Assert.Null(OptionalField(info!, "FieldRadarActive"));
+        Assert.Equal("", info!.Description.SecondKey);
     }
 
     [Fact]
@@ -194,16 +201,18 @@ public class MapSelectionInfoTests
         Assert.Equal(planet.Id, info.Id);
         Assert.Equal(MapSelectionInfo.PlanetKeyForRuleId(planet.RuleId), info.TitleKey);
         Assert.Equal(MapSelectionInfo.BodyKindKey(CelestialKind.Planet), info.StatusKey);
-        Assert.Equal(planet.Id.ToString(), Field(info, "FieldId").ValueText);
-        Assert.Equal(Inv(planet.Position.X / 1000f, "0.0") + ", " + Inv(planet.Position.Y / 1000f, "0.0"), Field(info, "FieldCoords").ValueText);
-        Assert.Equal(Inv(planet.ScaleFactor, "0.00"), Field(info, "FieldScale").ValueText);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "ParentNone", Field(info, "FieldParent").ValueKey);
-        Assert.Null(OptionalField(info, "FieldDeposits"));
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescBody", info.Description.Key);
+        Assert.Equal("@" + MapSelectionInfo.PlanetKeyForRuleId(planet.RuleId), info.Description.Args[0]);
+        Assert.Equal("@GlobalWar/WarMap/BodyKindPlanet", info.Description.Args[1]);
+        Assert.Equal(2, info.Description.Args.Length);
 
         CelestialBody moon = world.CelestialBodies.First(b => b.Kind == CelestialKind.Moon);
         MapSelectionInfo moonInfo = MapSelectionInfo.BuildBodyInfo(world, moon);
         Assert.Equal(MapSelectionInfo.BodyKindKey(CelestialKind.Moon), moonInfo.StatusKey);
-        Assert.Equal("#" + moon.ParentBodyId!.Value, Field(moonInfo, "FieldParent").ValueText);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescBodyMoon", moonInfo.Description.Key);
+        CelestialBody parent = world.CelestialBodies.First(b => b.Id == moon.ParentBodyId!.Value);
+        string parentKey = MapSelectionInfo.PlanetKeyForRuleId(parent.RuleId);
+        Assert.Equal("@" + (parentKey.Length > 0 ? parentKey : MapSelectionInfo.KeyPrefix + "BodyTitle"), moonInfo.Description.Args[0]);
     }
 
     [Fact]
@@ -214,18 +223,19 @@ public class MapSelectionInfoTests
         SetSectorVisibility(world, field.Position, SectorVisibility.Unknown);
         MapSelectionInfo hidden = MapSelectionInfo.BuildFieldInfo(world, field);
         Assert.Equal(MapSelectionKind.Field, hidden.Kind);
-        Assert.Equal(field.Id.ToString(), hidden.TitleArg);
-        Assert.Null(OptionalField(hidden, "FieldDeposits"));
-        Assert.Equal(MapSelectionInfo.FactionKey(field.FactionId), Field(hidden, "FieldFaction").ValueKey);
-        Assert.Equal(Inv(field.Position.X / 1000f, "0.0") + ", " + Inv(field.Position.Y / 1000f, "0.0"), Field(hidden, "FieldCoords").ValueText);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "FieldTitle", hidden.TitleKey);
+        Assert.Equal("", hidden.TitleArg);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescFieldHidden", hidden.Description.Key);
+        Assert.Empty(hidden.Description.Args);
 
         SetSectorVisibility(world, field.Position, SectorVisibility.Explored);
-        Assert.Null(OptionalField(MapSelectionInfo.BuildFieldInfo(world, field), "FieldDeposits"));
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescFieldHidden", MapSelectionInfo.BuildFieldInfo(world, field).Description.Key);
 
         SetSectorVisibility(world, field.Position, SectorVisibility.Visible);
         MapSelectionInfo shown = MapSelectionInfo.BuildFieldInfo(world, field);
-        MapInfoField deposits = Field(shown, "FieldDeposits");
-        Assert.True(deposits.ValueKey.Length > 0 || deposits.ValueText == field.DepositsHint);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescFieldVisible", shown.Description.Key);
+        string expectedOre = MapSelectionInfo.OreKey(field.DepositsHint) ?? (MapSelectionInfo.KeyPrefix + "DescUnknownOre");
+        Assert.Equal("@" + expectedOre, shown.Description.Args[0]);
     }
 
     [Fact]
@@ -244,14 +254,13 @@ public class MapSelectionInfoTests
         MapSelectionInfo? info = MapSelectionInfo.BuildTunnelInfo(world, tunnel);
         Assert.NotNull(info);
         Assert.Equal(MapSelectionKind.Tunnel, info!.Kind);
-        Assert.Equal(tunnel.Id.ToString(), info.TitleArg);
-        Assert.Equal(tunnel.Id.ToString(), Field(info, "FieldId").ValueText);
-        MapInfoField a = Field(info, "FieldTunnelA");
-        Assert.Equal(" #" + tunnel.AId + " (" + Inv(tunnel.A.X / 1000f, "0.0") + ", " + Inv(tunnel.A.Y / 1000f, "0.0") + ")", a.ValueSuffix);
-        Assert.Equal(MapSelectionInfo.KeyPrefix + "UnitKm", a.UnitKey);
-        Assert.StartsWith(MapSelectionInfo.KeyPrefix, a.ValueKey);
-        MapInfoField b = Field(info, "FieldTunnelB");
-        Assert.Equal(" #" + tunnel.BId, b.ValueSuffix.Substring(0, (" #" + tunnel.BId).Length));
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "TunnelTitle", info.TitleKey);
+        Assert.Equal("", info.TitleArg);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescTunnel", info.Description.Key);
+        StrategicPoint a = world.StrategicPoints.First(p => p.Id == tunnel.AId);
+        StrategicPoint b = world.StrategicPoints.First(p => p.Id == tunnel.BId);
+        Assert.Equal("@" + MapSelectionInfo.KindKey(a.Kind), info.Description.Args[0]);
+        Assert.Equal("@" + MapSelectionInfo.KindKey(b.Kind), info.Description.Args[1]);
     }
 
     [Fact]
@@ -281,6 +290,27 @@ public class MapSelectionInfoTests
         Assert.Empty(MapSelectionInfo.BuildControlShares(null));
         Assert.Empty(MapSelectionInfo.BuildControlShares(new SortedDictionary<int, float> { [0] = 0f }));
         Assert.Equal("[0:50%,1:50%]", MapSelectionInfo.FactionSummary(two));
+    }
+
+    [Fact]
+    public void Description_LeadingSharePicksHighestPercentAndFormatsKm()
+    {
+        var shares = new List<MapInfoControlShare>
+        {
+            new MapInfoControlShare { FactionId = 0, Percent = 40, FactionKey = MapSelectionInfo.KeyPrefix + "Faction0" },
+            new MapInfoControlShare { FactionId = 1, Percent = 60, FactionKey = MapSelectionInfo.KeyPrefix + "Faction1" }
+        };
+        MapDescription description = MapDescriptions.ForSector(2, -1, SectorVisibility.Visible, SectorClass.Contested, shares, 3);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescSectorContested", description.Key);
+        Assert.Equal("@GlobalWar/WarMap/Faction1", description.Args[2]);
+        Assert.Equal("60", description.Args[3]);
+        Assert.Equal("3", description.Args[4]);
+        Assert.Equal("1.5", MapDescriptions.Km(1500f));
+        Assert.Equal("60", MapDescriptions.Km(60_000f));
+        Assert.Equal(FactionRelation.Own, MapDescriptions.Relation(0, 0));
+        Assert.Equal(FactionRelation.Other, MapDescriptions.Relation(0, 1));
+        Assert.Equal(FactionRelation.Neutral, MapDescriptions.Relation(0, -1));
+        Assert.Equal(FactionRelation.Neutral, MapDescriptions.Relation(-1, -1));
     }
 
     [Fact]

@@ -4,7 +4,8 @@ namespace GlobalWar.Core.World;
 
 /// <summary>
 /// Pure 2D camera for the strategic war map. Maps world meters to viewport-local UI coordinates
-/// (origin at the top-left of the map viewport, Y down) and back. No game types are referenced.
+/// (origin at the top-left of the map viewport, Y down, matching the game world where +Y is down
+/// the screen) and back. No game types are referenced.
 /// </summary>
 public sealed class MapCamera
 {
@@ -66,7 +67,8 @@ public sealed class MapCamera
     public WorldVector2 ViewportCenter => new WorldVector2(ViewportWidth * 0.5f, ViewportHeight * 0.5f);
 
     /// <summary>
-    /// Converts world meters to viewport-local UI coordinates (Y down).
+    /// Converts world meters to viewport-local UI coordinates (Y down, same orientation as the game
+    /// world: +X right, +Y down the screen).
     /// </summary>
     public WorldVector2 WorldToScreen(WorldVector2 world)
     {
@@ -75,7 +77,7 @@ public sealed class MapCamera
         float scale = ScalePixelsPerMeter;
         return new WorldVector2(
             ViewportWidth * 0.5f + (world.X - CenterX) * scale,
-            ViewportHeight * 0.5f - (world.Y - CenterY) * scale);
+            ViewportHeight * 0.5f + (world.Y - CenterY) * scale);
     }
 
     /// <summary>
@@ -88,7 +90,7 @@ public sealed class MapCamera
         float scale = ScalePixelsPerMeter;
         return new WorldVector2(
             CenterX + (screen.X - ViewportWidth * 0.5f) / scale,
-            CenterY - (screen.Y - ViewportHeight * 0.5f) / scale);
+            CenterY + (screen.Y - ViewportHeight * 0.5f) / scale);
     }
 
     /// <summary>
@@ -113,7 +115,7 @@ public sealed class MapCamera
         Zoom = targetZoom;
         float scale = ScalePixelsPerMeter;
         CenterX = anchor.X - (cursor.X - ViewportWidth * 0.5f) / scale;
-        CenterY = anchor.Y + (cursor.Y - ViewportHeight * 0.5f) / scale;
+        CenterY = anchor.Y - (cursor.Y - ViewportHeight * 0.5f) / scale;
     }
 
     /// <summary>
@@ -135,7 +137,7 @@ public sealed class MapCamera
         RequireFinite(dy, nameof(dy));
         float scale = ScalePixelsPerMeter;
         CenterX -= dx / scale;
-        CenterY += dy / scale;
+        CenterY -= dy / scale;
     }
 
     /// <summary>

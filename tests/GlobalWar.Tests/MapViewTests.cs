@@ -23,13 +23,16 @@ public class MapViewTests
     }
 
     [Fact]
-    public void WorldToScreen_YAxisIsDown()
+    public void WorldToScreen_MatchesGameYAxisDown()
     {
         var camera = new MapCamera(100_000f, 1000f, 1000f);
-        WorldVector2 up = camera.WorldToScreen(new WorldVector2(0f, 10_000f));
-        Assert.True(up.Y < 500f, "positive world Y must map to smaller screen Y");
+        WorldVector2 down = camera.WorldToScreen(new WorldVector2(0f, 10_000f));
+        Assert.True(down.Y > 500f, "positive world Y must map to larger screen Y (game world +Y is down)");
         WorldVector2 right = camera.WorldToScreen(new WorldVector2(10_000f, 0f));
         Assert.True(right.X > 500f);
+        WorldVector2 back = camera.ScreenToWorld(down);
+        Assert.Equal(0f, back.X, 3);
+        Assert.Equal(10_000f, back.Y, 3);
     }
 
     [Fact]

@@ -15,19 +15,6 @@ public enum MapSelectionKind
     Tunnel = 5
 }
 
-/// <summary>
-/// One "label: value" row of the map inspector. Localization keys are relative to GlobalWar/WarMap.
-/// Rendering: ValueKey (if set) else ValueText, then ValueSuffix, then UnitKey.
-/// </summary>
-public sealed class MapInfoField
-{
-    public string LabelKey { get; set; } = "";
-    public string ValueKey { get; set; } = "";
-    public string ValueText { get; set; } = "";
-    public string ValueSuffix { get; set; } = "";
-    public string UnitKey { get; set; } = "";
-}
-
 public sealed class MapInfoControlShare
 {
     public int FactionId { get; set; }
@@ -50,6 +37,7 @@ public sealed class MapInfoPointEntry
 /// Inspector data for the selected map object. This class is the single place that decides what
 /// intelligence is shown for a selection (Q17): Unknown sectors/points/tunnels are never exposed,
 /// Explored sectors reveal no control or points, Visible sectors show full sector data.
+/// Descriptions are built here as well, from the same gated data.
 /// </summary>
 public sealed class MapSelectionInfo
 {
@@ -62,8 +50,7 @@ public sealed class MapSelectionInfo
     public string TitleKey { get; set; } = "";
     public string TitleArg { get; set; } = "";
     public string StatusKey { get; set; } = "";
-    public string NoteKey { get; set; } = "";
-    public List<MapInfoField> Fields { get; set; } = new List<MapInfoField>();
+    public MapDescription Description { get; set; } = new MapDescription();
     public List<MapInfoControlShare> Control { get; set; } = new List<MapInfoControlShare>();
     public List<MapInfoPointEntry> Points { get; set; } = new List<MapInfoPointEntry>();
 
@@ -77,17 +64,6 @@ public sealed class MapSelectionInfo
             StrategicPointKind.Hub => KeyPrefix + "KindHub",
             StrategicPointKind.Deposit => KeyPrefix + "KindDeposit",
             StrategicPointKind.RadarTower => KeyPrefix + "KindRadarTower",
-            _ => KeyPrefix + "KindUnknown"
-        };
-    }
-
-    public static string RadarKindKey(RadarSourceKind kind)
-    {
-        return kind switch
-        {
-            RadarSourceKind.Tower => KeyPrefix + "RadarKindTower",
-            RadarSourceKind.Station => KeyPrefix + "RadarKindStation",
-            RadarSourceKind.Ship => KeyPrefix + "RadarKindShip",
             _ => KeyPrefix + "KindUnknown"
         };
     }
@@ -204,19 +180,11 @@ public sealed class MapSelectionInfo
         };
         if (sector.PlayerVisibility == SectorVisibility.Explored)
         {
-            info.NoteKey = KeyPrefix + "NoteNoExactData";
+            info.Description = MapDescriptions.ForSector(sector.Q, sector.R, sector.PlayerVisibility, SectorClass.Neutral, info.Control, 0);
             return info;
         }
 
-        AddField(info, "FieldCenter", CoordinatesKm(new WorldVector2(sector.CenterX, sector.CenterY)));
-        AddField(info, "FieldClass", valueKey: ClassKey(HexSectors.Classify(sector)));
-
         info.Control = BuildControlShares(sector.ControlByFaction);
-        if (info.Control.Count == 0)
-        {
-            info.NoteKey = KeyPrefix + "NoteNoControl";
-        }
-
         for (int i = 0; i < sector.StrategicPointIds.Count; i++)
         {
             StrategicPoint? point = FindPoint(world, sector.StrategicPointIds[i]);
@@ -234,6 +202,7 @@ public sealed class MapSelectionInfo
                 IsKeyPoint = point.IsKeyPoint
             });
         }
+        info.Description = MapDescriptions.ForSector(sector.Q, sector.R, sector.PlayerVisibility, HexSectors.Classify(sector), info.Control, info.Points.Count);
         return info;
     }
 
@@ -256,27 +225,8 @@ public sealed class MapSelectionInfo
             Q = sector.Q,
             R = sector.R,
             TitleKey = KindKey(point.Kind),
-            TitleArg = point.Id.ToString(CultureInfo.InvariantCulture)
+            Description = MapDescriptions.ForPoint(world, point, FindRadarSource(world, point.Id))
         };
-        AddField(info, "FieldKind", valueKey: KindKey(point.Kind));
-        AddField(info, "FieldFaction", valueKey: FactionKey(point.FactionId));
-        AddField(info, "FieldId", valueText: point.Id.ToString(CultureInfo.InvariantCulture));
-        AddField(info, "FieldSector", valueText: SectorText(sector.Q, sector.R));
-        AddField(info, "FieldCoords", CoordinatesKm(point.Position));
-        AddField(info, "FieldRadius", Distance(point.RadiusMeters));
-        AddField(info, "FieldKeyPoint", valueKey: point.IsKeyPoint ? KeyPrefix + "Yes" : KeyPrefix + "No");
-
-        RadarSource? source = FindRadarSource(world, point.Id);
-        if (source != null)
-        {
-            AddField(info, "FieldRadarKind", valueKey: RadarKindKey(source.Kind));
-            AddField(info, "FieldRadarRange", Distance(source.RangeMeters));
-            if (source.AntiRadarRangeMeters > 0f)
-            {
-                AddField(info, "FieldAntiRadarRange", Distance(source.AntiRadarRangeMeters));
-            }
-            AddField(info, "FieldRadarActive", valueKey: source.IsActive ? KeyPrefix + "RadarActive" : KeyPrefix + "RadarInactive");
-        }
         return info;
     }
 
@@ -288,30 +238,20 @@ public sealed class MapSelectionInfo
         HexCoord coord = HexSectors.WorldToHex(body.Position, hexRadius);
         HexSectorState? sector = HexSectors.FindSector(world, coord, includeUnknown: true);
         string nameKey = PlanetKeyForRuleId(body.RuleId);
+        string kindKey = BodyKindKey(body.Kind);
 
+        int q = sector?.Q ?? coord.Q;
+        int r = sector?.R ?? coord.R;
         var info = new MapSelectionInfo
         {
             Kind = MapSelectionKind.Body,
             Id = body.Id,
-            Q = sector?.Q ?? coord.Q,
-            R = sector?.R ?? coord.R,
+            Q = q,
+            R = r,
             TitleKey = nameKey.Length > 0 ? nameKey : KeyPrefix + "BodyTitle",
-            StatusKey = BodyKindKey(body.Kind)
+            StatusKey = kindKey,
+            Description = MapDescriptions.ForBody(world, body, nameKey, kindKey)
         };
-        AddField(info, "FieldId", valueText: body.Id.ToString(CultureInfo.InvariantCulture));
-        AddField(info, "FieldSector", valueText: SectorText(info.Q, info.R));
-        AddField(info, "FieldCoords", CoordinatesKm(body.Position));
-        AddField(info, "FieldRadius", Distance(body.RadiusMeters));
-        AddField(info, "FieldScale", valueText: body.ScaleFactor.ToString("0.00", CultureInfo.InvariantCulture));
-        if (body.ParentBodyId.HasValue)
-        {
-            AddField(info, "FieldParent", valueText: "#" + body.ParentBodyId.Value.ToString(CultureInfo.InvariantCulture));
-        }
-        else
-        {
-            AddField(info, "FieldParent", valueKey: KeyPrefix + "ParentNone");
-        }
-        AddField(info, "FieldKeyPoint", valueKey: body.IsKeyPoint ? KeyPrefix + "Yes" : KeyPrefix + "No");
         return info;
     }
 
@@ -322,6 +262,7 @@ public sealed class MapSelectionInfo
         float hexRadius = HexSectors.HexRadiusMetersFor(world.RadiusMeters);
         HexCoord coord = HexSectors.WorldToHex(field.Position, hexRadius);
         HexSectorState? sector = HexSectors.FindSector(world, coord, includeUnknown: true);
+        bool visible = sector != null && sector.PlayerVisibility == SectorVisibility.Visible;
 
         var info = new MapSelectionInfo
         {
@@ -330,26 +271,8 @@ public sealed class MapSelectionInfo
             Q = sector?.Q ?? coord.Q,
             R = sector?.R ?? coord.R,
             TitleKey = KeyPrefix + "FieldTitle",
-            TitleArg = field.Id.ToString(CultureInfo.InvariantCulture)
+            Description = MapDescriptions.ForField(field, visible)
         };
-        AddField(info, "FieldId", valueText: field.Id.ToString(CultureInfo.InvariantCulture));
-        AddField(info, "FieldSector", valueText: SectorText(info.Q, info.R));
-        AddField(info, "FieldCoords", CoordinatesKm(field.Position));
-        AddField(info, "FieldRadius", Distance(field.RadiusMeters));
-        AddField(info, "FieldFaction", valueKey: FactionKey(field.FactionId));
-        AddField(info, "FieldKeyPoint", valueKey: field.IsKeyPoint ? KeyPrefix + "Yes" : KeyPrefix + "No");
-        if (sector != null && sector.PlayerVisibility == SectorVisibility.Visible)
-        {
-            string? oreKey = OreKey(field.DepositsHint);
-            if (oreKey != null)
-            {
-                AddField(info, "FieldDeposits", valueKey: oreKey);
-            }
-            else
-            {
-                AddField(info, "FieldDeposits", valueText: field.DepositsHint);
-            }
-        }
         return info;
     }
 
@@ -376,25 +299,9 @@ public sealed class MapSelectionInfo
             Q = sectorA.Q,
             R = sectorA.R,
             TitleKey = KeyPrefix + "TunnelTitle",
-            TitleArg = tunnel.Id.ToString(CultureInfo.InvariantCulture)
+            Description = MapDescriptions.ForTunnel(tunnel, pointA, pointB)
         };
-        AddField(info, "FieldId", valueText: tunnel.Id.ToString(CultureInfo.InvariantCulture));
-        AddEndpointField(info, "FieldTunnelA", tunnel.AId, tunnel.A, pointA);
-        AddEndpointField(info, "FieldTunnelB", tunnel.BId, tunnel.B, pointB);
         return info;
-    }
-
-    private static void AddEndpointField(MapSelectionInfo info, string label, int pointId, WorldVector2 position, StrategicPoint? point)
-    {
-        info.Fields.Add(new MapInfoField
-        {
-            LabelKey = KeyPrefix + label,
-            ValueKey = point != null ? KindKey(point.Kind) : KeyPrefix + "KindUnknown",
-            ValueSuffix = " #" + pointId.ToString(CultureInfo.InvariantCulture) + " (" +
-                (position.X / 1000f).ToString("0.0", CultureInfo.InvariantCulture) + ", " +
-                (position.Y / 1000f).ToString("0.0", CultureInfo.InvariantCulture) + ")",
-            UnitKey = KeyPrefix + "UnitKm"
-        });
     }
 
     /// <summary>
@@ -489,18 +396,8 @@ public sealed class MapSelectionInfo
         sb.Append(" title=").Append(TitleKey);
         if (TitleArg.Length > 0) sb.Append('/').Append(TitleArg);
         if (StatusKey.Length > 0) sb.Append(" status=").Append(StatusKey);
-        if (NoteKey.Length > 0) sb.Append(" note=").Append(NoteKey);
-        sb.Append(" fields=[");
-        for (int i = 0; i < Fields.Count; i++)
-        {
-            if (i > 0) sb.Append(';');
-            MapInfoField f = Fields[i];
-            sb.Append(f.LabelKey).Append('=');
-            if (f.ValueKey.Length > 0) sb.Append(f.ValueKey); else sb.Append(f.ValueText);
-            if (f.ValueSuffix.Length > 0) sb.Append(f.ValueSuffix);
-            if (f.UnitKey.Length > 0) sb.Append(' ').Append(f.UnitKey);
-        }
-        sb.Append("] control=[");
+        if (Description.Key.Length > 0) sb.Append(" desc=").Append(Description.Key);
+        sb.Append(" control=[");
         for (int i = 0; i < Control.Count; i++)
         {
             if (i > 0) sb.Append(';');
@@ -544,47 +441,7 @@ public sealed class MapSelectionInfo
         return null;
     }
 
-    private static void AddField(MapSelectionInfo info, string label, string? valueKey = null, string? valueText = null,
-        string? valueSuffix = null, string? unitKey = null)
-    {
-        info.Fields.Add(new MapInfoField
-        {
-            LabelKey = KeyPrefix + label,
-            ValueKey = valueKey ?? "",
-            ValueText = valueText ?? "",
-            ValueSuffix = valueSuffix ?? "",
-            UnitKey = unitKey ?? ""
-        });
-    }
-
-    private static void AddField(MapSelectionInfo info, string label, (string Text, string UnitKey) value)
-    {
-        AddField(info, label, valueText: value.Text, unitKey: value.UnitKey);
-    }
-
-    private static string SectorText(int q, int r)
-    {
-        return q.ToString(CultureInfo.InvariantCulture) + ", " + r.ToString(CultureInfo.InvariantCulture);
-    }
-
-    private static (string Text, string UnitKey) CoordinatesKm(WorldVector2 position)
-    {
-        return (
-            (position.X / 1000f).ToString("0.0", CultureInfo.InvariantCulture) + ", " +
-            (position.Y / 1000f).ToString("0.0", CultureInfo.InvariantCulture),
-            KeyPrefix + "UnitKm");
-    }
-
-    private static (string Text, string UnitKey) Distance(float meters)
-    {
-        if (MathF.Abs(meters) >= 1000f)
-        {
-            return ((meters / 1000f).ToString("0.0", CultureInfo.InvariantCulture), KeyPrefix + "UnitKm");
-        }
-        return (MathF.Round(meters).ToString("0", CultureInfo.InvariantCulture), KeyPrefix + "UnitMeters");
-    }
-
-    private static string? OreKey(string? hint)
+    public static string? OreKey(string? hint)
     {
         if (string.IsNullOrEmpty(hint))
         {

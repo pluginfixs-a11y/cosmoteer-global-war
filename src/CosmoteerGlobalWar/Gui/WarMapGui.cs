@@ -1,15 +1,20 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using Cosmoteer;
 using Cosmoteer.GalaxyMap;
 using Cosmoteer.Game;
 using Cosmoteer.Game.Gui;
+using Cosmoteer.Game.Multiplayer.MPInputs;
 using Cosmoteer.Gui;
 using Cosmoteer.Input;
 using Cosmoteer.Localization;
+using Cosmoteer.Nebulas;
 using Cosmoteer.Ships;
+using Cosmoteer.Ships.Commands;
+using Cosmoteer.Simulation;
 using GlobalWar.Core.World;
 using Halfling;
 using Halfling.Geometry;
@@ -43,6 +48,14 @@ internal sealed class WarMapGui : DialogBase
     private const float LabelZoomKeyPoints = 2.5f;
     private const float LabelZoomAllPoints = 4.0f;
     private const float WheelEpsilon = 0.0001f;
+    private const float SlowPhaseThresholdMs = 25f;
+    private const float HeadingLogIntervalSec = 0.5f;
+    private const int PrioritySelected = 100;
+    private const int PriorityTarget = 90;
+    private const int PriorityBody = 40;
+    private const int PriorityKeyPoint = 30;
+    private const int PriorityPoint = 20;
+    private const int PriorityField = 10;
 
     private static readonly Color PanelBackdrop = new Color(0.055f, 0.068f, 0.09f, 0.97f);
     private static readonly Color PanelBorder = new Color(0.22f, 0.27f, 0.34f, 0.95f);
@@ -59,10 +72,11 @@ internal sealed class WarMapGui : DialogBase
     private static readonly Color TunnelColor = new Color(0.95f, 0.70f, 0.34f, 0.85f);
     private static readonly Color RadarRingColor = new Color(0.40f, 0.72f, 0.92f, 0.55f);
     private static readonly Color AntiRadarRingColor = new Color(0.95f, 0.48f, 0.36f, 0.62f);
-    private static readonly Color FieldFillColor = new Color(0.62f, 0.58f, 0.46f, 0.12f);
     private static readonly Color FieldEdgeColor = new Color(0.82f, 0.74f, 0.55f, 0.58f);
+    private static readonly Color RouteLineColor = new Color(0.85f, 0.90f, 1.0f, 0.55f);
+    private static readonly Color OrderMarkerColor = new Color(0.95f, 0.85f, 0.45f, 0.92f);
 
-    private static readonly ConditionalWeakTable<GameGui, Button> InstalledButtons = new ConditionalWeakTable<GameGui, Button>();
+    private static readonly ConditionalWeakTable<GameGui, Widget> InstalledButtons = new ConditionalWeakTable<GameGui, Widget>();
     private static readonly Dictionary<string, ISprite?> TextureCache = new Dictionary<string, ISprite?>(StringComparer.Ordinal);
     private static bool _spriteRulesResolved;
     private static ISprite? _curNodeSprite;
@@ -88,6 +102,17 @@ internal sealed class WarMapGui : DialogBase
     private bool _dragMoved;
     private Vector2 _pressMouse;
     private Vector2 _lastMouse;
+
+    private bool _orderTargetValid;
+    private WorldVector2 _orderTarget;
+    private string _orderTargetLabel = "";
+    private bool _showSelectedLabel = true;
+    private bool _showOrderLabel = true;
+    private readonly List<WorldVector2> _routePoints = new List<WorldVector2>();
+    private double _lastHeadingLogAt = -10.0;
+    private double _visibilityHashFrameTime = double.NaN;
+    private int _visibilityHashFrameValue;
+    private readonly Dictionary<string, double> _lastSlowLogAt = new Dictionary<string, double>(StringComparer.Ordinal);
 
     private readonly List<Batch> _batches = new List<Batch>();
     private readonly List<LabelEntry> _staticLabels = new List<LabelEntry>();
@@ -169,8 +194,10 @@ internal sealed class WarMapGui : DialogBase
         ((IFrameEvents)this).BeforeFrameInput += OnBeforeFrameInput;
 
         LogAssetReadiness();
+        PreloadLabelGlyphs();
         _inspectorDirty = false;
         RebuildInspector();
+        RestoreExistingOrder();
 
         float radius = GetWorld()?.RadiusMeters ?? 0f;
         WorldPerfProbe.Cancel("map-closed");
@@ -181,6 +208,9 @@ internal sealed class WarMapGui : DialogBase
     public override void PoppedDelayed()
     {
         base.PoppedDelayed();
+        _orderTargetValid = false;
+        _orderTargetLabel = "";
+        _routePoints.Clear();
         DisposeCache();
         float radius = GetWorld()?.RadiusMeters ?? 0f;
         WorldPerfProbe.Cancel("map-open");
@@ -374,14 +404,34 @@ internal sealed class WarMapGui : DialogBase
             if (_inspectorDirty)
             {
                 _inspectorDirty = false;
+                var sw = Stopwatch.StartNew();
                 RebuildInspector();
+                sw.Stop();
+                LogSlow("inspector", sw.Elapsed.TotalMilliseconds, "lines=" + _inspectorScroll.Children.Count.ToString(CultureInfo.InvariantCulture));
             }
 
             int visibilityHash = VisibilityHash(world);
+            _visibilityHashFrameTime = App.Clock.Time;
+            _visibilityHashFrameValue = visibilityHash;
             if (visibilityHash != _lastSeenVisibilityHash)
             {
                 _lastSeenVisibilityHash = visibilityHash;
                 OnWorldVisibilityMaybeChanged(world);
+            }
+
+            Vector2 mouse = UIMouseLocation;
+            // The war map dialog covers the vanilla top bar; route clicks on the vanilla map button
+            // (same icon/size/position) and the ToggleMap hotkey to closing this dialog.
+            if (Inputs.Game.ToggleMap.WasPressed)
+            {
+                CloseDialog();
+                return;
+            }
+            if (Inputs.General.UIClick.WasPressed && _game.Gui != null && _game.Gui.ToggleMapButton != null
+                && _game.Gui.ToggleMapButton.ScreenRect.Contains(mouse))
+            {
+                CloseDialog();
+                return;
             }
 
             if (Inputs.General.Cancel.WasPressed)
@@ -397,6 +447,8 @@ internal sealed class WarMapGui : DialogBase
                 }
             }
 
+            UpdateHeadingLog(world);
+
             Rect mapRect = _mapWidget.ScreenRect;
             if (mapRect.Width < 8f || mapRect.Height < 8f)
             {
@@ -409,7 +461,6 @@ internal sealed class WarMapGui : DialogBase
                 return;
             }
 
-            Vector2 mouse = UIMouseLocation;
             bool overMap = mapRect.Contains(mouse);
 
             float wheel = Inputs.View.UIWheelZoom;
@@ -417,6 +468,14 @@ internal sealed class WarMapGui : DialogBase
             {
                 var local = new Vector2(mouse.X - mapRect.X, mouse.Y - mapRect.Y);
                 camera.ZoomAt(new WorldVector2(local.X, local.Y), MathF.Sign(wheel));
+            }
+
+            if (Inputs.General.UIAltClick.WasPressed && overMap && !_dragging)
+            {
+                var sw = Stopwatch.StartNew();
+                IssueOrder(world, camera, mapRect, mouse);
+                sw.Stop();
+                LogSlow("order", sw.Elapsed.TotalMilliseconds, "");
             }
 
             if (Inputs.General.UIClick.WasPressed && overMap)
@@ -456,7 +515,10 @@ internal sealed class WarMapGui : DialogBase
                     {
                         var local = new Vector2(_pressMouse.X - mapRect.X, _pressMouse.Y - mapRect.Y);
                         MapHit hit = MapHitTest.Hit(world, camera, new WorldVector2(local.X, local.Y));
+                        var sw = Stopwatch.StartNew();
                         ApplySelection(world, hit);
+                        sw.Stop();
+                        LogSlow("select", sw.Elapsed.TotalMilliseconds, "kind=" + hit.Kind);
                     }
                 }
             }
@@ -475,6 +537,273 @@ internal sealed class WarMapGui : DialogBase
         catch (Exception ex)
         {
             ModEntry.LogOnce("WORLD map input error: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private Ship? FindPlayerShip()
+    {
+        if (_game.Sim == null)
+        {
+            return null;
+        }
+        foreach (Ship ship in _game.Sim.Ships)
+        {
+            if (ship.IsLocalPlayerShip)
+            {
+                return ship;
+            }
+        }
+        return null;
+    }
+
+    private void UpdateHeadingLog(WorldModel world)
+    {
+        double now = App.Clock.Time;
+        if (now - _lastHeadingLogAt < HeadingLogIntervalSec)
+        {
+            return;
+        }
+        _lastHeadingLogAt = now;
+        Ship? ship = FindPlayerShip();
+        if (ship == null)
+        {
+            return;
+        }
+        Vector2 pos = ship.DetWorldCenter;
+        Vector2 vel = ship.Physics?.Body?.LinearVelocity ?? Vector2.Zero;
+        float rot = (float)ship.DetWorldFlightDirection;
+        ModEntry.Log("WORLD map heading x=" + pos.X.ToString("0", CultureInfo.InvariantCulture)
+            + " y=" + pos.Y.ToString("0", CultureInfo.InvariantCulture)
+            + " vx=" + vel.X.ToString("0", CultureInfo.InvariantCulture)
+            + " vy=" + vel.Y.ToString("0", CultureInfo.InvariantCulture)
+            + " rot=" + rot.ToString("0.000", CultureInfo.InvariantCulture));
+    }
+
+    private void LogSlow(string phase, double ms, string extra)
+    {
+        if (ms < SlowPhaseThresholdMs)
+        {
+            return;
+        }
+        double now = App.Clock.Time;
+        if (_lastSlowLogAt.TryGetValue(phase, out double last) && now - last < 1.0)
+        {
+            return;
+        }
+        _lastSlowLogAt[phase] = now;
+        ModEntry.Log("WORLD map slow phase=" + phase + " ms=" + ms.ToString("0.0", CultureInfo.InvariantCulture)
+            + " batches=" + _batches.Count.ToString(CultureInfo.InvariantCulture)
+            + " labels=" + _staticLabels.Count.ToString(CultureInfo.InvariantCulture)
+            + (extra.Length > 0 ? " " + extra : ""));
+    }
+
+    /// <summary>
+    /// Shows the ship's current autopilot destination and route when the map opens, so a move
+    /// order issued earlier (from the map or from the ship view) is visible straight away.
+    /// </summary>
+    private void RestoreExistingOrder()
+    {
+        SimRoot? sim = _game.Sim;
+        Ship? ship = FindPlayerShip();
+        if (sim == null || ship == null)
+        {
+            return;
+        }
+        if (!(ship.Commands.CurDisplayedCommand is MoveCommand move) || !move.Location.HasValue)
+        {
+            return;
+        }
+        Vector2 loc = move.Location.Value;
+        if (float.IsNaN(loc.X) || float.IsNaN(loc.Y) || float.IsInfinity(loc.X) || float.IsInfinity(loc.Y))
+        {
+            return;
+        }
+        var targetVec = new Vector2(loc.X, loc.Y);
+        _orderTargetValid = true;
+        _orderTarget = new WorldVector2(targetVec.X, targetVec.Y);
+        _orderTargetLabel = L(KeyPrefix + "OrderTarget") + " " + MapDescriptions.Km((ship.DetWorldCenter - targetVec).Length) + " " + L(KeyPrefix + "UnitKm");
+        _routePoints.Clear();
+        string pathInfo = ComputeRoute(sim, ship, move, targetVec);
+        _cacheValid = false;
+        ModEntry.Log("WORLD map order restored x=" + targetVec.X.ToString("0", CultureInfo.InvariantCulture)
+            + " y=" + targetVec.Y.ToString("0", CultureInfo.InvariantCulture) + " " + pathInfo);
+    }
+
+    private void IssueOrder(WorldModel world, MapCamera camera, Rect mapRect, Vector2 mouse)
+    {
+        SimRoot? sim = _game.Sim;
+        if (sim == null || _game.NetManager == null)
+        {
+            ModEntry.Log("WORLD map order rejected reason=no-sim");
+            return;
+        }
+        var local = new Vector2(mouse.X - mapRect.X, mouse.Y - mapRect.Y);
+        MapHit hit = MapHitTest.Hit(world, camera, new WorldVector2(local.X, local.Y));
+        WorldVector2 freePoint = camera.ScreenToWorld(new WorldVector2(local.X, local.Y));
+        if (!MapOrder.TryResolveTarget(world, hit, freePoint, out WorldVector2 target))
+        {
+            ModEntry.Log("WORLD map order rejected reason=outside-or-missing kind=" + hit.Kind);
+            return;
+        }
+        bool objectTarget = hit.Kind == MapHitKind.Point || hit.Kind == MapHitKind.Body
+            || hit.Kind == MapHitKind.Field || hit.Kind == MapHitKind.Tunnel;
+
+        var ships = new List<Ship>();
+        foreach (Ship ship in sim.PlayerInput.SelectedCommandExecutableShips)
+        {
+            AddOrderShip(sim, ship, ships);
+        }
+        if (ships.Count == 0)
+        {
+            foreach (Ship ship in sim.Ships.LocalPlayerShips)
+            {
+                AddOrderShip(sim, ship, ships);
+            }
+        }
+        if (ships.Count == 0)
+        {
+            ModEntry.Log("WORLD map order rejected reason=no-ships");
+            return;
+        }
+
+        var targetVec = new Vector2(target.X, target.Y);
+        var commands = new List<Command>();
+        for (int i = 0; i < ships.Count; i++)
+        {
+            Ship ship = ships[i];
+            MoveCommand command = new MoveCommand(ship, ship.Commands.AllocLocalCommandID(), targetVec, null,
+                Command.GetDesiredCollisionAvoidanceFlags(), isTentative: false);
+            if (command.IsValid())
+            {
+                commands.Add(command);
+            }
+        }
+        if (commands.Count == 0)
+        {
+            ModEntry.Log("WORLD map order rejected reason=invalid-command");
+            return;
+        }
+        var input = new MPEnqueueCommandsInput(commands, append: false, playLocalSound: true);
+        bool allow = _game.Mode != null && _game.Mode.AllowMPInput(input, _game.LocalPlayerIndex, _game.NetManager.LocalPlayerID);
+        if (!allow)
+        {
+            ModEntry.Log("WORLD map order rejected reason=mp-disallowed ships=" + commands.Count.ToString(CultureInfo.InvariantCulture));
+            return;
+        }
+        _game.NetManager.EnqueueInput(input);
+        if (objectTarget)
+        {
+            ApplySelection(world, hit);
+        }
+
+        _orderTargetValid = true;
+        _orderTarget = target;
+        _orderTargetLabel = "";
+        _cacheValid = false;
+        _routePoints.Clear();
+        // Route preview: same pathfinder call as the autopilot (Command.cs:1398-1419), once per order.
+        Ship routeShip = PickRouteShip(ships, targetVec);
+        var routeSw = Stopwatch.StartNew();
+        string pathInfo = ComputeRoute(sim, routeShip, commands[0], targetVec);
+        routeSw.Stop();
+        if (_orderTargetValid)
+        {
+            float distMeters = (routeShip.DetWorldCenter - targetVec).Length;
+            _orderTargetLabel = L(KeyPrefix + "OrderTarget") + " " + MapDescriptions.Km(distMeters) + " " + L(KeyPrefix + "UnitKm");
+            _cacheValid = false;
+        }
+        ModEntry.Log("WORLD map order ships=" + commands.Count.ToString(CultureInfo.InvariantCulture)
+            + " target=" + (objectTarget ? "Point" : "Free")
+            + " x=" + target.X.ToString("0", CultureInfo.InvariantCulture)
+            + " y=" + target.Y.ToString("0", CultureInfo.InvariantCulture)
+            + " allow=true pathMs=" + routeSw.Elapsed.TotalMilliseconds.ToString("0.0", CultureInfo.InvariantCulture)
+            + " " + pathInfo);
+    }
+
+    private static void AddOrderShip(SimRoot sim, Ship ship, List<Ship> ships)
+    {
+        if (ship == null || !ship.ExistsInSim(sim) || !ship.Commands.CanExecuteCommandsFromLocalPlayer || ships.Contains(ship))
+        {
+            return;
+        }
+        ships.Add(ship);
+    }
+
+    private static Ship PickRouteShip(List<Ship> ships, Vector2 target)
+    {
+        for (int i = 0; i < ships.Count; i++)
+        {
+            if (ships[i].IsLocalPlayerShip)
+            {
+                return ships[i];
+            }
+        }
+        Ship best = ships[0];
+        float bestDistance = (best.DetWorldCenter - target).LengthSquared;
+        for (int i = 1; i < ships.Count; i++)
+        {
+            float distance = (ships[i].DetWorldCenter - target).LengthSquared;
+            if (distance < bestDistance)
+            {
+                best = ships[i];
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    private string ComputeRoute(SimRoot sim, Ship ship, Command command, Vector2 target)
+    {
+        try
+        {
+            if (sim.Nebulas == null)
+            {
+                return "path=no-nebulas";
+            }
+            bool isHuman = ship.IsHumanPlayerShip;
+            NebulaTypeRules? dominant = sim.Nebulas.GetDominantInsideType(target, NebulaFeatherType.LogicalFeather, 0f, isHuman)?.TypeRules;
+            IReadOnlyCollection<NebulaTypeRules>? treatAsPassable = dominant != null ? new[] { dominant } : null;
+            var tris = new List<TriCoord>();
+            float distance = sim.Nebulas.FindShortestPath(ship.DetWorldCenter, target, tris, out bool avoided,
+                onlyIfExplored: isHuman, treatAsPassable: treatAsPassable, avoidDoodadTags: command.Rules.AvoidableDoodadTags);
+            if (float.IsPositiveInfinity(distance) || float.IsNaN(distance))
+            {
+                return "path=unreachable avoided=" + (avoided ? "true" : "false");
+            }
+            var raw = new List<WorldVector2>(Math.Min(tris.Count + 2, 512));
+            float triangleSize = sim.Nebulas.TriangleSize;
+            Vector2 startPos = ship.DetWorldCenter;
+            raw.Add(new WorldVector2(startPos.X, startPos.Y));
+            // Same as the autopilot (Command.cs:1418-1434): the first triangle in the result is
+            // the start triangle, the line starts at the ship itself.
+            for (int i = 1; i < tris.Count && i < 510; i++)
+            {
+                Vector2 center = tris[i].Center * triangleSize;
+                raw.Add(new WorldVector2(center.X, center.Y));
+            }
+            raw.Add(new WorldVector2(target.X, target.Y));
+            List<WorldVector2> simplified = MapOrder.SimplifyPath(raw, 1f);
+            _routePoints.Clear();
+            int maxPoints = 400;
+            if (simplified.Count > maxPoints)
+            {
+                for (int i = 0; i < maxPoints - 1; i++)
+                {
+                    int index = (int)((long)i * (simplified.Count - 1) / (maxPoints - 1));
+                    _routePoints.Add(simplified[index]);
+                }
+                _routePoints.Add(simplified[simplified.Count - 1]);
+            }
+            else
+            {
+                _routePoints.AddRange(simplified);
+            }
+            return "avoided=" + (avoided ? "true" : "false") + " nodes=" + _routePoints.Count.ToString(CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("WORLD map route error: " + ex.GetType().Name + ": " + ex.Message);
+            return "path=error";
         }
     }
 
@@ -504,6 +833,7 @@ internal sealed class WarMapGui : DialogBase
         _selectionInfo = info;
         _selectedTitle = BuildTitle(info);
         _inspectorDirty = true;
+        _cacheValid = false;
         ModEntry.Log("WORLD map selection refreshed visibility=" + _lastSeenVisibilityHash + " info={" + info.DebugSummary() + "}");
     }
 
@@ -543,9 +873,12 @@ internal sealed class WarMapGui : DialogBase
         Vector2 player = GetPlayerPosition(world);
         camera.CenterOn(new WorldVector2(player.X, player.Y));
         camera.SetZoom(2f);
+        Ship? ship = FindPlayerShip();
+        float rot = ship != null ? (float)ship.DetWorldFlightDirection : 0f;
         ModEntry.Log("WORLD map camera ship x=" + player.X.ToString("0", CultureInfo.InvariantCulture)
             + " y=" + player.Y.ToString("0", CultureInfo.InvariantCulture)
-            + " zoom=" + camera.Zoom.ToString("0.00", CultureInfo.InvariantCulture));
+            + " zoom=" + camera.Zoom.ToString("0.00", CultureInfo.InvariantCulture)
+            + " rot=" + rot.ToString("0.000", CultureInfo.InvariantCulture));
     }
 
     // ---------------------------------------------------------------- selection
@@ -565,6 +898,7 @@ internal sealed class WarMapGui : DialogBase
         _selectionInfo = info;
         _selectedTitle = info != null ? BuildTitle(info) : "";
         _inspectorDirty = true;
+        _cacheValid = false;
         if (hit.IsNone)
         {
             ModEntry.Log("WORLD map select kind=None");
@@ -591,6 +925,7 @@ internal sealed class WarMapGui : DialogBase
         _selectionInfo = null;
         _selectedTitle = "";
         _inspectorDirty = true;
+        _cacheValid = false;
         ModEntry.Log("WORLD map select kind=None");
     }
 
@@ -783,10 +1118,21 @@ internal sealed class WarMapGui : DialogBase
         {
             AddInspectorLabel(L(info.StatusKey), 14, TextAccent);
         }
-        for (int i = 0; i < info.Fields.Count; i++)
+        if (info.Description != null && info.Description.Key.Length > 0)
         {
-            MapInfoField field = info.Fields[i];
-            AddInspectorLabel(L(field.LabelKey) + ": " + FieldValue(field), 15, TextMain);
+            string first = FormatDescription(info.Description.Key, info.Description.Args);
+            if (first.Length > 0)
+            {
+                AddInspectorLabel(first, 16, TextMain);
+            }
+            if (info.Description.SecondKey.Length > 0)
+            {
+                string second = FormatDescription(info.Description.SecondKey, info.Description.SecondArgs);
+                if (second.Length > 0)
+                {
+                    AddInspectorLabel(second, 15, TextMain);
+                }
+            }
         }
         if (info.Control.Count > 0)
         {
@@ -797,20 +1143,16 @@ internal sealed class WarMapGui : DialogBase
                 AddInspectorLabel(L(share.FactionKey) + ": " + share.Percent.ToString(CultureInfo.InvariantCulture) + "%", 15, FactionTextColor(share.FactionId));
             }
         }
-        if (info.NoteKey.Length > 0)
-        {
-            AddInspectorLabel(L(info.NoteKey), 14, TextMuted);
-        }
         if (info.Points.Count > 0)
         {
             AddInspectorLabel(L(KeyPrefix + "SectionPoints"), 14, TextMuted);
             for (int i = 0; i < info.Points.Count; i++)
             {
                 MapInfoPointEntry entry = info.Points[i];
-                string text = L(entry.KindKey) + " " + entry.Id.ToString(CultureInfo.InvariantCulture) + ", " + L(entry.FactionKey);
+                string text = L(entry.KindKey) + ", " + L(entry.FactionKey);
                 if (entry.IsKeyPoint)
                 {
-                    text += ", " + L(KeyPrefix + "KeyPointShort");
+                    text += L(KeyPrefix + "DescKeyPointSuffix");
                 }
                 Button button = new Button();
                 button.Height = 32f;
@@ -836,6 +1178,29 @@ internal sealed class WarMapGui : DialogBase
         }
     }
 
+    private static string FormatDescription(string key, string[] args)
+    {
+        string template = L(key);
+        if (args == null || args.Length == 0)
+        {
+            return template;
+        }
+        object[] resolved = new object[args.Length];
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i] ?? "";
+            resolved[i] = arg.Length > 0 && arg[0] == MapDescription.KeyPrefixChar ? L(arg.Substring(1)) : arg;
+        }
+        try
+        {
+            return string.Format(CultureInfo.InvariantCulture, template, resolved);
+        }
+        catch (FormatException)
+        {
+            return template;
+        }
+    }
+
     private void AddInspectorLabel(string text, int fontSize, Color color)
     {
         Label label = new Label();
@@ -849,20 +1214,6 @@ internal sealed class WarMapGui : DialogBase
         label.TextRenderer.HAlignment = HAlignment.Left;
         label.TextRenderer.Padding = new Borders(0f, 1f, 0f, 1f);
         _inspectorScroll.AddChild(label);
-    }
-
-    private static string FieldValue(MapInfoField field)
-    {
-        string value = field.ValueKey.Length > 0 ? L(field.ValueKey) : field.ValueText;
-        if (field.ValueSuffix.Length > 0)
-        {
-            value += field.ValueSuffix;
-        }
-        if (field.UnitKey.Length > 0)
-        {
-            value += " " + L(field.UnitKey);
-        }
-        return value;
     }
 
     private static Color FactionTextColor(int factionId)
@@ -922,14 +1273,17 @@ internal sealed class WarMapGui : DialogBase
             {
                 return;
             }
-            int visibilityHash = VisibilityHash(world);
+            int visibilityHash = _visibilityHashFrameTime.Equals(App.Clock.Time) ? _visibilityHashFrameValue : VisibilityHash(world);
             var key = new CacheKey(
                 uiScreenRect.X, uiScreenRect.Y, uiScreenRect.Width, uiScreenRect.Height,
                 camera.CenterX, camera.CenterY, camera.Zoom, camera.ViewportWidth, camera.ViewportHeight,
                 world.RadiusMeters, world.Seed, visibilityHash, (int)_layers);
             if (!_cacheValid || !_cacheKey.Equals(key))
             {
+                var swCache = Stopwatch.StartNew();
                 RebuildCache(world, uiScreenRect, camera, visibilityHash, key);
+                swCache.Stop();
+                LogSlow("cache", swCache.Elapsed.TotalMilliseconds, "");
             }
             using (gfx.PushClipperIntersect(pixelRect))
             {
@@ -940,7 +1294,10 @@ internal sealed class WarMapGui : DialogBase
                     gfx.Draw(batch.Quads);
                 }
                 gfx.SetToMaterial(null);
+                var swDynamic = Stopwatch.StartNew();
                 DrawDynamicLayer(gfx, world, uiScreenRect, camera);
+                swDynamic.Stop();
+                LogSlow("dynamic", swDynamic.Elapsed.TotalMilliseconds, "");
                 gfx.SetToMaterial(null);
             }
         }
@@ -984,6 +1341,7 @@ internal sealed class WarMapGui : DialogBase
         bool showTunnels = (_layers & MapLayerFlags.Tunnels) != 0;
         bool showRadar = (_layers & MapLayerFlags.Radar) != 0;
         bool showLabels = (_layers & MapLayerFlags.Labels) != 0;
+        var pendingLabels = new List<LabelEntry>();
 
         Vector2 ToScreen(WorldVector2 w)
         {
@@ -1084,7 +1442,7 @@ internal sealed class WarMapGui : DialogBase
             }
             if (showLabels && zoom >= LabelZoomFields)
             {
-                _staticLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + radius + 4f), L(KeyPrefix + "FieldTitle") + " " + field.Id.ToString(CultureInfo.InvariantCulture), true));
+                pendingLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + radius + 4f), L(KeyPrefix + "FieldTitle"), true, PriorityField));
             }
         }
         AddBatch(null, worldQuads);
@@ -1118,11 +1476,11 @@ internal sealed class WarMapGui : DialogBase
                 string bodyName = BodyDisplayName(body);
                 if (body.Kind == CelestialKind.Moon)
                 {
-                    _staticLabels.Add(new LabelEntry(new Vector2(pos.X + diameter * 0.5f + 5f, pos.Y - 6f), bodyName, false));
+                    pendingLabels.Add(new LabelEntry(new Vector2(pos.X + diameter * 0.5f + 5f, pos.Y - 6f), bodyName, false, PriorityBody));
                 }
                 else
                 {
-                    _staticLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + diameter * 0.5f + 4f), bodyName, true));
+                    pendingLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + diameter * 0.5f + 4f), bodyName, true, PriorityBody));
                 }
             }
         }
@@ -1152,11 +1510,117 @@ internal sealed class WarMapGui : DialogBase
             }
             if (labelAllPoints || (labelKeyPoints && (point.IsKeyPoint || point.Kind == StrategicPointKind.RadarTower)))
             {
-                _staticLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + size + 6f), L(MapSelectionInfo.KindKey(point.Kind)) + " " + point.Id.ToString(CultureInfo.InvariantCulture), true));
+                int priority = point.IsKeyPoint || point.Kind == StrategicPointKind.RadarTower ? PriorityKeyPoint : PriorityPoint;
+                pendingLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + size + 6f), L(MapSelectionInfo.KindKey(point.Kind)), true, priority));
             }
         }
         AddBatch(null, markerQuads);
+        ApplyLabelLayout(world, rect, camera, pendingLabels);
         _cacheValid = true;
+    }
+
+    private void ApplyLabelLayout(WorldModel world, Rect rect, MapCamera camera, List<LabelEntry> pending)
+    {
+        var candidates = new List<MapLabelCandidate>(pending.Count + 2);
+        int selectedIndex = -1;
+        int orderIndex = -1;
+        _showSelectedLabel = true;
+        _showOrderLabel = true;
+        if (TryGetSelectedLabel(world, camera, rect, out Vector2 selAnchor, out string selText))
+        {
+            Vector2 size = MeasureLabel(selText, 13);
+            selectedIndex = candidates.Count;
+            candidates.Add(new MapLabelCandidate(selAnchor.X - size.X * 0.5f, selAnchor.Y, size.X, size.Y, PrioritySelected));
+        }
+        if (TryGetOrderLabel(camera, rect, out Vector2 orderAnchor, out string orderText))
+        {
+            Vector2 size = MeasureLabel(orderText, 12);
+            orderIndex = candidates.Count;
+            candidates.Add(new MapLabelCandidate(orderAnchor.X - size.X * 0.5f, orderAnchor.Y, size.X, size.Y, PriorityTarget));
+        }
+        int pendingStart = candidates.Count;
+        for (int i = 0; i < pending.Count; i++)
+        {
+            LabelEntry entry = pending[i];
+            Vector2 size = MeasureLabel(entry.Text, 12);
+            float x = entry.Centered ? entry.Position.X - size.X * 0.5f : entry.Position.X;
+            candidates.Add(new MapLabelCandidate(x, entry.Position.Y, size.X, size.Y, entry.Priority));
+        }
+        if (candidates.Count == 0)
+        {
+            return;
+        }
+        bool[] keep = MapLabelLayout.Choose(candidates, 2f);
+        if (selectedIndex >= 0)
+        {
+            _showSelectedLabel = keep[selectedIndex];
+        }
+        if (orderIndex >= 0)
+        {
+            _showOrderLabel = keep[orderIndex];
+        }
+        for (int i = 0; i < pending.Count; i++)
+        {
+            if (keep[pendingStart + i])
+            {
+                _staticLabels.Add(pending[i]);
+            }
+        }
+    }
+
+    private bool TryGetSelectedLabel(WorldModel world, MapCamera camera, Rect rect, out Vector2 anchor, out string text)
+    {
+        anchor = default;
+        text = _selectedTitle;
+        if (_selected.IsNone || _selectionInfo == null || _selectedTitle.Length == 0)
+        {
+            return false;
+        }
+        if (!TryGetHighlight(world, camera, _selected, out WorldVector2 selLabelPos, out float selLabelRadius))
+        {
+            return false;
+        }
+        WorldVector2 screenLocal = camera.WorldToScreen(selLabelPos);
+        Vector2 screen = new Vector2(rect.X + screenLocal.X, rect.Y + screenLocal.Y);
+        float y = _selected.Kind == MapHitKind.Sector ? screen.Y - 18f : screen.Y - selLabelRadius - 26f;
+        anchor = new Vector2(screen.X, y);
+        return true;
+    }
+
+    private bool TryGetOrderLabel(MapCamera camera, Rect rect, out Vector2 anchor, out string text)
+    {
+        anchor = default;
+        text = _orderTargetLabel;
+        if (!_orderTargetValid || _orderTargetLabel.Length == 0)
+        {
+            return false;
+        }
+        WorldVector2 screenLocal = camera.WorldToScreen(_orderTarget);
+        anchor = new Vector2(rect.X + screenLocal.X, rect.Y + screenLocal.Y + 20f);
+        return true;
+    }
+
+    private static Vector2 MeasureLabel(string text, int pixelSize)
+    {
+        Font font = Font.Default;
+        float maxWidth = 0f;
+        for (int pass = 0; pass < font.PassCount; pass++)
+        {
+            float width = 0f;
+            char? prev = null;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                font.GetCharacterInfo(pass, c, out _, out IntVector2 baseSize, out _, out _, pixelSize, FontStyle.Regular);
+                width += baseSize.X + font.GetKerningValue(pass, prev, c, pixelSize, FontStyle.Regular);
+                prev = c;
+            }
+            if (width > maxWidth)
+            {
+                maxWidth = width;
+            }
+        }
+        return new Vector2(MathF.Max(0f, maxWidth), font.GetLineHeight(pixelSize, FontStyle.Regular));
     }
 
     private static int CircleSegments(float radiusPixels)
@@ -1173,7 +1637,7 @@ internal sealed class WarMapGui : DialogBase
         const int period = 6;
         float tile = cellSize * period;
         float shiftX = -camera.CenterX * camera.ScalePixelsPerMeter * parallax;
-        float shiftY = camera.CenterY * camera.ScalePixelsPerMeter * parallax;
+        float shiftY = -camera.CenterY * camera.ScalePixelsPerMeter * parallax;
         float ox = shiftX % tile;
         if (ox < 0f) ox += tile;
         float oy = shiftY % tile;
@@ -1360,6 +1824,58 @@ internal sealed class WarMapGui : DialogBase
         return key.Length > 0 ? L(key) : L(KeyPrefix + "BodyTitle");
     }
 
+    /// <summary>
+    /// Warms the font atlas with every glyph used by canvas labels at map open, so the first zoom
+    /// that reveals many labels does not stall on glyph rasterization.
+    /// </summary>
+    private void PreloadLabelGlyphs()
+    {
+        try
+        {
+            var chars = new HashSet<char>();
+            void Add(string? text)
+            {
+                if (string.IsNullOrEmpty(text))
+                {
+                    return;
+                }
+                foreach (char c in text!)
+                {
+                    chars.Add(c);
+                }
+            }
+            Add("0123456789.,- ");
+            Add(L(KeyPrefix + "FieldTitle"));
+            Add(L(KeyPrefix + "OrderTarget"));
+            Add(L(KeyPrefix + "UnitKm"));
+            Add(L(KeyPrefix + "SectorTitle"));
+            Add(L(KeyPrefix + "TunnelTitle"));
+            Add(L(KeyPrefix + "BodyTitle"));
+            foreach (StrategicPointKind kind in Enum.GetValues(typeof(StrategicPointKind)))
+            {
+                Add(L(MapSelectionInfo.KindKey(kind)));
+            }
+            WorldModel? world = GetWorld();
+            if (world != null)
+            {
+                for (int i = 0; i < world.CelestialBodies.Count; i++)
+                {
+                    Add(BodyDisplayName(world.CelestialBodies[i]));
+                }
+            }
+            if (chars.Count == 0)
+            {
+                return;
+            }
+            Font.Default.PreloadCharacters(chars, 12, FontStyle.Regular);
+            Font.Default.PreloadCharacters(chars, 13, FontStyle.Regular);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("WORLD map preload error: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
     // ---------------------------------------------------------------- dynamic layer
 
     private void DrawDynamicLayer(GraphicsManager gfx, WorldModel world, Rect rect, MapCamera camera)
@@ -1403,15 +1919,17 @@ internal sealed class WarMapGui : DialogBase
             }
         }
 
-        // Player marker.
-        Vector2 player = GetPlayerPosition(world);
+        // Player marker (heading = ship nose direction; game world and Quad angles share the same Y-down frame).
+        Ship? playerShip = FindPlayerShip();
+        Vector2 player = playerShip != null ? playerShip.DetWorldCenter : GetPlayerPosition(world);
+        float heading = playerShip != null ? (float)playerShip.DetWorldFlightDirection : 0f;
         Vector2 playerScreen = ToScreen(new WorldVector2(player.X, player.Y));
         if (playerScreen.X > rect.Left - 24f && playerScreen.X < rect.Right + 24f && playerScreen.Y > rect.Top - 24f && playerScreen.Y < rect.Bottom + 24f)
         {
             if (_ftlShipSprite != null)
             {
                 gfx.SetToMaterial(_ftlShipSprite);
-                Quad marker = new Quad(Rect.CenteredOn(playerScreen, new Vector2(22f, 22f)), 0f, _ftlShipSprite);
+                Quad marker = new Quad(Rect.CenteredOn(playerScreen, new Vector2(22f, 22f)), heading, _ftlShipSprite);
                 marker.SetColor(PlayerMarkerColor);
                 gfx.Draw(in marker);
                 gfx.SetToMaterial(null);
@@ -1420,8 +1938,32 @@ internal sealed class WarMapGui : DialogBase
             {
                 gfx.SetToMaterial(null);
                 DrawDiscImmediate(gfx, playerScreen, 8f, new Color(0.96f, 0.96f, 0.96f, 1f));
-                DrawDiscImmediate(gfx, playerScreen, 3f, new Color(0.08f, 0.09f, 0.12f, 1f));
+                Vector2 nose = new Vector2(playerScreen.X + MathF.Cos(heading) * 14f, playerScreen.Y + MathF.Sin(heading) * 14f);
+                DrawLineImmediate(gfx, playerScreen, nose, 2f, new Color(0.96f, 0.96f, 0.96f, 1f));
             }
+        }
+
+        // Autopilot route preview and order target marker (always visible, independent of the Labels toggle).
+        if (_orderTargetValid)
+        {
+            if (_routePoints.Count > 1)
+            {
+                gfx.SetToMaterial(null);
+                Vector2 prev = ToScreen(_routePoints[0]);
+                for (int i = 1; i < _routePoints.Count; i++)
+                {
+                    Vector2 next = ToScreen(_routePoints[i]);
+                    DrawLineImmediate(gfx, prev, next, 1.5f, RouteLineColor);
+                    prev = next;
+                }
+            }
+            Vector2 targetScreen = ToScreen(_orderTarget);
+            gfx.SetToMaterial(null);
+            DrawCircleOutlineImmediate(gfx, targetScreen, 8f, 1.6f, OrderMarkerColor, 16);
+            DrawLineImmediate(gfx, new Vector2(targetScreen.X - 12f, targetScreen.Y), new Vector2(targetScreen.X - 4f, targetScreen.Y), 1.6f, OrderMarkerColor);
+            DrawLineImmediate(gfx, new Vector2(targetScreen.X + 4f, targetScreen.Y), new Vector2(targetScreen.X + 12f, targetScreen.Y), 1.6f, OrderMarkerColor);
+            DrawLineImmediate(gfx, new Vector2(targetScreen.X, targetScreen.Y - 12f), new Vector2(targetScreen.X, targetScreen.Y - 4f), 1.6f, OrderMarkerColor);
+            DrawLineImmediate(gfx, new Vector2(targetScreen.X, targetScreen.Y + 4f), new Vector2(targetScreen.X, targetScreen.Y + 12f), 1.6f, OrderMarkerColor);
         }
 
         if (!showLabels)
@@ -1429,7 +1971,7 @@ internal sealed class WarMapGui : DialogBase
             return;
         }
 
-        // Static labels prepared in the cache.
+        // Static labels prepared and filtered by the cache (anti-overlap).
         for (int i = 0; i < _staticLabels.Count; i++)
         {
             LabelEntry entry = _staticLabels[i];
@@ -1444,12 +1986,16 @@ internal sealed class WarMapGui : DialogBase
             }
         }
 
-        // Selection label.
-        if (!_selected.IsNone && _selectionInfo != null && _selectedTitle.Length > 0 && TryGetHighlight(world, camera, _selected, out WorldVector2 selLabelPos, out float selLabelRadius))
+        // Order target label (hidden when it overlaps the higher-priority selection label).
+        if (_showOrderLabel && TryGetOrderLabel(camera, rect, out Vector2 orderAnchor, out string orderText))
         {
-            Vector2 screen = ToScreen(selLabelPos);
-            float y = _selected.Kind == MapHitKind.Sector ? screen.Y - 18f : screen.Y - selLabelRadius - 26f;
-            DrawCenteredLabel(gfx, _selectedTitle, new Vector2(screen.X, y), new Color(1f, 0.93f, 0.80f, 1f), 13);
+            DrawCenteredLabel(gfx, orderText, orderAnchor, OrderMarkerColor, 12);
+        }
+
+        // Selection label.
+        if (_showSelectedLabel && TryGetSelectedLabel(world, camera, rect, out Vector2 selAnchor, out string selText))
+        {
+            DrawCenteredLabel(gfx, selText, selAnchor, new Color(1f, 0.93f, 0.80f, 1f), 13);
         }
     }
 
@@ -1521,7 +2067,7 @@ internal sealed class WarMapGui : DialogBase
 
     private static void DrawCenteredLabel(GraphicsManager gfx, string text, Vector2 anchor, Color color, int pixelSize)
     {
-        float width = text.Length * pixelSize * 0.56f;
+        float width = MeasureLabel(text, pixelSize).X;
         Font.Default.DrawText(gfx, text, new Vector2(anchor.X - width * 0.5f, anchor.Y), color, LabelBackdrop, pixelSize, 1f, FontStyle.Regular, 0f, orthographic: false);
     }
 
@@ -1911,11 +2457,15 @@ internal sealed class WarMapGui : DialogBase
 
     // ---------------------------------------------------------------- installation
 
+    /// <summary>
+    /// Global War only: the vanilla top-bar map button (40x40, galaxy map icon, ToggleMap hotkey) is
+    /// re-purposed for the war map by <see cref="WarMapPatches"/>; here we only update its tooltip.
+    /// </summary>
     public static void Install(GameRoot game)
     {
         try
         {
-            if (game == null || game.Gui == null || game.Gui.ShipGui == null || game.NetManager.IsViewingReplay || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0))
+            if (game == null || game.Gui == null || game.NetManager == null || game.NetManager.IsViewingReplay || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0))
             {
                 return;
             }
@@ -1923,24 +2473,18 @@ internal sealed class WarMapGui : DialogBase
             {
                 return;
             }
-            Button button = new Button();
-            button.Height = 50f;
-            button.Width = 150f;
-            button.TextProvider = Strings.KeyString("GlobalWar/MapButton");
-            button.Clicked += (_, _) =>
+            ToggledImageButton? button = game.Gui.ToggleMapButton;
+            if (button == null)
             {
-                try
-                {
-                    App.Director.PushState(new WarMapGui(game));
-                }
-                catch (Exception ex)
-                {
-                    ModEntry.Log("WORLD map open error: " + ex.GetType().Name + ": " + ex.Message);
-                }
-            };
-            game.Gui.ShipGui.ShipsCard._commandsBox.AddChild(button);
+                ModEntry.Log("WORLD map install error: ToggleMapButton is null");
+                return;
+            }
+            ITextProvider tooltip = Strings.KeyString(KeyPrefix + "Title");
+            button.ToolTips.TextProvider = tooltip;
+            button.ToolTips.Text = L(KeyPrefix + "Title");
+            button.ToolTips.InputDisabledText = L(KeyPrefix + "Title");
             InstalledButtons.Add(game.Gui, button);
-            ModEntry.Log("WORLD map button installed");
+            ModEntry.Log("WORLD map button installed (top bar, GlobalWar only)");
         }
         catch (Exception ex)
         {
@@ -1968,12 +2512,14 @@ internal sealed class WarMapGui : DialogBase
         public readonly Vector2 Position;
         public readonly string Text;
         public readonly bool Centered;
+        public readonly int Priority;
 
-        public LabelEntry(Vector2 position, string text, bool centered)
+        public LabelEntry(Vector2 position, string text, bool centered, int priority)
         {
             Position = position;
             Text = text;
             Centered = centered;
+            Priority = priority;
         }
     }
 
