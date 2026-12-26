@@ -256,7 +256,10 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         SyncProfileFromGame();
         WorldPerfProbe.Tick(Game);
         UpdateWorldVisibility();
+        _asteroidLod.Tick(Game, State);
     }
+
+    private readonly AsteroidFieldLod _asteroidLod = new AsteroidFieldLod();
 
     private double _lastVisibilityUpdateSeconds = -1000.0;
 

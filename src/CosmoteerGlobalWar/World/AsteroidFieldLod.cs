@@ -1,0 +1,413 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using Cosmoteer;
+using Cosmoteer.Data;
+using Cosmoteer.Game;
+using Cosmoteer.Generators.Simulation;
+using Cosmoteer.Ships;
+using Cosmoteer.Simulation;
+using Cosmoteer.Simulation.Doodads;
+using GlobalWar.Core.World;
+using Halfling.Geometry;
+
+namespace GlobalWar;
+
+/// <summary>
+/// Single-player LOD for asteroid fields (plan 005): rocks exist as physical Ships only near
+/// the player (or the camera in Observer/DevShow); everywhere else they are pure layout data
+/// from AsteroidFieldLayout. Disabled in multiplayer until stage 13 (WorldSpawner keeps the
+/// vanilla 3-rocks-per-field fallback there).
+/// </summary>
+internal sealed class AsteroidFieldLod
+{
+    public const float ActiveRadiusMeters = 2500f;
+    public const float HysteresisMeters = 300f;
+    public const int MaxActiveRocks = 80;
+    public const int SpawnBatchPerTick = 4;
+    public const double TickIntervalSeconds = 0.25;
+    public const float AdoptToleranceMeters = 500f;
+    public const float ShipSafetyMarginMeters = 300f;
+
+    private readonly Dictionary<(int FieldId, int RockIndex), Ship> _active = new Dictionary<(int, int), Ship>();
+    private readonly Dictionary<int, List<AsteroidRockSpec>> _layouts = new Dictionary<int, List<AsteroidRockSpec>>();
+    private readonly Dictionary<string, GeneratedShipDoodadRules> _rules = new Dictionary<string, GeneratedShipDoodadRules>(StringComparer.Ordinal);
+    private bool _initialized;
+    private bool _disabledLogged;
+    private bool _settledLogged;
+    private double _lastTickSeconds = -1000.0;
+    private double _lastLogSeconds = -1000.0;
+    private int _spawnedSinceLog;
+    private int _removedSinceLog;
+    private int _totalSpawned;
+    private int _totalRemoved;
+
+    public int ActiveCount => _active.Count;
+
+    public void Tick(GameRoot game, GlobalWarSaveState state)
+    {
+        if (game == null || state == null || state.World == null || !state.WorldSpawned)
+        {
+            return;
+        }
+        SimRoot? sim = game.Sim;
+        if (sim == null)
+        {
+            return;
+        }
+        if (game.NetManager == null || game.NetManager.IsMultiplayer)
+        {
+            if (!_disabledLogged)
+            {
+                _disabledLogged = true;
+                ModEntry.Log("WORLD asteroids disabled reason=" + (game.NetManager == null ? "no-netmanager" : "multiplayer"));
+            }
+            return;
+        }
+        if (!_initialized)
+        {
+            try
+            {
+                AdoptExisting(sim, state);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("WORLD asteroids adopt error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+            _initialized = true;
+        }
+        double now = sim.LogicalTime.Seconds;
+        if (now - _lastTickSeconds < TickIntervalSeconds)
+        {
+            return;
+        }
+        _lastTickSeconds = now;
+        try
+        {
+            Update(sim, state, now);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("WORLD asteroids error: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private void Update(SimRoot sim, GlobalWarSaveState state, double now)
+    {
+        WorldModel world = state.World!;
+        var anchors = new List<Vector2>(4);
+        var humanShips = new List<Vector2>(4);
+        foreach (Ship ship in sim.Ships)
+        {
+            if (ship.IsLocalPlayerShip && ship.ExistsInSim(sim))
+            {
+                anchors.Add(ship.WorldCenter);
+                humanShips.Add(ship.WorldCenter);
+            }
+        }
+        if (anchors.Count == 0)
+        {
+            anchors.Add(sim.Camera.WorldLocation);
+        }
+
+        // Dematerialize rocks that left the active radius (or were destroyed).
+        if (_active.Count > 0)
+        {
+            var toRemove = new List<(int FieldId, int RockIndex)>();
+            foreach (KeyValuePair<(int FieldId, int RockIndex), Ship> pair in _active)
+            {
+                Ship ship = pair.Value;
+                if (!ship.ExistsInSim(sim))
+                {
+                    toRemove.Add(pair.Key);
+                    continue;
+                }
+                if (MinDistance(ship.WorldCenter, anchors) > ActiveRadiusMeters + HysteresisMeters)
+                {
+                    toRemove.Add(pair.Key);
+                }
+            }
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                (int FieldId, int RockIndex) key = toRemove[i];
+                if (!_active.TryGetValue(key, out Ship? ship))
+                {
+                    continue;
+                }
+                _active.Remove(key);
+                if (ship.ExistsInSim(sim))
+                {
+                    sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+                }
+                _removedSinceLog++;
+                _totalRemoved++;
+            }
+        }
+
+        // Materialize the nearest missing rocks, in small batches.
+        int room = MaxActiveRocks - _active.Count;
+        if (room > 0)
+        {
+            var candidates = new List<Candidate>(32);
+            for (int i = 0; i < world.AsteroidFields.Count; i++)
+            {
+                AsteroidFieldRecord field = world.AsteroidFields[i];
+                if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) > field.RadiusMeters + ActiveRadiusMeters)
+                {
+                    continue;
+                }
+                List<AsteroidRockSpec> layout = GetLayout(state.Seed, field);
+                for (int j = 0; j < layout.Count; j++)
+                {
+                    AsteroidRockSpec spec = layout[j];
+                    if (spec.IsGiant)
+                    {
+                        continue;
+                    }
+                    if (_active.ContainsKey((field.Id, spec.Index)))
+                    {
+                        continue;
+                    }
+                    var pos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
+                    float dist = MinDistance(pos, anchors);
+                    if (dist > ActiveRadiusMeters)
+                    {
+                        continue;
+                    }
+                    if (humanShips.Count > 0 && MinDistance(pos, humanShips) < spec.SpawnRadiusMeters + ShipSafetyMarginMeters)
+                    {
+                        continue;
+                    }
+                    candidates.Add(new Candidate(dist, field, spec, pos));
+                }
+            }
+            candidates.Sort((a, b) =>
+            {
+                int c = a.Distance.CompareTo(b.Distance);
+                if (c != 0) return c;
+                c = a.Field.Id.CompareTo(b.Field.Id);
+                return c != 0 ? c : a.Spec.Index.CompareTo(b.Spec.Index);
+            });
+            int batch = Math.Min(SpawnBatchPerTick, room);
+            for (int i = 0; i < candidates.Count && batch > 0; i++)
+            {
+                Candidate candidate = candidates[i];
+                if (SpawnRock(sim, candidate))
+                {
+                    batch--;
+                }
+            }
+        }
+
+        if (!_settledLogged && _active.Count >= MaxActiveRocks)
+        {
+            _settledLogged = true;
+            ModEntry.Log("WORLD asteroids settled active=" + _active.Count.ToString(CultureInfo.InvariantCulture));
+            WorldPerfProbe.Begin("asteroid-field", state.WorldRadiusMeters);
+        }
+
+        bool changed = _spawnedSinceLog > 0 || _removedSinceLog > 0;
+        if (changed && now - _lastLogSeconds >= 1.0)
+        {
+            _lastLogSeconds = now;
+            ModEntry.Log("WORLD asteroids active=" + _active.Count.ToString(CultureInfo.InvariantCulture)
+                + " spawned=+" + _spawnedSinceLog.ToString(CultureInfo.InvariantCulture)
+                + " -" + _removedSinceLog.ToString(CultureInfo.InvariantCulture)
+                + " totalSpawned=" + _totalSpawned.ToString(CultureInfo.InvariantCulture)
+                + " totalRemoved=" + _totalRemoved.ToString(CultureInfo.InvariantCulture));
+            _spawnedSinceLog = 0;
+            _removedSinceLog = 0;
+        }
+    }
+
+    private bool SpawnRock(SimRoot sim, Candidate candidate)
+    {
+        GeneratedShipDoodadRules? rule = ResolveRule(candidate.Spec.RuleId);
+        if (rule == null)
+        {
+            return false;
+        }
+        var tags = new HashSet<ID<SimObjectSpawner>>();
+        if (rule.Tags != null)
+        {
+            foreach (ID<SimObjectSpawner> tag in rule.Tags)
+            {
+                tags.Add(tag);
+            }
+        }
+        var ourTag = new ID<SimObjectSpawner>(AsteroidFieldLayout.TagFor(candidate.Field.Id, candidate.Spec.Index));
+        tags.Add(ourTag);
+        SimObject? spawned = rule.SpawnAt(
+            sim, candidate.Position, new Direction(candidate.Spec.RotationRadians), sim.Rand,
+            null, null, null, loadInstantly: false, default, 1f, tags);
+        if (!(spawned is Ship ship) || !ship.Rules.IsAsteroid)
+        {
+            ModEntry.LogOnce("WORLD asteroids spawn error rule=" + candidate.Spec.RuleId + " field=" + candidate.Field.Id);
+            return false;
+        }
+        if (ship.Tags == null || !ship.Tags.Contains(ourTag))
+        {
+            // Without our tag the rock would not be adopted after QuickLoad and would duplicate;
+            // remove it instead of registering an untracked ship.
+            ModEntry.LogOnce("WORLD asteroids spawn error missing tag field=" + candidate.Field.Id + " rock=" + candidate.Spec.Index);
+            if (ship.ExistsInSim(sim))
+            {
+                sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+            }
+            return false;
+        }
+        // SpawnAt shifts the ship via ShipSpawner.GetSpawnLocation/SeparateCircles; the layout
+        // already guarantees non-overlap, so snap to the exact layout position and refresh the
+        // spatial index.
+        ship.WorldCenter = candidate.Position;
+        sim.Ships.RefreshShipPosition(ship);
+        _active[(candidate.Field.Id, candidate.Spec.Index)] = ship;
+        _spawnedSinceLog++;
+        _totalSpawned++;
+        return true;
+    }
+
+    private GeneratedShipDoodadRules? ResolveRule(string ruleId)
+    {
+        if (_rules.TryGetValue(ruleId, out GeneratedShipDoodadRules? cached))
+        {
+            return cached;
+        }
+        if (!GameApp.Rules.TryGetDoodadRules(new ID<DoodadRules>(ruleId), out DoodadRules? raw) || !(raw is GeneratedShipDoodadRules rule))
+        {
+            ModEntry.LogOnce("WORLD asteroids missing rule " + ruleId);
+            return null;
+        }
+        _rules[ruleId] = rule;
+        return rule;
+    }
+
+    private List<AsteroidRockSpec> GetLayout(ulong seed, AsteroidFieldRecord field)
+    {
+        if (!_layouts.TryGetValue(field.Id, out List<AsteroidRockSpec>? layout))
+        {
+            layout = AsteroidFieldLayout.Generate(seed, field);
+            _layouts[field.Id] = layout;
+        }
+        return layout;
+    }
+
+    private void AdoptExisting(SimRoot sim, GlobalWarSaveState state)
+    {
+        WorldModel world = state.World!;
+        int adopted = 0;
+        int snapped = 0;
+        var cleanup = new List<Ship>();
+        foreach (Ship ship in sim.Ships)
+        {
+            if (!ship.Rules.IsAsteroid || ship.Tags == null || ship.Tags.Count == 0)
+            {
+                continue;
+            }
+            bool hasOurTag = false;
+            bool adoptedThisShip = false;
+            foreach (ID<SimObjectSpawner> tag in ship.Tags)
+            {
+                if (!AsteroidFieldLayout.TryParseTag(tag.ToString(), out int fieldId, out int rockIndex))
+                {
+                    continue;
+                }
+                hasOurTag = true;
+                var pos = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y);
+                if (!AsteroidFieldLayout.TryMatchTaggedRock(state.Seed, world.AsteroidFields, fieldId, rockIndex, pos, AdoptToleranceMeters, out AsteroidRockSpec? spec) || spec == null)
+                {
+                    continue;
+                }
+                AsteroidFieldRecord? field = FindField(world, fieldId);
+                if (field == null)
+                {
+                    continue;
+                }
+                var key = (fieldId, rockIndex);
+                if (_active.ContainsKey(key))
+                {
+                    // Duplicate tagged ship: keep the first adopted one; the extra tagged copy is
+                    // a stale LOD rock and is removed below so it cannot duplicate the layout.
+                    continue;
+                }
+                var layoutPos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
+                if ((ship.WorldCenter - layoutPos).Length > 0.01f)
+                {
+                    ship.WorldCenter = layoutPos;
+                    sim.Ships.RefreshShipPosition(ship);
+                    snapped++;
+                }
+                _active[key] = ship;
+                adopted++;
+                adoptedThisShip = true;
+                break;
+            }
+            if (hasOurTag && !adoptedThisShip)
+            {
+                // Only LOD rocks carry globalwar.rock.* tags; foreign ships and legacy vanilla
+                // rocks never do, so stale/duplicate/out-of-tolerance tagged ships are safe to
+                // clean up (otherwise the layout would spawn a second rock on the same slot).
+                cleanup.Add(ship);
+            }
+        }
+        for (int i = 0; i < cleanup.Count; i++)
+        {
+            Ship stale = cleanup[i];
+            if (stale.ExistsInSim(sim))
+            {
+                sim.Ships.Remove(stale, dispose: true, handleLostShip: false);
+                _totalRemoved++;
+            }
+        }
+        if (adopted > 0 || snapped > 0 || cleanup.Count > 0)
+        {
+            ModEntry.Log("WORLD asteroids adopt tagged=" + adopted.ToString(CultureInfo.InvariantCulture)
+                + " snapped=" + snapped.ToString(CultureInfo.InvariantCulture)
+                + " stale=" + cleanup.Count.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    private static AsteroidFieldRecord? FindField(WorldModel world, int fieldId)
+    {
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            if (world.AsteroidFields[i].Id == fieldId)
+            {
+                return world.AsteroidFields[i];
+            }
+        }
+        return null;
+    }
+
+    private static float MinDistance(Vector2 point, List<Vector2> others)
+    {
+        float best = float.PositiveInfinity;
+        for (int i = 0; i < others.Count; i++)
+        {
+            float dx = others[i].X - point.X;
+            float dy = others[i].Y - point.Y;
+            float d = dx * dx + dy * dy;
+            if (d < best)
+            {
+                best = d;
+            }
+        }
+        return MathF.Sqrt(best);
+    }
+
+    private readonly struct Candidate
+    {
+        public readonly float Distance;
+        public readonly AsteroidFieldRecord Field;
+        public readonly AsteroidRockSpec Spec;
+        public readonly Vector2 Position;
+
+        public Candidate(float distance, AsteroidFieldRecord field, AsteroidRockSpec spec, Vector2 position)
+        {
+            Distance = distance;
+            Field = field;
+            Spec = spec;
+            Position = position;
+        }
+    }
+}

@@ -57,7 +57,6 @@ GlobalWar
 		LayerTunnels = "Tunnels"
 		LayerRadar = "Radar"
 		LayerLabels = "Labels"
-		Legend = "Blue and red: coalition control. Yellow: contested sector. Dark: fog of war. Line: tunnel. Green ship: you."
 		InspectorTitle = "Details"
 		InspectorEmpty = "Select a sector or object on the map"
 		SectionControl = "Control"

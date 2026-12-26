@@ -228,4 +228,160 @@ public class WorldGeneratorTests
             Assert.Empty(GlobalWarStateRules.ValidateRadius(radius));
         }
     }
+
+    [Fact]
+    public void AsteroidFields_At425k_HaveRealBeltRadius()
+    {
+        WorldModel model = WorldGenerator.Generate(5287687102695221974UL, 425_000f);
+        Assert.Equal(34, model.AsteroidFields.Count);
+        foreach (AsteroidFieldRecord field in model.AsteroidFields)
+        {
+            Assert.InRange(field.RadiusMeters, 0.010f * 425_000f - 1f, 0.012f * 425_000f + 1f);
+        }
+    }
+
+    [Theory]
+    [InlineData(1UL)]
+    [InlineData(5UL)]
+    [InlineData(777UL)]
+    [InlineData(5287687102695221974UL)]
+    [InlineData(1844674407370955161UL)]
+    public void AsteroidFields_PlacementClearances_HoldOnSeveralSeeds(ulong seed)
+    {
+        const float R = 425_000f;
+        WorldModel model = WorldGenerator.Generate(seed, R);
+        Assert.Equal(34, model.AsteroidFields.Count);
+        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true, requireRadar: true));
+        float margin = 0.005f * R;
+        StrategicPoint homeHub = model.StrategicPoints.Single(p => p.IsKeyPoint && p.Kind == StrategicPointKind.Hub && p.FactionId == 0);
+        foreach (AsteroidFieldRecord field in model.AsteroidFields)
+        {
+            Assert.True(field.Position.DistanceTo(model.HomeSpawn) >= field.RadiusMeters + 0.012f * R - 0.1f, "home field " + field.Id);
+            Assert.True(field.Position.DistanceTo(homeHub.Position) >= field.RadiusMeters + 0.012f * R - 0.1f, "home hub field " + field.Id);
+            foreach (CelestialBody body in model.CelestialBodies)
+            {
+                Assert.True(field.Position.DistanceTo(body.Position) >= field.RadiusMeters + body.RadiusMeters + margin - 0.1f, "body overlap field " + field.Id);
+            }
+            foreach (StrategicPoint point in model.StrategicPoints)
+            {
+                Assert.True(field.Position.DistanceTo(point.Position) >= field.RadiusMeters + point.RadiusMeters + margin - 0.1f, "point overlap field " + field.Id);
+            }
+            foreach (TunnelPair tunnel in model.TunnelCandidates)
+            {
+                Assert.True(PointToSegment(field.Position, tunnel.A, tunnel.B) >= field.RadiusMeters + margin - 0.1f, "tunnel overlap field " + field.Id);
+            }
+            foreach (AsteroidFieldRecord other in model.AsteroidFields)
+            {
+                if (ReferenceEquals(field, other)) continue;
+                Assert.True(field.Position.DistanceTo(other.Position) >= field.RadiusMeters + other.RadiusMeters + margin - 0.1f, "field overlap " + field.Id + "/" + other.Id);
+                foreach (AsteroidRockSpec rock in AsteroidFieldLayout.Generate(seed, field))
+                {
+                    if (rock.IsGiant) continue;
+                    var worldPos = new WorldVector2(field.Position.X + rock.OffsetX, field.Position.Y + rock.OffsetY);
+                    Assert.True(worldPos.DistanceTo(other.Position) >= other.RadiusMeters, "rock inside another field");
+                }
+            }
+        }
+    }
+
+    private static float PointToSegment(WorldVector2 p, WorldVector2 a, WorldVector2 b)
+    {
+        float abx = b.X - a.X;
+        float aby = b.Y - a.Y;
+        float len2 = abx * abx + aby * aby;
+        if (len2 <= 1e-6f) return p.DistanceTo(a);
+        float t = ((p.X - a.X) * abx + (p.Y - a.Y) * aby) / len2;
+        if (t < 0f) t = 0f;
+        else if (t > 1f) t = 1f;
+        float px = a.X + abx * t;
+        float py = a.Y + aby * t;
+        float dx = p.X - px;
+        float dy = p.Y - py;
+        return MathF.Sqrt(dx * dx + dy * dy);
+    }
+
+    [Fact]
+    public void Fields_DoNotShiftRestOfWorld()
+    {
+        const ulong seed = 5287687102695221974UL;
+        const float R = 425_000f;
+        WorldModel withFields = WorldGenerator.Generate(seed, R, placeFields: true, validate: true);
+        WorldModel withoutFields = WorldGenerator.Generate(seed, R, placeFields: false, validate: false);
+        Assert.Equal(34, withFields.AsteroidFields.Count);
+        Assert.Empty(withoutFields.AsteroidFields);
+        withFields.AsteroidFields.Clear();
+        withoutFields.AsteroidFields.Clear();
+        Assert.Equal(WorldGenerator.CanonicalJson(withoutFields), WorldGenerator.CanonicalJson(withFields));
+    }
+
+    [Fact]
+    public void Validate_TunnelOverlap_OnlyForNewBigFields()
+    {
+        const float R = 425_000f;
+        WorldModel world = WorldGenerator.Generate(777UL, R);
+        TunnelPair tunnel = world.TunnelCandidates[0];
+        float smallRadius = 0.003f * R;
+        WorldVector2 spot = FindTunnelSpot(world, tunnel, smallRadius);
+        var legacy = new AsteroidFieldRecord
+        {
+            Id = 9001,
+            Position = spot,
+            RadiusMeters = smallRadius,
+            DepositsHint = "iron",
+            FactionId = -1
+        };
+        world.AsteroidFields.Add(legacy);
+        List<string> legacyErrors = WorldGenerator.Validate(world, requireSectors: true, requireRadar: true);
+        Assert.DoesNotContain(legacyErrors, e => e.Contains("tunnel"));
+
+        legacy.RadiusMeters = 0.0105f * R;
+        List<string> bigErrors = WorldGenerator.Validate(world, requireSectors: true, requireRadar: true);
+        Assert.Contains(bigErrors, e => e.Contains("tunnel"));
+    }
+
+    private static WorldVector2 FindTunnelSpot(WorldModel world, TunnelPair tunnel, float radius)
+    {
+        for (int step = 1; step < 20; step++)
+        {
+            float t = step / 20f;
+            var p = new WorldVector2(tunnel.A.X + (tunnel.B.X - tunnel.A.X) * t, tunnel.A.Y + (tunnel.B.Y - tunnel.A.Y) * t);
+            bool ok = p.DistanceTo(world.HomeSpawn) > radius + 0.012f * world.RadiusMeters + 10f;
+            foreach (StrategicPoint point in world.StrategicPoints)
+            {
+                if (p.DistanceTo(point.Position) < radius + point.RadiusMeters + 10f) ok = false;
+            }
+            foreach (CelestialBody body in world.CelestialBodies)
+            {
+                if (p.DistanceTo(body.Position) < radius + body.RadiusMeters + 10f) ok = false;
+            }
+            if (ok) return p;
+        }
+        throw new InvalidOperationException("No free point on tunnel segment");
+    }
+
+    [Theory]
+    [InlineData(300_000f)]
+    [InlineData(600_000f)]
+    public void AsteroidFields_PlacedAtOtherRadii(float radius)
+    {
+        WorldModel world = WorldGenerator.Generate(555UL, radius);
+        Assert.Equal(34, world.AsteroidFields.Count);
+        Assert.Empty(WorldGenerator.Validate(world, requireSectors: true, requireRadar: true));
+        foreach (AsteroidFieldRecord field in world.AsteroidFields)
+        {
+            Assert.InRange(field.RadiusMeters, 0.010f * radius - 1f, 0.012f * radius + 1f);
+            List<AsteroidRockSpec> rocks = AsteroidFieldLayout.Generate(555UL, field);
+            Assert.True(rocks.Count(r => !r.IsGiant) >= 8);
+        }
+    }
+
+    [Fact]
+    public void Fields_PlaceFieldsFalse_SkipsValidationOfMissingFields()
+    {
+        WorldModel model = WorldGenerator.Generate(42UL, 425_000f, placeFields: false, validate: false);
+        Assert.Empty(model.AsteroidFields);
+        Assert.True(model.StrategicPoints.Count >= 100);
+        Assert.True(model.CelestialBodies.Count >= 30);
+        Assert.False(model.Sectors.Count == 0);
+    }
 }

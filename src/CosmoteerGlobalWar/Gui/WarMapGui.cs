@@ -39,7 +39,6 @@ internal sealed class WarMapGui : DialogBase
     private const string KeyPrefix = "GlobalWar/WarMap/";
     private const float RightPanelWidth = 340f;
     private const float TopBarHeight = 40f;
-    private const float LegendHeight = 36f;
     private const float SectionGap = 6f;
     private const float OuterInset = 12f;
     private const float DragThresholdPixels = 4f;
@@ -144,7 +143,7 @@ internal sealed class WarMapGui : DialogBase
         _mapWidget.Left = 0f;
         _mapWidget.Top = TopBarHeight + SectionGap;
         _mapWidget.Right = -(RightPanelWidth + SectionGap + 2f);
-        _mapWidget.Bottom = -(LegendHeight + SectionGap);
+        _mapWidget.Bottom = 0f;
         _mapWidget.Components.Add(new WidgetDelegatedRenderer(OnRenderMap, _mapWidget));
         _frame.AddChild(_mapWidget);
 
@@ -154,7 +153,7 @@ internal sealed class WarMapGui : DialogBase
         _inspectorWidget.Left = -RightPanelWidth;
         _inspectorWidget.Top = TopBarHeight + SectionGap;
         _inspectorWidget.Right = 0f;
-        _inspectorWidget.Bottom = -(LegendHeight + SectionGap);
+        _inspectorWidget.Bottom = 0f;
         _inspectorWidget.Components.Insert(0, new WidgetDelegatedRenderer(DrawInspectorBackdrop, _inspectorWidget));
         _frame.AddChild(_inspectorWidget);
 
@@ -171,22 +170,6 @@ internal sealed class WarMapGui : DialogBase
         _inspectorScroll.Children.BorderPadding = new Borders(10f, 8f, 10f, 8f);
         _inspectorScroll.Children.WidgetPadding = new Vector2(0f, 5f);
         _inspectorWidget.AddChild(_inspectorScroll);
-
-        Label legend = new Label();
-        legend.AnchorRect = AnchorPresets.BottomStretch;
-        legend.Left = 0f;
-        legend.Top = -LegendHeight;
-        legend.Right = 0f;
-        legend.Bottom = 0f;
-        legend.TextProvider = Strings.KeyString(KeyPrefix + "Legend");
-        legend.TextRenderer.FontSize = 13;
-        legend.TextRenderer.Color = TextMuted;
-        legend.TextRenderer.OversizeMode = OversizeMode.Wrap;
-        legend.TextRenderer.XmlFormatting = false;
-        legend.TextRenderer.HAlignment = HAlignment.Left;
-        legend.TextRenderer.VAlignment = VAlignment.Center;
-        legend.TextRenderer.Padding = new Borders(4f, 2f, 4f, 2f);
-        _frame.AddChild(legend);
 
         WidgetRules.AddDialogTweens(this);
         WidgetRules.AddBlur(_frame);

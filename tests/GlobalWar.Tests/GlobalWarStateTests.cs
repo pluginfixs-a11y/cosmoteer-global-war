@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json.Nodes;
 using GlobalWar;
+using GlobalWar.Core.World;
 using Xunit;
 
 namespace GlobalWar.Tests;
@@ -67,6 +68,51 @@ public class GlobalWarStateTests
         Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, 100_000_008f, GlobalWarPlayMode.Main));
         Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, float.NaN, GlobalWarPlayMode.Main));
         Assert.Throws<ArgumentException>(() => GlobalWarStateRules.CreateNew(1UL, GlobalWarDifficulty.NormalPlus, float.PositiveInfinity, GlobalWarPlayMode.Main));
+    }
+
+    [Fact]
+    public void Codec_LoadsLegacyV2Save_WithSmallFieldCrossingTunnel()
+    {
+        var state = NewMain();
+        WorldModel world = state.World!;
+        TunnelPair tunnel = world.TunnelCandidates[0];
+        float radius = 0.003f * world.RadiusMeters;
+        WorldVector2 spot = default;
+        bool found = false;
+        for (int step = 1; step < 20 && !found; step++)
+        {
+            float t = step / 20f;
+            var p = new WorldVector2(tunnel.A.X + (tunnel.B.X - tunnel.A.X) * t, tunnel.A.Y + (tunnel.B.Y - tunnel.A.Y) * t);
+            bool ok = p.DistanceTo(world.HomeSpawn) > radius + 0.012f * world.RadiusMeters + 10f;
+            foreach (StrategicPoint point in world.StrategicPoints)
+            {
+                if (p.DistanceTo(point.Position) < radius + point.RadiusMeters + 10f) ok = false;
+            }
+            foreach (CelestialBody body in world.CelestialBodies)
+            {
+                if (p.DistanceTo(body.Position) < radius + body.RadiusMeters + 10f) ok = false;
+            }
+            if (ok)
+            {
+                spot = p;
+                found = true;
+            }
+        }
+        Assert.True(found);
+        world.AsteroidFields.Add(new AsteroidFieldRecord
+        {
+            Id = 9001,
+            Position = spot,
+            RadiusMeters = radius,
+            DepositsHint = "copper",
+            FactionId = -1
+        });
+        state.WorldSpawned = true;
+        Assert.Empty(GlobalWarStateRules.ValidateState(state));
+        string json = GlobalWarStateCodec.Serialize(state);
+        var loaded = GlobalWarStateCodec.Deserialize(json);
+        Assert.Equal(2, loaded.SchemaVersion);
+        Assert.Contains(loaded.World!.AsteroidFields, f => f.Id == 9001 && f.RadiusMeters == radius);
     }
 
     [Fact]

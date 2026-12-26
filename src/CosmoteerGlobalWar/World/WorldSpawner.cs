@@ -39,8 +39,10 @@ internal sealed class SpawnReport
 
 internal static class WorldSpawner
 {
-    public const int AsteroidsPerField = 3;
-    public const int MaxFieldRocksTotal = 150;
+    // Multiplayer fallback until stage 13: LOD is single-player only, so new MP games keep the
+    // vanilla 3 rocks per field instead of leaving fields empty. Single-player relies on LOD.
+    public const int MpFallbackRocksPerField = 3;
+    public const int MpFallbackMaxRocksTotal = 150;
     public const string AsteroidFieldRuleId = "cosmoteer.poi_asteroid_field";
     public const string AsteroidSmallRuleId = "cosmoteer.asteroid_s";
     public const string AsteroidMediumRuleId = "cosmoteer.asteroid_m";
@@ -102,7 +104,8 @@ internal static class WorldSpawner
             else report.Planets++;
         }
 
-        int rocksLeft = MaxFieldRocksTotal;
+        bool multiplayer = game.NetManager != null && game.NetManager.IsMultiplayer;
+        int rocksLeft = MpFallbackMaxRocksTotal;
         for (int i = 0; i < world.AsteroidFields.Count; i++)
         {
             AsteroidFieldRecord field = world.AsteroidFields[i];
@@ -116,7 +119,12 @@ internal static class WorldSpawner
             }
             report.AsteroidFields++;
 
-            int rocksHere = Math.Min(AsteroidsPerField, rocksLeft);
+            if (!multiplayer)
+            {
+                // Single-player: rocks are materialized on demand by AsteroidFieldLod.
+                continue;
+            }
+            int rocksHere = Math.Min(MpFallbackRocksPerField, rocksLeft);
             if (rocksHere <= 0)
             {
                 continue;
@@ -139,6 +147,11 @@ internal static class WorldSpawner
                 rocksLeft--;
                 report.FieldRocks++;
             }
+        }
+        if (multiplayer)
+        {
+            ModEntry.Log("WORLD asteroids mp-fallback rocks=" + MpFallbackRocksPerField.ToString(CultureInfo.InvariantCulture)
+                + " total=" + report.FieldRocks.ToString(CultureInfo.InvariantCulture));
         }
 
         ModEntry.Log(report.Summary()

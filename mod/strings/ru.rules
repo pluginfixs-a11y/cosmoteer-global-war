@@ -57,7 +57,6 @@ GlobalWar
 		LayerTunnels = "Туннели"
 		LayerRadar = "Радар"
 		LayerLabels = "Подписи"
-		Legend = "Синий и красный: контроль коалиций. Жёлтый: спорный сектор. Тёмный: туман войны. Линия: туннель. Зелёный корабль: вы."
 		InspectorTitle = "Описание"
 		InspectorEmpty = "Выберите сектор или объект на карте"
 		SectionControl = "Контроль"

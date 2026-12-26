@@ -1,0 +1,299 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using GlobalWar.Core.World;
+using Xunit;
+
+namespace GlobalWar.Tests;
+
+public class AsteroidFieldLayoutTests
+{
+    private const ulong Seed = 5287687102695221974UL;
+    private const float WorldRadius = 425_000f;
+
+    private static WorldModel World(ulong seed = Seed) => WorldGenerator.Generate(seed, WorldRadius);
+
+    [Fact]
+    public void Generate_SameSeedAndField_IsDeterministic()
+    {
+        AsteroidFieldRecord field = World().AsteroidFields[0];
+        List<AsteroidRockSpec> a = AsteroidFieldLayout.Generate(Seed, field);
+        List<AsteroidRockSpec> b = AsteroidFieldLayout.Generate(Seed, field);
+        Assert.Equal(a.Count, b.Count);
+        for (int i = 0; i < a.Count; i++)
+        {
+            Assert.Equal(a[i].Index, b[i].Index);
+            Assert.Equal(a[i].OffsetX, b[i].OffsetX);
+            Assert.Equal(a[i].OffsetY, b[i].OffsetY);
+            Assert.Equal(a[i].RotationRadians, b[i].RotationRadians);
+            Assert.Equal(a[i].Kind, b[i].Kind);
+            Assert.Equal(a[i].RuleId, b[i].RuleId);
+            Assert.Equal(a[i].IsOre, b[i].IsOre);
+        }
+    }
+
+    [Fact]
+    public void Generate_DifferentWorldSeeds_Differ()
+    {
+        WorldModel worldA = WorldGenerator.Generate(1UL, WorldRadius);
+        WorldModel worldB = WorldGenerator.Generate(2UL, WorldRadius);
+        AsteroidFieldRecord fieldA = worldA.AsteroidFields[0];
+        AsteroidFieldRecord fieldB = worldB.AsteroidFields[0];
+        Assert.NotEqual(
+            string.Join(";", AsteroidFieldLayout.Generate(1UL, fieldA).Select(r => r.OffsetX.ToString("R"))),
+            string.Join(";", AsteroidFieldLayout.Generate(2UL, fieldB).Select(r => r.OffsetX.ToString("R"))));
+    }
+
+    [Fact]
+    public void RockCount_NewFieldsAt425k_Are250Plus()
+    {
+        foreach (ulong seed in new[] { Seed, 1UL, 777UL })
+        {
+            WorldModel world = World(seed);
+            Assert.Equal(34, world.AsteroidFields.Count);
+            foreach (AsteroidFieldRecord field in world.AsteroidFields)
+            {
+                Assert.InRange(field.RadiusMeters, 4250f, 5100f);
+                int count = AsteroidFieldLayout.RockCount(field);
+                Assert.InRange(count, 253, 364);
+                Assert.True(count >= 250, "field " + field.Id + " count=" + count + " radius=" + field.RadiusMeters);
+            }
+        }
+    }
+
+    [Fact]
+    public void RockCount_OldSmallField_GetsFewerRocks()
+    {
+        var oldField = new AsteroidFieldRecord { Id = 1000, RadiusMeters = 1000f, DepositsHint = "iron" };
+        int count = AsteroidFieldLayout.RockCount(oldField);
+        Assert.Equal(14, count);
+        List<AsteroidRockSpec> rocks = AsteroidFieldLayout.Generate(Seed, oldField);
+        Assert.True(rocks.Count(r => !r.IsGiant) >= 8);
+        Assert.True(rocks.Count(r => !r.IsGiant) < 250);
+        var huge = new AsteroidFieldRecord { Id = 1001, RadiusMeters = 50_000f, DepositsHint = "iron" };
+        Assert.Equal(AsteroidFieldLayout.MaxRockCount, AsteroidFieldLayout.RockCount(huge));
+        var tiny = new AsteroidFieldRecord { Id = 1002, RadiusMeters = 10f, DepositsHint = "iron" };
+        Assert.Equal(AsteroidFieldLayout.MinRockCount, AsteroidFieldLayout.RockCount(tiny));
+    }
+
+    [Fact]
+    public void Rocks_StayInsideField_NoDuplicateIndices_SpacingRespected()
+    {
+        foreach (AsteroidFieldRecord field in World().AsteroidFields)
+        {
+            List<AsteroidRockSpec> rocks = AsteroidFieldLayout.Generate(Seed, field);
+            var regular = rocks.Where(r => !r.IsGiant).ToList();
+            var seen = new HashSet<int>();
+            foreach (AsteroidRockSpec rock in rocks)
+            {
+                Assert.True(seen.Add(rock.Index), "duplicate index " + rock.Index);
+                double rNorm = Math.Sqrt((double)rock.OffsetX * rock.OffsetX + (double)rock.OffsetY * rock.OffsetY) / field.RadiusMeters;
+                Assert.True(rNorm <= 1.0 + 1e-4, "rock outside field rNorm=" + rNorm);
+                Assert.True(rNorm >= 0.0);
+            }
+            for (int i = 0; i < regular.Count; i++)
+            {
+                for (int j = i + 1; j < regular.Count; j++)
+                {
+                    AsteroidRockSpec a = regular[i];
+                    AsteroidRockSpec b = regular[j];
+                    double dx = a.OffsetX - b.OffsetX;
+                    double dy = a.OffsetY - b.OffsetY;
+                    double dist = Math.Sqrt(dx * dx + dy * dy);
+                    double min = a.SpawnRadiusMeters + b.SpawnRadiusMeters + 3.5;
+                    Assert.True(dist >= min, "field " + field.Id + " rocks " + a.Index + "/" + b.Index + " dist=" + dist + " min=" + min);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void OreQuota_AtLeastHalfOreWithFieldDeposits()
+    {
+        foreach (AsteroidFieldRecord field in World().AsteroidFields)
+        {
+            List<AsteroidRockSpec> regular = AsteroidFieldLayout.Generate(Seed, field).Where(r => !r.IsGiant).ToList();
+            int ore = regular.Count(r => r.IsOre);
+            int expectedQuota = (int)Math.Ceiling(0.5 * regular.Count);
+            Assert.True(ore >= expectedQuota, "field " + field.Id + " ore=" + ore + " quota=" + expectedQuota);
+            foreach (AsteroidRockSpec rock in regular)
+            {
+                string size = rock.Kind == AsteroidRockKind.Small ? "s" : rock.Kind == AsteroidRockKind.Medium ? "m" : "l";
+                if (rock.IsOre)
+                {
+                    Assert.Equal(field.DepositsHint, rock.OreName);
+                    Assert.Equal("cosmoteer.asteroid_" + field.DepositsHint + "_" + size, rock.RuleId);
+                }
+                else
+                {
+                    Assert.Equal("", rock.OreName);
+                    Assert.Equal("cosmoteer.asteroid_" + size, rock.RuleId);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void OuterBand_AllSmall_QuotaAndPerFieldShare()
+    {
+        foreach (AsteroidFieldRecord field in World().AsteroidFields)
+        {
+            List<AsteroidRockSpec> regular = AsteroidFieldLayout.Generate(Seed, field).Where(r => !r.IsGiant).ToList();
+            int outerCount = (int)Math.Floor(AsteroidFieldLayout.OuterShare * regular.Count);
+            int outer = 0;
+            foreach (AsteroidRockSpec rock in regular)
+            {
+                double rNorm = Math.Sqrt((double)rock.OffsetX * rock.OffsetX + (double)rock.OffsetY * rock.OffsetY) / field.RadiusMeters;
+                if (rNorm > 0.88)
+                {
+                    outer++;
+                    Assert.Equal(AsteroidRockKind.Small, rock.Kind);
+                }
+                if (rock.Kind == AsteroidRockKind.Large)
+                {
+                    Assert.True(rNorm <= 0.55 + 1e-4, "Large rock outside inner band rNorm=" + rNorm);
+                }
+            }
+            Assert.True(outer <= outerCount, "field " + field.Id + " outer=" + outer + " quota=" + outerCount);
+            Assert.True(outer <= 0.05 * regular.Count + 1);
+        }
+    }
+
+    [Fact]
+    public void AggregateDensityAndTypes_FallOffTowardsEdge()
+    {
+        var counts = new double[3];
+        var areas = new double[3];
+        var weightSum = new double[3];
+        int total = 0;
+        int outerTotal = 0;
+        foreach (AsteroidFieldRecord field in World().AsteroidFields)
+        {
+            List<AsteroidRockSpec> regular = AsteroidFieldLayout.Generate(Seed, field).Where(r => !r.IsGiant).ToList();
+            double r = field.RadiusMeters;
+            areas[0] += 0.55 * 0.55;
+            areas[1] += 0.88 * 0.88 - 0.55 * 0.55;
+            areas[2] += 1.0 - 0.88 * 0.88;
+            foreach (AsteroidRockSpec rock in regular)
+            {
+                double rNorm = Math.Sqrt((double)rock.OffsetX * rock.OffsetX + (double)rock.OffsetY * rock.OffsetY) / r;
+                int zone = rNorm <= 0.55 ? 0 : rNorm <= 0.88 ? 1 : 2;
+                counts[zone]++;
+                weightSum[zone] += rock.Kind == AsteroidRockKind.Small ? 1 : rock.Kind == AsteroidRockKind.Medium ? 2 : 3;
+                total++;
+                if (zone == 2) outerTotal++;
+            }
+        }
+        Assert.True(total > 34 * 250);
+        double outerShare = (double)outerTotal / total;
+        Assert.True(outerShare <= 0.055, "outer share=" + outerShare);
+        double[] density = { counts[0] / areas[0], counts[1] / areas[1], counts[2] / areas[2] };
+        Assert.True(density[0] >= 1.3 * density[1], "inner density=" + density[0] + " mid=" + density[1]);
+        Assert.True(density[1] >= 2.0 * density[2], "mid density=" + density[1] + " outer=" + density[2]);
+        double[] weight = { weightSum[0] / counts[0], weightSum[1] / counts[1], weightSum[2] / counts[2] };
+        Assert.True(weight[0] > weight[1], "inner weight=" + weight[0] + " mid=" + weight[1]);
+        Assert.True(weight[1] > weight[2], "mid weight=" + weight[1] + " outer=" + weight[2]);
+        Assert.Equal(1.0, weight[2]);
+    }
+
+    [Fact]
+    public void GiantSlots_OnlyNearCenter_NotSpawnedIn005()
+    {
+        foreach (AsteroidFieldRecord field in World().AsteroidFields)
+        {
+            List<AsteroidRockSpec> giants = AsteroidFieldLayout.Generate(Seed, field).Where(r => r.IsGiant).ToList();
+            Assert.InRange(giants.Count, AsteroidFieldLayout.GiantMin, AsteroidFieldLayout.GiantMax);
+            foreach (AsteroidRockSpec giant in giants)
+            {
+                Assert.Equal(AsteroidRockKind.Giant, giant.Kind);
+                Assert.Equal("cosmoteer.megaroid_l", giant.RuleId);
+                double rNorm = Math.Sqrt((double)giant.OffsetX * giant.OffsetX + (double)giant.OffsetY * giant.OffsetY) / field.RadiusMeters;
+                Assert.InRange(rNorm, 0.04, 0.2 + 1e-4);
+            }
+        }
+    }
+
+    [Fact]
+    public void RotationRadians_AreInRange()
+    {
+        AsteroidFieldRecord field = World().AsteroidFields[0];
+        foreach (AsteroidRockSpec rock in AsteroidFieldLayout.Generate(Seed, field))
+        {
+            Assert.InRange(rock.RotationRadians, 0f, MathF.PI * 2f);
+        }
+    }
+
+    [Fact]
+    public void Tag_RoundTripAndRejectsGarbage()
+    {
+        Assert.Equal("globalwar.rock.1000.17", AsteroidFieldLayout.TagFor(1000, 17));
+        Assert.True(AsteroidFieldLayout.TryParseTag("globalwar.rock.1000.17", out int fieldId, out int index));
+        Assert.Equal(1000, fieldId);
+        Assert.Equal(17, index);
+        foreach (string? bad in new[] { null, "", "globalwar.rock.", "globalwar.rock.1000", "globalwar.rock.1000.", "globalwar.rock.a.1", "globalwar.rock.1000.-1", "globalwar.rock.0.1", "other.1000.1", "globalwar.rock.1000.1.2", "globalwar.rock.01000.1" })
+        {
+            Assert.False(AsteroidFieldLayout.TryParseTag(bad, out _, out _), "accepted: " + bad);
+        }
+    }
+
+    [Fact]
+    public void FindNearbyRock_ResolvesFieldAndIndex_WithinToleranceOnly()
+    {
+        WorldModel world = World();
+        AsteroidFieldRecord field = world.AsteroidFields[0];
+        AsteroidRockSpec target = AsteroidFieldLayout.Generate(Seed, field).First(r => !r.IsGiant);
+        var pos = new WorldVector2(field.Position.X + target.OffsetX + 0.4f, field.Position.Y + target.OffsetY - 0.3f);
+        Assert.True(AsteroidFieldLayout.TryFindNearbyRock(Seed, world.AsteroidFields, pos, 1f, out int foundField, out int foundIndex, out AsteroidRockSpec? found));
+        Assert.Equal(field.Id, foundField);
+        Assert.Equal(target.Index, foundIndex);
+        Assert.Equal(target.RuleId, found!.RuleId);
+        Assert.False(AsteroidFieldLayout.TryFindNearbyRock(Seed, world.AsteroidFields, new WorldVector2(0f, 0f), 1f, out _, out _, out _));
+        // Full-world uniqueness: every regular rock resolves to a distinct (fieldId, index).
+        var pairs = new HashSet<(int, int)>();
+        foreach (AsteroidFieldRecord f in world.AsteroidFields)
+        {
+            foreach (AsteroidRockSpec rock in AsteroidFieldLayout.Generate(Seed, f))
+            {
+                if (rock.IsGiant) continue;
+                var p = new WorldVector2(f.Position.X + rock.OffsetX, f.Position.Y + rock.OffsetY);
+                Assert.True(AsteroidFieldLayout.TryFindNearbyRock(Seed, world.AsteroidFields, p, 0.5f, out int ff, out int fi, out AsteroidRockSpec? fr));
+                Assert.Equal(f.Id, ff);
+                Assert.Equal(rock.Index, fi);
+                Assert.Equal(rock.RuleId, fr!.RuleId);
+                Assert.True(pairs.Add((ff, fi)));
+            }
+        }
+    }
+
+    [Fact]
+    public void TryMatchTaggedRock_ChecksFieldIndexAndTolerance()
+    {
+        WorldModel world = World();
+        AsteroidFieldRecord field = world.AsteroidFields.First(f => f.Position.Length > 100_000f);
+        AsteroidRockSpec target = AsteroidFieldLayout.Generate(Seed, field).First(r => !r.IsGiant && r.Kind == AsteroidRockKind.Medium);
+        var layoutPos = new WorldVector2(field.Position.X + target.OffsetX, field.Position.Y + target.OffsetY);
+        Assert.True(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, target.Index, layoutPos, 500f, out AsteroidRockSpec? matched));
+        Assert.Equal(target.Index, matched!.Index);
+        var shifted = new WorldVector2(layoutPos.X + 400f, layoutPos.Y);
+        Assert.True(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, target.Index, shifted, 500f, out _));
+        Assert.False(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, target.Index, new WorldVector2(layoutPos.X + 600f, layoutPos.Y), 500f, out _));
+        Assert.False(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id + 999, target.Index, layoutPos, 500f, out _));
+        Assert.False(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, 9999, layoutPos, 500f, out _));
+        // A Giant slot is not adoptable/spawnable in 005.
+        AsteroidRockSpec giant = AsteroidFieldLayout.Generate(Seed, field).First(r => r.IsGiant);
+        var giantPos = new WorldVector2(field.Position.X + giant.OffsetX, field.Position.Y + giant.OffsetY);
+        Assert.False(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, giant.Index, giantPos, 500f, out _));
+    }
+
+    [Fact]
+    public void NullArguments_Throw()
+    {
+        Assert.Throws<ArgumentNullException>(() => AsteroidFieldLayout.RockCount(null!));
+        Assert.Throws<ArgumentNullException>(() => AsteroidFieldLayout.Generate(1UL, null!));
+        Assert.Throws<ArgumentNullException>(() => AsteroidFieldLayout.TryFindNearbyRock(1UL, null!, new WorldVector2(0f, 0f), 1f, out _, out _, out _));
+        Assert.Throws<ArgumentNullException>(() => AsteroidFieldLayout.TryMatchTaggedRock(1UL, null!, 1000, 0, new WorldVector2(0f, 0f), 1f, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AsteroidFieldLayout.TryFindNearbyRock(1UL, new List<AsteroidFieldRecord>(), new WorldVector2(0f, 0f), -1f, out _, out _, out _));
+        var invalid = new AsteroidFieldRecord { Id = 1000, RadiusMeters = -5f };
+        Assert.Throws<ArgumentOutOfRangeException>(() => AsteroidFieldLayout.RockCount(invalid));
+    }
+}

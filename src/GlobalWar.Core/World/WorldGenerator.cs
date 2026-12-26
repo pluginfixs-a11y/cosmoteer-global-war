@@ -82,6 +82,8 @@ public static class WorldGenerator
     public const int RadarTowerCount = 10;
     public const int TunnelPairCount = 3;
 
+    private const ulong FieldPlacementSalt = 0x51A7E1C0FFEE1234UL;
+
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
 
     private static JsonSerializerOptions CreateJsonOptions()
@@ -107,6 +109,16 @@ public static class WorldGenerator
     }
 
     public static WorldModel Generate(ulong seed, float radiusMeters)
+    {
+        return Generate(seed, radiusMeters, placeFields: true, validate: true);
+    }
+
+    /// <summary>
+    /// Internal entry with test hooks: placeFields=false lets tests prove that asteroid fields
+    /// do not shift the rest of the generated world (fields are generated last from their own RNG
+    /// stream); validate=false skips full validation for that partial model.
+    /// </summary>
+    internal static WorldModel Generate(ulong seed, float radiusMeters, bool placeFields, bool validate)
     {
         if (ValidateRadius(radiusMeters).Count > 0)
         {
@@ -235,39 +247,8 @@ public static class WorldGenerator
             }
         }
 
-        // Asteroid fields (data + POI ring + limited real rocks in game).
-        string[] depositHints = { "iron", "copper", "carbon", "gold", "tritanium", "sulfur", "uranium", "hyperium" };
-        int nextFieldId = 1000;
-        for (int i = 0; i < AsteroidFieldCount; i++)
-        {
-            float fieldRadius = R * (0.002f + rng.NextFloat(0f, 0.002f));
-            WorldVector2 pos;
-            int attempts = 0;
-            while (true)
-            {
-                attempts++;
-                if (attempts > 512)
-                {
-                    throw new InvalidOperationException("World generation failed to place asteroid field " + i + " seed=" + seed + " radius=" + R);
-                }
-                float dist = R * (0.08f + rng.NextFloat(0f, 0.74f));
-                pos = WorldVector2.FromPolar(rng.NextAngle(), dist);
-                if (!FitsInside(pos, fieldRadius, R)) continue;
-                if (pos.DistanceTo(model.HomeSpawn) < fieldRadius + 0.012f * R) continue;
-                if (pos.DistanceTo(homeHubPos) < fieldRadius + 0.012f * R) continue;
-                if (!FreeOfBodiesAndFields(model, pos, fieldRadius, R)) continue;
-                break;
-            }
-            model.AsteroidFields.Add(new AsteroidFieldRecord
-            {
-                Id = nextFieldId++,
-                Position = pos,
-                RadiusMeters = fieldRadius,
-                IsKeyPoint = false,
-                DepositsHint = depositHints[rng.NextInt(0, depositHints.Length)],
-                FactionId = -1
-            });
-        }
+        // Asteroid fields are generated LAST (after points/tunnels/radar/sectors) from their own
+        // RNG stream, so field parameters never shift the rest of the world (see PlaceAsteroidFields).
 
         // Strategic points: 120 total including 10 radar towers.
         int nextPointId = 2000;
@@ -393,14 +374,104 @@ public static class WorldGenerator
 
         RadarModel.Populate(model);
         HexSectors.Populate(model);
+        if (placeFields)
+        {
+            PlaceAsteroidFields(model, R, seed, homeHubPos);
+        }
         SortCanonical(model);
 
-        List<string> errors = Validate(model, requireSectors: true, requireRadar: true);
-        if (errors.Count > 0)
+        if (validate)
         {
-            throw new InvalidOperationException("Generated world is invalid: " + string.Join("; ", errors));
+            List<string> errors = Validate(model, requireSectors: true, requireRadar: true);
+            if (errors.Count > 0)
+            {
+                throw new InvalidOperationException("Generated world is invalid: " + string.Join("; ", errors));
+            }
         }
         return model;
+    }
+
+    /// <summary>
+    /// Asteroid field data (~5 km radius at 425k) placed from a dedicated SplitMix64 stream
+    /// (seed ^ FieldPlacementSalt) after every other world entity exists.
+    /// </summary>
+    private static void PlaceAsteroidFields(WorldModel model, float R, ulong seed, WorldVector2 homeHubPos)
+    {
+        string[] depositHints = { "iron", "copper", "carbon", "gold", "tritanium", "sulfur", "uranium", "hyperium" };
+        var fieldRng = new SplitMix64(seed ^ FieldPlacementSalt);
+        float margin = 0.005f * R;
+        int nextFieldId = 1000;
+        for (int i = 0; i < AsteroidFieldCount; i++)
+        {
+            float fieldRadius = R * (0.010f + fieldRng.NextFloat(0f, 0.002f));
+            WorldVector2 pos;
+            int attempts = 0;
+            while (true)
+            {
+                attempts++;
+                if (attempts > 512)
+                {
+                    throw new InvalidOperationException("World generation failed to place asteroid field " + i + " seed=" + seed + " radius=" + R);
+                }
+                float dist = R * (0.08f + fieldRng.NextFloat(0f, 0.74f));
+                pos = WorldVector2.FromPolar(fieldRng.NextAngle(), dist);
+                if (!FitsInside(pos, fieldRadius, R)) continue;
+                if (pos.DistanceTo(model.HomeSpawn) < fieldRadius + 0.012f * R) continue;
+                if (pos.DistanceTo(homeHubPos) < fieldRadius + 0.012f * R) continue;
+                if (!FreeOfBodiesAndFields(model, pos, fieldRadius, R)) continue;
+                if (!FreeOfPointsAndTunnels(model, pos, fieldRadius, margin)) continue;
+                break;
+            }
+            model.AsteroidFields.Add(new AsteroidFieldRecord
+            {
+                Id = nextFieldId++,
+                Position = pos,
+                RadiusMeters = fieldRadius,
+                IsKeyPoint = false,
+                DepositsHint = depositHints[fieldRng.NextInt(0, depositHints.Length)],
+                FactionId = -1
+            });
+        }
+    }
+
+    private static bool FreeOfPointsAndTunnels(WorldModel model, WorldVector2 pos, float fieldRadius, float margin)
+    {
+        for (int i = 0; i < model.StrategicPoints.Count; i++)
+        {
+            StrategicPoint point = model.StrategicPoints[i];
+            if (pos.DistanceTo(point.Position) < fieldRadius + point.RadiusMeters + margin)
+            {
+                return false;
+            }
+        }
+        for (int i = 0; i < model.TunnelCandidates.Count; i++)
+        {
+            TunnelPair tunnel = model.TunnelCandidates[i];
+            if (DistanceToSegment(pos, tunnel.A, tunnel.B) < fieldRadius + margin)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static float DistanceToSegment(WorldVector2 p, WorldVector2 a, WorldVector2 b)
+    {
+        float abx = b.X - a.X;
+        float aby = b.Y - a.Y;
+        float lengthSquared = abx * abx + aby * aby;
+        if (lengthSquared <= 1e-6f)
+        {
+            return p.DistanceTo(a);
+        }
+        float t = ((p.X - a.X) * abx + (p.Y - a.Y) * aby) / lengthSquared;
+        if (t < 0f) t = 0f;
+        else if (t > 1f) t = 1f;
+        float px = a.X + abx * t;
+        float py = a.Y + aby * t;
+        float dx = p.X - px;
+        float dy = p.Y - py;
+        return MathF.Sqrt(dx * dx + dy * dy);
     }
 
     private static IEnumerable<TunnelPair> BuildTunnelPairs(
@@ -471,16 +542,6 @@ public static class WorldGenerator
             {
                 CelestialBody body = model.CelestialBodies[i];
                 if (pos.DistanceTo(body.Position) < body.RadiusMeters + pointRadius + 0.004f * R)
-                {
-                    overlaps = true;
-                    break;
-                }
-            }
-            if (overlaps) continue;
-            for (int i = 0; i < model.AsteroidFields.Count; i++)
-            {
-                AsteroidFieldRecord field = model.AsteroidFields[i];
-                if (pos.DistanceTo(field.Position) < field.RadiusMeters + pointRadius + 0.004f * R)
                 {
                     overlaps = true;
                     break;
@@ -809,6 +870,28 @@ public static class WorldGenerator
                 if (f.Position.DistanceTo(g.Position) < f.RadiusMeters + g.RadiusMeters)
                 {
                     errors.Add("asteroid fields overlap " + f.Id + " and " + g.Id);
+                }
+            }
+            for (int p = 0; p < model.StrategicPoints.Count; p++)
+            {
+                StrategicPoint point = model.StrategicPoints[p];
+                if (f.Position.DistanceTo(point.Position) < f.RadiusMeters + point.RadiusMeters)
+                {
+                    errors.Add("asteroid field " + f.Id + " overlaps point " + point.Id);
+                }
+            }
+            // Legacy v2 saves (fields 0.002-0.004R, generated before the field rework) never
+            // checked tunnels and may legitimately cross one; only the new big fields (>= 0.010R)
+            // are held to this rule so old saves keep loading unchanged.
+            if (f.RadiusMeters >= 0.010f * R)
+            {
+                for (int t = 0; t < model.TunnelCandidates.Count; t++)
+                {
+                    TunnelPair tunnel = model.TunnelCandidates[t];
+                    if (DistanceToSegment(f.Position, tunnel.A, tunnel.B) < f.RadiusMeters)
+                    {
+                        errors.Add("asteroid field " + f.Id + " overlaps tunnel " + tunnel.Id);
+                    }
                 }
             }
         }
