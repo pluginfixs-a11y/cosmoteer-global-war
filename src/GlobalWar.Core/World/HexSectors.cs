@@ -269,6 +269,28 @@ public static class HexSectors
         return MathF.Min(1f, current + delta);
     }
 
+    /// <summary>
+    /// Finds the hex sector with the given axial coordinates. Unknown sectors are not returned
+    /// unless includeUnknown is true (player-facing lookups must not reveal unexplored sectors).
+    /// </summary>
+    public static HexSectorState? FindSector(WorldModel world, HexCoord coord, bool includeUnknown = false)
+    {
+        if (world == null) throw new ArgumentNullException(nameof(world));
+        for (int i = 0; i < world.Sectors.Count; i++)
+        {
+            HexSectorState sector = world.Sectors[i];
+            if (sector.Q == coord.Q && sector.R == coord.R)
+            {
+                if (!includeUnknown && sector.PlayerVisibility == SectorVisibility.Unknown)
+                {
+                    return null;
+                }
+                return sector;
+            }
+        }
+        return null;
+    }
+
     public static SectorFullInfo GetFullSectorInfo(WorldModel world, HexSectorState sector)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));

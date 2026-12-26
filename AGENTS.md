@@ -1,16 +1,17 @@
 # Cosmoteer: «Глобальная война» - источник истины
 
-Обновлено: 25.12.2026. Держать ≤60 строк.
+Обновлено: 26.12.2026. Держать ≤60 строк.
 
 ## Что это
 Мод для Cosmoteer 0.30.5a: живой военный мир в одной огромной системе без варпов, кооп 2-4 (C# через YAML Mod Loader, свой загрузчик не пишем). Целимся в текущую 0.30.5a, Career 2.0 не ждём.
 ## Документы
 - Видение: `docs/Cosmoteer_Global_War_Vision_v1.md` (v1.1).
 - Ответы владельца (первоисточник): `docs/Cosmoteer_Global_War_Questions_v1.md`.
-- План этапов: `docs/plans/roadmap.md`; база: `docs/Tech_Base.md`, `docs/plans/base-boost.md`; кооп: `docs/Tech_Coop.md`; Этап 3: `docs/Tech_Mode.md`, `specs/001-global-war-mode/plan.md`; Этап 4: `docs/Tech_World.md`, `specs/002-global-war-world/plan.md`.
+- План этапов: `docs/plans/roadmap.md`; база: `docs/Tech_Base.md`, `docs/plans/base-boost.md`; кооп: `docs/Tech_Coop.md`; Этап 3: `docs/Tech_Mode.md`, `specs/001-global-war-mode/plan.md`; Этап 4: `docs/Tech_World.md`, `specs/002-global-war-world/plan.md`; карта: `specs/003-war-map-gui/plan.md`.
 
-## Текущее состояние (25.12.2026)
-Установлено в профиль владельца (`Saved Games/Cosmoteer/76561199240971302/Mods/globalwar`); сборка 25.12.2026 23:49 (Этап 4) кладёт `A_GlobalWarCore.dll` (61 440 Б) + `GlobalWar.dll` (109 056 Б), 86/86 тестов, `PATCHES applied=15 failed=0`; в изолированном профиле `BOOT ok`, новый мир 425k, русские строки и карта работают.
+## Текущее состояние (26.12.2026)
+Установлено в профиль владельца (`Saved Games/Cosmoteer/76561199240971302/Mods/globalwar`); сборка 26.12.2026 (Этап 4.5, карта войны) кладёт `A_GlobalWarCore.dll` (84 992 Б) + `GlobalWar.dll` (138 240 Б), 137/137 тестов, `PATCHES applied=15 failed=0`; в изолированном профиле `BOOT ok`, карта 425k/2M/4M, RU/EN, 1920x1080 Dpi125 и 1280x720 Dpi100, ресайз, `map-open` 95-98 fpsAvg / 55-57 fpsMin.
+- Этап 4.5 (ранний срез 12a, `specs/003-war-map-gui/plan.md`, `docs/Tech_World.md` §7/§8.1): `WarMapGui.cs` вместо заглушки `WarMapBasicGui.cs` - полноэкранная карта в ванильном стиле: звёздный фон, планеты `planet_*.png` с альфа-маской, hex-секторы с туманом/контролем, поля-пылинки, маркеры Visible-точек, туннели, радар, тогглы Сектора/Туннели/Радар/Подписи, колесо/пан/клик, инспектор на `MapSelectionInfo`, Esc снимает выбор/закрывает, RU/EN; подпись hover-объекта убрана (отзыв владельца 26.12.2026). Core: `MapCamera`, `MapHitTest` (+`MapVisualRules`), `MapSelectionInfo`, `HexSectors.FindSector`; тесты `MapViewTests`/`MapHitTestTests`/`MapSelectionInfoTests` (51). Схема сейва v2 не менялась; флоты/конвои/новости/скорость x2/x4 - не в этом срезе (12a).
 - Стена: вне GlobalWar 2 000 000 м (как в базе), в GlobalWar радиус из сейва; пресеты 300 000 / 425 000 / 600 000 м, дефолт 425 000 (правка владельца 25.12.2026 22:03), старые сейвы 500k/1M/1.5M/2M/4M валидны (`ValidateRadius >= 100_000`); 2+1 замена `ldc.r4 100000f` -> `ldsfld GlobalWarWorld.WorldRadius` + prefix камеры, скорость `MaxAbsLinearVelocity = Infinity`, `MaxBorders` ±500. Проверено: >600 м/с; спавн/selfcheck pathfinder на 425k и 2M. Фоллбэк 100 км - только по решению владельца.
 - Разгон: зарядка 10 с (drag x8, target 0.5), Active x5 (+1.0/сверх-двигатель, потолок 10, масса 3000-30000 т scale 1.0-0.5), Recovery 7.5-15 с, кулдауна нет. K (`Boost.Hotkey`), B = редактор; тепло/расплав удалены из рантайма (идея).
 - Тяга не множится (`ThrustFactor=1`), drag `1/target^3`; обычное ускорение ~62 м/с^2, предельная скорость Model-S 125.8 м/с. HUD (статус+полоса) только в Charging и Recovery; в Active плашки нет, кнопка выбрана; в Idle скрыто (требование владельца 25.12.2026). Тултип кнопки «Сверх-разгон» с описанием показывается всегда, иконка без тёмного фона.
@@ -20,15 +21,14 @@
 - G1 пройден 25.12.2026 (MP 2 ПК, хост-лог без ошибок, `docs/Tech_Coop.md`). Этап 3: `GlobalWarMode` в «Новая игра» (Main/Observer/DevShow, сложность, сид, размер), `GlobalWarGameModeManager` (`GlobalWarMode`), `GlobalWarSimModeManager`, `globalwar.json`, HUD профиля удалён; размер фиксируется при создании и не меняется в сейве. Владелец подтвердил Observer/DevShow, live-настройки и вкладку; агент - QuickSave/QuickLoad, старый сейв с `SIM legacy mode repaired` (`docs/Tech_Mode.md`).
 - Этап 4 (план `specs/002-global-war-world/plan.md`, факты `docs/Tech_World.md`): Core `A_GlobalWarCore.dll` (`WorldMath/Model/Generator/HexSectors/RadarModel`) без ссылок на игру; схема сейва v2 (`world`, `worldSpawned`; миграция v1->v2 только модель, лог `STATE migrated v1->v2 world=generated spawn=false`, без физического спавна: `WORLD legacy spawn skipped`); мир 1 солнце + 30 тел + 34 поля (102 астероида) + 120 стратегических точек (10 вышек: 2+2 коалициям, остальные с нейтральными, антирадар 2+2) + 3 пары туннелей-данных + 151 hex-сектор + 40 источников радара, старт в `HomeSpawn` 0.2R, граница 0.9R (данные); pathfinder 4000 в GlobalWar, сброс 500 вне, selfcheck; `StaticHash` без тумана/контроля/`IsActive` + кэш, `IntegrityHash` без локального профиля (MP); карта «Карта войны» (кнопка в панели команд, Esc/«Закрыть»); FPS-проба `WORLD perf` (чистый старт 75.3/37.4 и 91.8/51.5, карта 77-78/42-56, после закрытия 76.3/42.1 - критерий 60/30 пройден, лестница не нужна); строки мода требуют `__Name`/`__DebugOnly` первыми двумя строками, тестовый профиль копирует мод в `RootSavePath\Mods\globalwar` (`prepare-test-profile.ps1`). Проверено в изолированном профиле: новый мир, русская карта/форма, QuickSave/Load, старый сейв v1 (2M), спам `LIMIT DIST>100km` ограничен `IsHumanPlayerShip`. Ручная проверка полёта, Observer/DevShow и старых сейвов в профиле владельца - за владельцем.
 - Не проверено: полёт/камера за 100 км, Observer/DevShow и 300k/600k в игре, MP-хеш Этапа 4, срыв зарядки уроном, save/load `super_engine`, `LIMIT SPEED>600` в MP. GitHub: `pluginfixs-a11y/cosmoteer-global-war` (public, `v0.1.0`), контрибьютор `GGhanera` (write).
-
 ## Структура
 ```
-src/CosmoteerGlobalWar/   C#-мод (ModEntry, Limits, Boost*, PatchReport, GlobalWarState/Init/ModeManager/SimModeManager, World/, Gui/WarMapBasicGui)
-src/GlobalWar.Core/       World/: модель мира, генератор, hex-секторы, радар (сборка A_GlobalWarCore.dll, без ссылок на игру)
+src/CosmoteerGlobalWar/   C#-мод (ModEntry, Limits, Boost*, PatchReport, GlobalWarState/Init/ModeManager/SimModeManager, World/, Gui/WarMapGui)
+src/GlobalWar.Core/       World/: модель мира, генератор, hex-секторы, радар, MapCamera/MapHitTest/MapSelectionInfo (A_GlobalWarCore.dll, без ссылок на игру)
 mod/                      mod.rules, strings/{en,ru}.rules, ships/super_engine/
-tests/GlobalWar.Tests/    xUnit: Boost*, GlobalWarState/Config, WorldGenerator/HexSectors/RadarModel (86 штук)
+tests/GlobalWar.Tests/    xUnit: Boost*, GlobalWarState/Config, WorldGenerator/HexSectors/RadarModel, MapView/MapHitTest/MapSelectionInfo (137)
 scripts/                  build.ps1 (тесты+сборка Core и мода), install-mod.ps1 (обе DLL), prepare-test-profile.ps1
-docs/                     видение, опросник, Tech_Base.md, Tech_Coop.md, Tech_Mode.md, Tech_World.md, plans/, specs/001-002/
+docs/                     видение, опросник, Tech_Base.md, Tech_Coop.md, Tech_Mode.md, Tech_World.md, plans/, specs/001-003/
 ```
 
 ## Сборка, установка, запуск

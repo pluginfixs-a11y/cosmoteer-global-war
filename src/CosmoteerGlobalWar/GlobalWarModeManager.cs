@@ -247,7 +247,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     public override void CreateModeSpecificGui()
     {
         base.CreateModeSpecificGui();
-        WarMapBasicGui.Install(Game);
+        WarMapGui.Install(Game);
     }
 
     public override void Update()
