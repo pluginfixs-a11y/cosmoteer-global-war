@@ -42,6 +42,7 @@ GlobalWar
 	SettingsRestartHint = "Speed limit change takes effect after restarting the game."
 	SettingsInvalidFmt = "Settings were not saved: {0}"
 	SettingsHotkeyInvalidFmt = "unknown key: {0}"
+	SettingsApplyError = "Could not save settings. See the log for details."
 
 	WarMap
 	{

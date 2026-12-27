@@ -1008,6 +1008,13 @@ public static class WorldGenerator
             }
             else
             {
+                float sectorHexRadius = HexSectors.HexRadiusMetersFor(model.RadiusMeters);
+                var pointsById = new Dictionary<int, StrategicPoint>();
+                for (int i = 0; i < model.StrategicPoints.Count; i++)
+                {
+                    StrategicPoint point = model.StrategicPoints[i];
+                    pointsById[point.Id] = point;
+                }
                 var sectorCoords = new HashSet<HexCoord>();
                 var assigned = new Dictionary<int, int>();
                 for (int i = 0; i < model.Sectors.Count; i++)
@@ -1056,6 +1063,16 @@ public static class WorldGenerator
                         int id = sector.StrategicPointIds[p];
                         assigned.TryGetValue(id, out int count);
                         assigned[id] = count + 1;
+                        if (!pointsById.TryGetValue(id, out StrategicPoint? point))
+                        {
+                            errors.Add("sector " + sector.Q + "," + sector.R + " references unknown strategic point " + id);
+                            continue;
+                        }
+                        HexCoord pointHex = HexSectors.WorldToHex(point.Position, sectorHexRadius);
+                        if (pointHex.Q != sector.Q || pointHex.R != sector.R)
+                        {
+                            errors.Add("sector " + sector.Q + "," + sector.R + " point " + id + " is in hex " + pointHex.Q + "," + pointHex.R);
+                        }
                     }
                 }
                 for (int i = 0; i < model.StrategicPoints.Count; i++)

@@ -198,6 +198,26 @@ public class WorldGeneratorTests
     }
 
     [Fact]
+    public void Validate_RejectsUnknownSectorPointAndPointInWrongHex()
+    {
+        WorldModel ok = WorldGenerator.Generate(777UL, 425_000f);
+        Assert.Empty(WorldGenerator.Validate(ok, requireSectors: true));
+
+        WorldModel unknown = WorldGenerator.Generate(777UL, 425_000f);
+        HexSectorState sector = unknown.Sectors.First(s => s.StrategicPointIds.Count > 0);
+        sector.StrategicPointIds[0] = 999_999;
+        Assert.Contains(WorldGenerator.Validate(unknown, requireSectors: true), e => e.Contains("unknown strategic point 999999"));
+
+        WorldModel wrongHex = WorldGenerator.Generate(777UL, 425_000f);
+        HexSectorState source = wrongHex.Sectors.First(s => s.StrategicPointIds.Count > 0);
+        HexSectorState other = wrongHex.Sectors.First(s => s.Q != source.Q || s.R != source.R);
+        int pointId = source.StrategicPointIds[0];
+        StrategicPoint point = wrongHex.StrategicPoints.First(p => p.Id == pointId);
+        point.Position = new WorldVector2(other.CenterX, other.CenterY);
+        Assert.Contains(WorldGenerator.Validate(wrongHex, requireSectors: true), e => e.Contains("is in hex"));
+    }
+
+    [Fact]
     public void Migration_V1ToV2_GeneratesWorldAndKeepsLegacySaveUnspawned()
     {
         GlobalWarSaveState v2 = GlobalWarStateRules.CreateNew(555UL, GlobalWarDifficulty.NormalPlus, 600_000f, GlobalWarPlayMode.Main);

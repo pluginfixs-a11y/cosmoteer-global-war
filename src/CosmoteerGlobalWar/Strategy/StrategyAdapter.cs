@@ -217,7 +217,17 @@ internal static class StrategyAdapter
         {
             if (!string.IsNullOrEmpty(record.StateBytes))
             {
-                ship = DecodeShipState(record.StateBytes!, record.StateBytesVersion);
+                try
+                {
+                    ship = DecodeShipState(record.StateBytes!, record.StateBytesVersion);
+                }
+                catch (Exception decodeEx)
+                {
+                    // Broken snapshot bytes are a permanent failure for this record, not a transient
+                    // error: name the reason so StrategyLifecycleRules stops retrying it every 5 s.
+                    error = "decode failed: " + decodeEx.GetType().Name + ": " + decodeEx.Message;
+                    return null;
+                }
                 restored = ship != null;
                 if (ship == null)
                 {

@@ -397,6 +397,116 @@ public class GlobalWarStateTests
     }
 
     [Fact]
+    public void ValidateStrategy_RejectsBrokenPendingPairsEnumsCooldownsAndStateBytes()
+    {
+        var state = NewMain();
+        StrategyState s = state.Strategy!;
+        var errors = new List<string>();
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Empty(errors);
+        Assert.Empty(GlobalWarStateRules.ValidateState(GlobalWarStateCodec.Deserialize(GlobalWarStateCodec.Serialize(state))));
+
+        int a = s.Fleets[0].Id;
+        int b = s.Fleets[1].Id;
+        s.PendingPairs.Clear();
+        s.PendingPairs.Add("F" + a + ":F" + b);
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Empty(errors);
+
+        s.PendingPairs.Clear();
+        s.PendingPairs.Add("F" + b + ":F" + a);
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("units not ordered"));
+        errors.Clear();
+
+        s.PendingPairs.Clear();
+        s.PendingPairs.Add("garbage");
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("bad format"));
+        errors.Clear();
+
+        s.PendingPairs.Clear();
+        s.PendingPairs.Add("F" + a + ":F999999");
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("unknown unit F999999"));
+        errors.Clear();
+
+        s.PendingPairs.Clear();
+        s.PendingPairs.Add("F" + a + ":F" + b);
+        s.PendingPairs.Add("F" + a + ":F" + b);
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("duplicate"));
+        errors.Clear();
+        s.PendingPairs.Clear();
+
+        s.Fleets[0].NextBattleTick = -1;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("negative nextBattleTick"));
+        errors.Clear();
+        s.Fleets[0].NextBattleTick = 0;
+
+        s.Fleets[0].Kind = (FleetKind)99;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("invalid kind"));
+        errors.Clear();
+        s.Fleets[0].Kind = FleetKind.Small;
+
+        s.Fleets[0].Ships[0].Role = (ShipRole)42;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("invalid role"));
+        errors.Clear();
+        s.Fleets[0].Ships[0].Role = ShipRole.Combat;
+
+        ShipRecord ship = s.Fleets[0].Ships[0];
+        ship.StateBytes = "not base64!";
+        ship.StateBytesVersion = 2;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("not base64"));
+        errors.Clear();
+
+        ship.StateBytes = null;
+        ship.StateBytesVersion = 0;
+        ship.StateBytes = "AAAA";
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("stateBytes without version"));
+        errors.Clear();
+
+        // Materialized ships from old saves keep StateBytesVersion > 0 with StateBytes cleared: valid.
+        ship.StateBytes = null;
+        ship.StateBytesVersion = 2;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Empty(errors);
+
+        ship.StateBytesVersion = 3;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("invalid stateBytesVersion"));
+        errors.Clear();
+        ship.StateBytesVersion = 0;
+
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void Deserialize_PrunesPendingPairsWithUnknownUnits_ButKeepsValidOnes()
+    {
+        var state = NewMain();
+        int a = state.Strategy!.Fleets[0].Id;
+        int b = state.Strategy.Fleets[1].Id;
+        JsonObject root = ToNode(state);
+        // Old saves could contain pairs referencing removed units: load drops only those.
+        string valid = "F" + a.ToString() + ":F" + b.ToString();
+        root["strategy"]!["pendingPairs"] = new JsonArray("F" + a.ToString() + ":F999999", "F" + a.ToString() + ":C888888", valid);
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(root.ToJsonString());
+        Assert.Equal(new[] { valid }, loaded.Strategy!.PendingPairs.ToArray());
+
+        // Malformed pairs are still rejected (only unknown units are pruned).
+        JsonObject bad = ToNode(state);
+        bad["strategy"]!["pendingPairs"] = new JsonArray("garbage");
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(bad.ToJsonString()));
+    }
+
+    [Fact]
     public void IntegrityHash_IgnoresLocalProfileMirror()
     {
         var state = NewMain();

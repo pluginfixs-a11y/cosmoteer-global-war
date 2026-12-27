@@ -64,7 +64,7 @@ internal static class BoostGui
                 return;
             }
             GameRoot game = __instance.Game;
-            if (game == null || game.Gui == null || game.Gui.ShipGui == null || game.NetManager.IsViewingReplay || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0))
+            if (game == null || game.Gui == null || game.Gui.ShipGui == null || game.NetManager == null || game.NetManager.IsViewingReplay || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0))
             {
                 return;
             }

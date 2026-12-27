@@ -110,6 +110,8 @@ public sealed class FleetRecord
     public int RetreatTicks { get; set; }
     public int StateTicks { get; set; }
     public long NextBattleTick { get; set; }
+    /// <summary>Last tick a StationResupplied event was emitted for this fleet (rate limit).</summary>
+    public long LastResupplyEventTick { get; set; }
 }
 
 public sealed class ConvoyRecord

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -40,6 +41,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     private readonly StrategyRuntime _strategy = new StrategyRuntime();
     private readonly RadarRuntime _radar = new RadarRuntime();
+    private readonly List<GlobalWar.Core.World.WorldVector2> _visibilityAnchors = new List<GlobalWar.Core.World.WorldVector2>();
     private int _cachedMoney;
     private int _cachedReputation;
 
@@ -152,8 +154,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         _radar.OnGameStarting(Game, State, loaded: false);
         if (State.PlayMode == GlobalWarPlayMode.Observer)
         {
-            Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true).Money = 0;
-            State.Profile.Money = 0;
+            ForceObserverEconomy();
             if (Game.Sim != null)
             {
                 Game.Sim.Camera.WorldLocation = HomeSpawnVector();
@@ -288,6 +289,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             }
         }
         SyncProfileFromGame();
+        // A loaded Observer save must not leak player money into the observer profile (new games
+        // already zero it in FinishInitNewGame; loading goes through SyncProfileFromGame).
+        ForceObserverEconomy();
         if (loaded && State.WorldSpawned)
         {
             WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
@@ -347,29 +351,37 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             return;
         }
         _lastVisibilityUpdateSeconds = now;
-        Vector2 observer;
-        if (State.PlayMode == GlobalWarPlayMode.Observer)
-        {
-            observer = Game.Sim.Camera.WorldLocation;
-        }
-        else
-        {
-            observer = Game.Sim.Camera.WorldLocation;
-            foreach (Ship ship in Game.Sim.Ships)
-            {
-                if (ship.IsLocalPlayerShip)
-                {
-                    observer = ship.WorldCenter;
-                    break;
-                }
-            }
-        }
+        // Same anchor rule as asteroid LOD and strategy materialization (Observer = camera,
+        // otherwise all local player ships, camera fallback).
+        WorldAnchors.Collect(Game, State.PlayMode, _visibilityAnchors);
         HexSectors.UpdatePlayerVisibility(
             world,
-            new GlobalWar.Core.World.WorldVector2(observer.X, observer.Y),
+            _visibilityAnchors,
             0.12f * world.RadiusMeters,
             _radar.FriendlyCoverage(),
             State.Strategy);
+    }
+
+    /// <summary>Observer mode owns no ship: keep money zero on new game and on load.</summary>
+    private void ForceObserverEconomy()
+    {
+        if (State.PlayMode != GlobalWarPlayMode.Observer)
+        {
+            return;
+        }
+        try
+        {
+            if (Game != null)
+            {
+                Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true).Money = 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("MODE observer money error: " + ex.GetType().Name + ": " + ex.Message);
+        }
+        State.Profile.Money = 0;
+        _cachedMoney = 0;
     }
 
     private void SyncProfileFromGame()
@@ -380,6 +392,8 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         }
         try
         {
+            // Money is owned by the game (PlayerState.Money); reputation is a mod profile field with
+            // no vanilla source yet, so it is only cached for the background save header.
             PlayerState playerState = Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true);
             State.Profile.Money = playerState.Money;
             _cachedMoney = State.Profile.Money;

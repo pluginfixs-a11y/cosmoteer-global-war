@@ -194,7 +194,8 @@ internal sealed class GlobalWarSettingsPanel
         catch (Exception ex)
         {
             ModEntry.Log("CONFIG apply error: " + ex.GetType().Name + ": " + ex.Message);
-            _ = OneButtonDialog.Show(Strings.FormatText("GlobalWar/SettingsInvalidFmt", ex.Message));
+            // Never show raw exception text (usually English) to the player; details stay in the log.
+            _ = OneButtonDialog.Show(Strings.GetText("GlobalWar/SettingsApplyError"));
             return false;
         }
     }

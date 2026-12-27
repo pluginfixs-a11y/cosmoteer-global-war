@@ -178,9 +178,10 @@ internal static class BoostPatches
         BoostManager.OnPartDamaged(__instance, newHealth < oldHealth);
     }
 
-    private static void StrategyAllowInputPostfix(MPInput mpInput, ref bool __result)
+    private static void StrategyAllowInputPostfix(GameModeManager __instance, MPInput mpInput, ref bool __result)
     {
-        if (mpInput is MPStrategyInputV1)
+        // Only Global War mode accepts our custom MP inputs; other modes keep vanilla rules.
+        if (__instance is GlobalWarGameModeManager && mpInput is MPStrategyInputV1)
         {
             __result = true;
         }
@@ -194,9 +195,9 @@ internal static class BoostPatches
         }
     }
 
-    private static void AllowInputPostfix(MPInput mpInput, ref bool __result)
+    private static void AllowInputPostfix(GameModeManager __instance, MPInput mpInput, ref bool __result)
     {
-        if (mpInput is MPBoostInput)
+        if (__instance is GlobalWarGameModeManager && mpInput is MPBoostInput)
         {
             __result = true;
         }

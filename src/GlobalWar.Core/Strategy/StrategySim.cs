@@ -19,6 +19,8 @@ public static class StrategyConstants
     public const int TickSeconds = 1;
     public const float ContactMeters = 8000f;
     public const float PatrolRadiusMeters = 25000f;
+    public const float ResupplyEventThreshold = 90f;
+    public const long ResupplyEventCooldownTicks = 600;
     public const float MaterializeRadiusMeters = 30000f;
     public const float DematerializeRadiusMeters = 35000f;
     public const int MinRealShipBudget = 100;
@@ -98,6 +100,7 @@ public static class StrategySim
             AddEvent(state, StrategyEventKind.FleetDestroyed, fleet.FactionId, -1, fleet.Position,
                 "fleet-destroyed faction=" + fleet.FactionId.ToString(CultureInfo.InvariantCulture) + " id=" + fleet.Id.ToString(CultureInfo.InvariantCulture));
             state.Fleets.Remove(fleet);
+            RemovePendingForUnit(state, "F" + fleet.Id.ToString(CultureInfo.InvariantCulture));
         }
         var destroyedConvoys = new List<ConvoyRecord>();
         for (int i = 0; i < state.Convoys.Count; i++)
@@ -114,6 +117,7 @@ public static class StrategySim
             AddEvent(state, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
                 "convoy-lost faction=" + convoy.FactionId.ToString(CultureInfo.InvariantCulture) + " id=" + convoy.Id.ToString(CultureInfo.InvariantCulture));
             state.Convoys.Remove(convoy);
+            RemovePendingForUnit(state, "C" + convoy.Id.ToString(CultureInfo.InvariantCulture));
         }
     }
 
@@ -194,6 +198,17 @@ public static class StrategySim
             float homeDist = fleet.Position.DistanceTo(homePos);
             if (home != null && homeDist <= 5000f)
             {
+                float avgBeforeSupplies = AverageSupplies(fleet.Ships);
+                if (avgBeforeSupplies < StrategyConstants.ResupplyEventThreshold
+                    && fleet.Ships.Count > 0
+                    && (fleet.LastResupplyEventTick == 0 || tick - fleet.LastResupplyEventTick >= StrategyConstants.ResupplyEventCooldownTicks))
+                {
+                    // Only genuinely depleted fleets (e.g. back from a long campaign/retreat) emit the
+                    // event, at most once per cooldown; short home patrols refill silently.
+                    fleet.LastResupplyEventTick = tick;
+                    AddEvent(state, StrategyEventKind.StationResupplied, fleet.FactionId, -1, home.Position,
+                        string.Format(CultureInfo.InvariantCulture, "station-resupplied station={0} fleet={1} tick={2}", home.Id, fleet.Id, tick));
+                }
                 float avgSupplies = ResupplyAndRepair(fleet.Ships);
                 if (avgSupplies < 99f)
                 {
@@ -616,7 +631,12 @@ public static class StrategySim
             {
                 sector.BattleCount++;
                 sector.LastBattleTick = tick;
-                sector.OwnerFactionId = winnerFaction;
+                // Only the two coalitions can own sectors; pirates/traders winning a battle count
+                // toward BattleCount/LastBattleTick but never flip sector ownership.
+                if (winnerFaction == StrategyFactions.CoalitionA || winnerFaction == StrategyFactions.CoalitionB)
+                {
+                    sector.OwnerFactionId = winnerFaction;
+                }
                 return;
             }
         }

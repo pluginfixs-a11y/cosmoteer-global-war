@@ -507,6 +507,8 @@ internal static class BoostManager
                 state.StoredBaseAngularVelocity = wrapper.MaxAbsAngularVelocity;
                 state.BaseAngularCaptured = true;
             }
+            // Always derive from the stored vanilla base (never capture a capped value), so re-applying
+            // every pass is idempotent and an unrestored cap heals itself.
             wrapper.MaxAbsAngularVelocity = state.StoredBaseAngularVelocity * (float)Cfg.ActiveTurnRateFactor;
             state.TurnCapApplied = true;
         }

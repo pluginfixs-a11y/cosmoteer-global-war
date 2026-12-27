@@ -80,6 +80,17 @@ public static class GlobalWarConfigIO
         {
             throw new InvalidDataException("Config JSON is malformed in " + path + ": " + ex.Message, ex);
         }
+        // Legacy configs may carry RwrMinAlpha below 0.75 (validated as [0.75, 1] since 007d, the GUI
+        // already clamped it). Clamp such values instead of refusing to boot the mod; out-of-range
+        // values outside [0, 0.75) (e.g. > 1) are still reported by ValidateAll.
+        if (config.Radar == null)
+        {
+            config.Radar = new GlobalWar.Core.Radar.RadarTuning();
+        }
+        else if (config.Radar.RwrMinAlpha >= 0f && config.Radar.RwrMinAlpha < 0.75f)
+        {
+            config.Radar.RwrMinAlpha = 0.75f;
+        }
         var errors = ValidateAll(config);
         if (errors.Count > 0)
         {

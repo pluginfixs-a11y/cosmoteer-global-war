@@ -21,6 +21,7 @@ internal static class Program
         string? reportPath = null;
         int recordsLimit = 0;
         double bucketMinutes = 5.0;
+        bool determinism = false;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -45,6 +46,9 @@ internal static class Program
                     break;
                 case "--bucket-minutes":
                     bucketMinutes = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                    break;
+                case "--determinism":
+                    determinism = true;
                     break;
                 default:
                     Console.Error.WriteLine("Unknown argument: " + args[i]);
@@ -85,6 +89,7 @@ internal static class Program
         bool negative = false;
         bool nan = false;
         bool outside = false;
+        bool invariants = false;
         long lastEventId = 0;
         int fleetsAtStart = state.Fleets.Count;
         int convoysAtStart = state.Convoys.Count;
@@ -140,13 +145,13 @@ internal static class Program
             }
 
             // Plan 006 §3.5: positions/values are checked in every tick (outside the timed section).
-            Validate(state, maxR, ref negative, ref nan, ref outside);
-            if (negative || nan || outside)
+            Validate(state, maxR, ref negative, ref nan, ref outside, ref invariants);
+            if (negative || nan || outside || invariants)
             {
                 break;
             }
         }
-        Validate(state, maxR, ref negative, ref nan, ref outside);
+        Validate(state, maxR, ref negative, ref nan, ref outside, ref invariants);
         long lostFleetsFinal = fleetsAtStart - state.Fleets.Count;
         long lostConvoysFinal = convoysAtStart - state.Convoys.Count;
 
@@ -162,11 +167,27 @@ internal static class Program
 
         string line = string.Format(
             CultureInfo.InvariantCulture,
-            "SIM hours={0:0.##} ticks={1} recordsStart={2} records={3} fleets={4} convoys={5} stations={6} ships={7} battles={8} pending={9} events={10} lostFleets={11} lostConvoys={12} negative={13} nan={14} outside={15} tickAvgMs={16:0.0000} tickP50Ms={17:0.0000} tickP99Ms={18:0.0000} tickMaxMs={19:0.0000} per1000AvgMs={20:0.0000} per1000P99Ms={21:0.0000} stateHash={22}",
+            "SIM hours={0:0.##} ticks={1} recordsStart={2} records={3} fleets={4} convoys={5} stations={6} ships={7} battles={8} pending={9} events={10} lostFleets={11} lostConvoys={12} negative={13} nan={14} outside={15} invariants={16} tickAvgMs={17:0.0000} tickP50Ms={18:0.0000} tickP99Ms={19:0.0000} tickMaxMs={20:0.0000} per1000AvgMs={21:0.0000} per1000P99Ms={22:0.0000} stateHash={23}",
             hours, totalTicks, recordsAtStart, records, state.Fleets.Count, state.Convoys.Count, state.Stations.Count, state.Fleets.Sum(f => f.Ships.Count) + state.Convoys.Sum(c => c.Ships.Count),
             battles, pending, eventsTotal, lostFleetsFinal, lostConvoysFinal,
-            negative ? 1 : 0, nan ? 1 : 0, outside ? 1 : 0, avg, p50, p99, max, per1000Avg, per1000P99, hash);
+            negative ? 1 : 0, nan ? 1 : 0, outside ? 1 : 0, invariants ? 1 : 0, avg, p50, p99, max, per1000Avg, per1000P99, hash);
         Console.WriteLine(line);
+        if (determinism)
+        {
+            // Second independent run with the same seed/world: state hash and counts must match.
+            StrategyState second = StrategyInitializer.Create(seed, radius, world);
+            if (recordsLimit > 0) TrimRecords(second, recordsLimit);
+            var ctx2 = new StrategyTickContext { World = world };
+            for (long t = 0; t < totalTicks; t++)
+            {
+                StrategySim.Tick(second, ctx2);
+            }
+            string hash2 = StrategyHash.Compute(second);
+            bool ok = hash2 == hash && second.Fleets.Count == state.Fleets.Count && second.Convoys.Count == state.Convoys.Count
+                && second.LastEventId == state.LastEventId && second.Tick == state.Tick;
+            Console.WriteLine("DETERMINISM " + (ok ? "ok" : "FAIL") + " hash1=" + hash + " hash2=" + hash2);
+            if (!ok) return 3;
+        }
         if (recordsLimit > 0)
         {
             Console.WriteLine(string.Format(
@@ -197,6 +218,7 @@ internal static class Program
                 ["negative"] = negative,
                 ["nan"] = nan,
                 ["outside"] = outside,
+                ["invariants"] = invariants,
                 ["tickAvgMs"] = avg,
                 ["tickP50Ms"] = p50,
                 ["tickP99Ms"] = p99,
@@ -217,7 +239,7 @@ internal static class Program
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(reportPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
         }
-        return negative || nan || outside ? 1 : 0;
+        return negative || nan || outside || invariants ? 1 : 0;
     }
 
     private static double Percentile(double[] sorted, double p)
@@ -235,6 +257,8 @@ internal static class Program
 
     private static void TrimRecords(StrategyState state, int limit)
     {
+        // Perf smoke only: trims ships of one unit to hit `limit`; ids/events/pairs are NOT renumbered
+        // (the simulation still cleans them up, but this state is not a canonical save).
         // Keep all stations (they are referenced by fleets/convoys), then add whole fleets/convoys in id order.
         int count = state.Stations.Count;
         var keptFleets = new List<FleetRecord>();
@@ -303,40 +327,105 @@ internal static class Program
         else if (v < 0f) negative = true;
     }
 
-    private static void Validate(StrategyState state, float maxR, ref bool negative, ref bool nan, ref bool outside)
+    private static void Validate(StrategyState state, float maxR, ref bool negative, ref bool nan, ref bool outside, ref bool invariants)
     {
+        if (state.Tick < 0) invariants = true;
+        int maxFleetId = 0;
+        int maxConvoyId = 0;
+        int maxStationId = 0;
+        int maxShipId = 0;
+        int prevFleetId = int.MinValue;
+        var fleetIds = state.PendingPairs.Count > 0 ? new HashSet<int>() : null;
+        var convoyIds = state.PendingPairs.Count > 0 ? new HashSet<int>() : null;
         foreach (FleetRecord fleet in state.Fleets)
         {
+            if (fleet.Id <= prevFleetId || fleet.Ships.Count == 0 || fleet.NextBattleTick < 0) invariants = true;
+            prevFleetId = fleet.Id;
+            if (fleet.Id > maxFleetId) maxFleetId = fleet.Id;
+            fleetIds?.Add(fleet.Id);
             if (float.IsNaN(fleet.Position.X) || float.IsNaN(fleet.Position.Y) || fleet.Position.Length > maxR) outside = true;
             if (fleet.TargetPosition.HasValue)
             {
                 WorldVector2 t = fleet.TargetPosition.Value;
                 if (float.IsNaN(t.X) || float.IsNaN(t.Y) || t.Length > maxR) outside = true;
             }
+            int prevShipId = int.MinValue;
             foreach (ShipRecord ship in fleet.Ships)
             {
+                if (ship.Id <= prevShipId) invariants = true;
+                prevShipId = ship.Id;
+                if (ship.Id > maxShipId) maxShipId = ship.Id;
                 CheckValue(ship.HealthFraction, ref negative, ref nan); CheckValue(ship.Supplies, ref negative, ref nan); CheckValue(ship.Ammo, ref negative, ref nan); CheckValue(ship.Fuel, ref negative, ref nan); CheckValue(ship.Energy, ref negative, ref nan);
                 if (ship.HealthFraction > 1f) negative = true;
                 if (float.IsNaN(ship.Position.X) || float.IsNaN(ship.Position.Y) || ship.Position.Length > maxR) outside = true;
                 foreach (float v in ship.Cargo.Values) CheckValue(v, ref negative, ref nan);
             }
         }
+        int prevConvoyId = int.MinValue;
         foreach (ConvoyRecord convoy in state.Convoys)
         {
+            if (convoy.Id <= prevConvoyId || convoy.Ships.Count == 0 || convoy.NextBattleTick < 0) invariants = true;
+            prevConvoyId = convoy.Id;
+            if (convoy.Id > maxConvoyId) maxConvoyId = convoy.Id;
+            convoyIds?.Add(convoy.Id);
             if (float.IsNaN(convoy.Position.X) || float.IsNaN(convoy.Position.Y) || convoy.Position.Length > maxR) outside = true;
             foreach (float v in convoy.Cargo.Values) CheckValue(v, ref negative, ref nan);
+            int prevShipId = int.MinValue;
             foreach (ShipRecord ship in convoy.Ships)
             {
+                if (ship.Id <= prevShipId) invariants = true;
+                prevShipId = ship.Id;
+                if (ship.Id > maxShipId) maxShipId = ship.Id;
                 CheckValue(ship.HealthFraction, ref negative, ref nan); CheckValue(ship.Supplies, ref negative, ref nan); CheckValue(ship.Ammo, ref negative, ref nan); CheckValue(ship.Fuel, ref negative, ref nan); CheckValue(ship.Energy, ref negative, ref nan);
                 if (float.IsNaN(ship.Position.X) || float.IsNaN(ship.Position.Y) || ship.Position.Length > maxR) outside = true;
                 foreach (float v in ship.Cargo.Values) CheckValue(v, ref negative, ref nan);
             }
         }
+        int prevStationId = int.MinValue;
         foreach (StationRecord station in state.Stations)
         {
+            if (station.Id <= prevStationId) invariants = true;
+            prevStationId = station.Id;
+            if (station.Id > maxStationId) maxStationId = station.Id;
             CheckValue(station.Health, ref negative, ref nan);
             if (float.IsNaN(station.Position.X) || float.IsNaN(station.Position.Y) || station.Position.Length > maxR) outside = true;
             foreach (float v in station.Inventory.Values) CheckValue(v, ref negative, ref nan);
         }
+        if (state.NextFleetId <= maxFleetId || state.NextConvoyId <= maxConvoyId || state.NextStationId <= maxStationId || state.NextShipId <= maxShipId)
+        {
+            invariants = true;
+        }
+        if (state.Events.Count > StrategyConstants.EventCapacity) invariants = true;
+        long prevEventId = 0;
+        long maxEventId = 0;
+        for (int i = 0; i < state.Events.Count; i++)
+        {
+            StrategyEvent ev = state.Events[i];
+            if (ev.Id <= prevEventId || ev.Tick < 0) invariants = true;
+            prevEventId = ev.Id;
+            if (ev.Id > maxEventId) maxEventId = ev.Id;
+        }
+        if (state.LastEventId < maxEventId) invariants = true;
+        string? prevPair = null;
+        for (int i = 0; i < state.PendingPairs.Count; i++)
+        {
+            string pair = state.PendingPairs[i] ?? "";
+            if (prevPair != null && string.CompareOrdinal(prevPair, pair) >= 0) invariants = true;
+            prevPair = pair;
+            int colon = pair.IndexOf(':');
+            if (colon <= 1 || colon >= pair.Length - 1) { invariants = true; continue; }
+            string left = pair.Substring(0, colon);
+            string right = pair.Substring(colon + 1);
+            if (string.CompareOrdinal(left, right) >= 0) invariants = true;
+            if (!PendingUnitExists(left, fleetIds, convoyIds) || !PendingUnitExists(right, fleetIds, convoyIds)) invariants = true;
+        }
+    }
+
+    private static bool PendingUnitExists(string key, HashSet<int>? fleetIds, HashSet<int>? convoyIds)
+    {
+        if (key.Length < 2 || fleetIds == null || convoyIds == null) return false;
+        if (!int.TryParse(key.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return false;
+        if (key[0] == 'F') return fleetIds.Contains(id);
+        return key[0] == 'C' && convoyIds.Contains(id);
     }
 }

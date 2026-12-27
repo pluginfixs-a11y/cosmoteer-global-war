@@ -165,6 +165,44 @@ public class HexSectorsTests
     }
 
     [Fact]
+    public void Fog_MultiAnchor_KeepsVisibilityOfAllAnchors()
+    {
+        var nearA = new HexSectorState { Q = -1, R = 0, CenterX = 20_000f, CenterY = 0f, PlayerVisibility = SectorVisibility.Unknown };
+        var nearB = new HexSectorState { Q = 2, R = 0, CenterX = 100_000f, CenterY = 0f, PlayerVisibility = SectorVisibility.Unknown };
+        var middle = new HexSectorState { Q = 1, R = 0, CenterX = 60_000f, CenterY = 0f, PlayerVisibility = SectorVisibility.Unknown };
+        var model = new WorldModel
+        {
+            RadiusMeters = 425_000f,
+            PlayerFactionId = 0,
+            HomeSpawn = new WorldVector2(0f, 0f),
+            Sectors = new List<HexSectorState> { nearA, middle, nearB }
+        };
+        var both = new List<WorldVector2> { new WorldVector2(20_000f, 0f), new WorldVector2(100_000f, 0f) };
+        HexSectors.UpdatePlayerVisibility(model, both, 30_000f);
+        Assert.Equal(SectorVisibility.Visible, nearA.PlayerVisibility);
+        Assert.Equal(SectorVisibility.Visible, nearB.PlayerVisibility);
+        Assert.Equal(SectorVisibility.Unknown, middle.PlayerVisibility);
+
+        // Single anchor near A: B becomes Explored, A stays Visible, middle stays Unknown.
+        HexSectors.UpdatePlayerVisibility(model, new WorldVector2(20_000f, 0f), 30_000f);
+        Assert.Equal(SectorVisibility.Visible, nearA.PlayerVisibility);
+        Assert.Equal(SectorVisibility.Explored, nearB.PlayerVisibility);
+        Assert.Equal(SectorVisibility.Unknown, middle.PlayerVisibility);
+
+        // Two anchors again: both are Visible at the same time (the previous anchor is not demoted).
+        HexSectors.UpdatePlayerVisibility(model, both, 30_000f);
+        Assert.Equal(SectorVisibility.Visible, nearA.PlayerVisibility);
+        Assert.Equal(SectorVisibility.Visible, nearB.PlayerVisibility);
+
+        // Empty anchor list means "no observer": nothing is Visible (no fallback to world origin),
+        // previously Visible sectors drop to Explored and never-visible stay Unknown.
+        HexSectors.UpdatePlayerVisibility(model, new List<WorldVector2>(), 30_000f);
+        Assert.Equal(SectorVisibility.Explored, nearA.PlayerVisibility);
+        Assert.Equal(SectorVisibility.Explored, nearB.PlayerVisibility);
+        Assert.Equal(SectorVisibility.Unknown, middle.PlayerVisibility);
+    }
+
+    [Fact]
     public void AiSeesFullSectorInfo_EvenWhenUnknown()
     {
         WorldModel model = WorldGenerator.Generate(999UL, 425_000f);

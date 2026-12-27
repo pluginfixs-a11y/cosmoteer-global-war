@@ -32,6 +32,10 @@ internal sealed class AsteroidFieldLod
     private readonly Dictionary<(int FieldId, int RockIndex), Ship> _active = new Dictionary<(int, int), Ship>();
     private readonly Dictionary<int, List<AsteroidRockSpec>> _layouts = new Dictionary<int, List<AsteroidRockSpec>>();
     private readonly Dictionary<string, GeneratedShipDoodadRules> _rules = new Dictionary<string, GeneratedShipDoodadRules>(StringComparer.Ordinal);
+    private readonly List<Vector2> _anchors = new List<Vector2>(4);
+    private readonly List<Vector2> _humanShips = new List<Vector2>(4);
+    private readonly List<Candidate> _candidates = new List<Candidate>(32);
+    private readonly List<(int FieldId, int RockIndex)> _toRemove = new List<(int, int)>();
     private bool _initialized;
     private bool _disabledLogged;
     private bool _settledLogged;
@@ -55,12 +59,14 @@ internal sealed class AsteroidFieldLod
         {
             return;
         }
-        if (game.NetManager == null || game.NetManager.IsMultiplayer)
+        // Only real multiplayer disables LOD; NetManager == null is a single-player context (the
+        // spawner already treats it as SP and leaves rocks to the LOD), so it must keep working.
+        if (game.NetManager != null && game.NetManager.IsMultiplayer)
         {
             if (!_disabledLogged)
             {
                 _disabledLogged = true;
-                ModEntry.Log("WORLD asteroids disabled reason=" + (game.NetManager == null ? "no-netmanager" : "multiplayer"));
+                ModEntry.Log("WORLD asteroids disabled reason=multiplayer");
             }
             return;
         }
@@ -84,7 +90,7 @@ internal sealed class AsteroidFieldLod
         _lastTickSeconds = now;
         try
         {
-            Update(sim, state, now);
+            Update(game, sim, state, now);
         }
         catch (Exception ex)
         {
@@ -92,28 +98,18 @@ internal sealed class AsteroidFieldLod
         }
     }
 
-    private void Update(SimRoot sim, GlobalWarSaveState state, double now)
+    private void Update(GameRoot game, SimRoot sim, GlobalWarSaveState state, double now)
     {
         WorldModel world = state.World!;
-        var anchors = new List<Vector2>(4);
-        var humanShips = new List<Vector2>(4);
-        foreach (Ship ship in sim.Ships)
-        {
-            if (ship.IsLocalPlayerShip && ship.ExistsInSim(sim))
-            {
-                anchors.Add(ship.WorldCenter);
-                humanShips.Add(ship.WorldCenter);
-            }
-        }
-        if (anchors.Count == 0)
-        {
-            anchors.Add(sim.Camera.WorldLocation);
-        }
+        List<Vector2> anchors = _anchors;
+        List<Vector2> humanShips = _humanShips;
+        WorldAnchors.Collect(game, state.PlayMode, anchors, humanShips);
 
         // Dematerialize rocks that left the active radius (or were destroyed).
         if (_active.Count > 0)
         {
-            var toRemove = new List<(int FieldId, int RockIndex)>();
+            List<(int FieldId, int RockIndex)> toRemove = _toRemove;
+            toRemove.Clear();
             foreach (KeyValuePair<(int FieldId, int RockIndex), Ship> pair in _active)
             {
                 Ship ship = pair.Value;
@@ -148,7 +144,8 @@ internal sealed class AsteroidFieldLod
         int room = MaxActiveRocks - _active.Count;
         if (room > 0)
         {
-            var candidates = new List<Candidate>(32);
+            List<Candidate> candidates = _candidates;
+            candidates.Clear();
             for (int i = 0; i < world.AsteroidFields.Count; i++)
             {
                 AsteroidFieldRecord field = world.AsteroidFields[i];
@@ -197,6 +194,7 @@ internal sealed class AsteroidFieldLod
                     batch--;
                 }
             }
+            candidates.Clear();
         }
 
         if (!_settledLogged && _active.Count >= MaxActiveRocks)

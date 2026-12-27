@@ -42,6 +42,7 @@ GlobalWar
 	SettingsRestartHint = "Изменение лимита скорости вступит в силу после перезапуска игры."
 	SettingsInvalidFmt = "Настройки не сохранены: {0}"
 	SettingsHotkeyInvalidFmt = "неизвестная клавиша: {0}"
+	SettingsApplyError = "Не удалось сохранить настройки. Подробности в логе."
 
 	WarMap
 	{

@@ -158,7 +158,7 @@ public static class HexSectors
             byCoord[new HexCoord(sectors[i].Q, sectors[i].R)] = sectors[i];
         }
 
-        var weights = new Dictionary<int, Dictionary<int, float>>();
+        var weights = new Dictionary<long, Dictionary<int, float>>();
         for (int i = 0; i < world.StrategicPoints.Count; i++)
         {
             StrategicPoint point = world.StrategicPoints[i];
@@ -168,10 +168,11 @@ public static class HexSectors
                 throw new InvalidOperationException("No hex sector for strategic point " + point.Id + " at " + hex);
             }
             sector.StrategicPointIds.Add(point.Id);
-            if (!weights.TryGetValue(sector.Q * 100000 + sector.R, out Dictionary<int, float>? counts))
+            long key = SectorKey(sector.Q, sector.R);
+            if (!weights.TryGetValue(key, out Dictionary<int, float>? counts))
             {
                 counts = new Dictionary<int, float>();
-                weights[sector.Q * 100000 + sector.R] = counts;
+                weights[key] = counts;
             }
             counts.TryGetValue(point.FactionId, out float current);
             counts[point.FactionId] = current + 1f;
@@ -182,7 +183,7 @@ public static class HexSectors
             HexSectorState sector = sectors[i];
             sector.StrategicPointIds.Sort();
             sector.ControlByFaction.Clear();
-            if (sector.StrategicPointIds.Count > 0 && weights.TryGetValue(sector.Q * 100000 + sector.R, out Dictionary<int, float>? counts))
+            if (sector.StrategicPointIds.Count > 0 && weights.TryGetValue(SectorKey(sector.Q, sector.R), out Dictionary<int, float>? counts))
             {
                 float total = 0f;
                 foreach (float value in counts.Values)
@@ -317,6 +318,11 @@ public static class HexSectors
         return info;
     }
 
+    private static long SectorKey(int q, int r)
+    {
+        return ((long)q << 32) ^ (uint)r;
+    }
+
     public static void UpdatePlayerVisibility(
         WorldModel world,
         WorldVector2 observerPos,
@@ -325,14 +331,59 @@ public static class HexSectors
         GlobalWar.Core.Strategy.StrategyState? strategy = null)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
+        UpdatePlayerVisibilityCore(world, observerPos, null, sightRadiusMeters, friendlyRadarCoverage, strategy);
+    }
+
+    /// <summary>
+    /// Multi-anchor visibility: a sector stays Visible when it is within sight of ANY anchor.
+    /// Evaluating all anchors before mutating sectors prevents the last anchor from demoting the
+    /// sectors revealed by the previous ones.
+    /// </summary>
+    public static void UpdatePlayerVisibility(
+        WorldModel world,
+        IReadOnlyList<WorldVector2> observerPositions,
+        float sightRadiusMeters,
+        IReadOnlyList<GlobalWar.Core.Radar.RadarCoverageCircle>? friendlyRadarCoverage = null,
+        GlobalWar.Core.Strategy.StrategyState? strategy = null)
+    {
+        if (world == null) throw new ArgumentNullException(nameof(world));
+        // An empty anchor list means "no observer": nothing is in sight (do not fall back to (0,0)).
+        UpdatePlayerVisibilityCore(world, default, observerPositions ?? Array.Empty<WorldVector2>(), sightRadiusMeters, friendlyRadarCoverage, strategy);
+    }
+
+    private static void UpdatePlayerVisibilityCore(
+        WorldModel world,
+        WorldVector2 singleAnchor,
+        IReadOnlyList<WorldVector2>? manyAnchors,
+        float sightRadiusMeters,
+        IReadOnlyList<GlobalWar.Core.Radar.RadarCoverageCircle>? friendlyRadarCoverage,
+        GlobalWar.Core.Strategy.StrategyState? strategy)
+    {
         float sightSq = sightRadiusMeters * sightRadiusMeters;
         for (int i = 0; i < world.Sectors.Count; i++)
         {
             HexSectorState sector = world.Sectors[i];
             var center = new WorldVector2(sector.CenterX, sector.CenterY);
-            float dx = center.X - observerPos.X;
-            float dy = center.Y - observerPos.Y;
-            bool inSight = dx * dx + dy * dy <= sightSq;
+            bool inSight = false;
+            if (manyAnchors != null)
+            {
+                for (int a = 0; a < manyAnchors.Count; a++)
+                {
+                    float dx = center.X - manyAnchors[a].X;
+                    float dy = center.Y - manyAnchors[a].Y;
+                    if (dx * dx + dy * dy <= sightSq)
+                    {
+                        inSight = true;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                float dx = center.X - singleAnchor.X;
+                float dy = center.Y - singleAnchor.Y;
+                inSight = dx * dx + dy * dy <= sightSq;
+            }
             if (inSight)
             {
                 if (sector.PlayerVisibility != SectorVisibility.Visible)

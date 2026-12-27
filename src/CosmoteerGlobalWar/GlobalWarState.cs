@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -222,7 +223,11 @@ public static class GlobalWarStateRules
             if (fleet.TargetPosition.HasValue && !ValidPosition(fleet.TargetPosition.Value, maxR)) errors.Add("strategy.fleets[" + fleet.Id + "] target outside 0.9R");
             if (!stationIds.Contains(fleet.HomeStationId)) errors.Add("strategy.fleets[" + fleet.Id + "] unknown homeStationId " + fleet.HomeStationId);
             if (fleet.Ships == null) { errors.Add("strategy.fleets[" + fleet.Id + "].ships is null"); continue; }
+            if (!Enum.IsDefined(typeof(FleetKind), fleet.Kind)) errors.Add("strategy.fleets[" + fleet.Id + "] invalid kind " + (int)fleet.Kind);
+            if (!Enum.IsDefined(typeof(FleetState), fleet.State)) errors.Add("strategy.fleets[" + fleet.Id + "] invalid state " + (int)fleet.State);
             if (fleet.RetreatTicks < 0 || fleet.StateTicks < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative ticks");
+            if (fleet.NextBattleTick < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative nextBattleTick");
+            if (fleet.LastResupplyEventTick < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative lastResupplyEventTick");
             ValidateShips(fleet.Ships, "fleet " + fleet.Id, shipIds, errors, maxR);
         }
         var convoyIds = new HashSet<int>();
@@ -239,11 +244,35 @@ public static class GlobalWarStateRules
             if (!ValidPosition(convoy.Position, maxR)) errors.Add("strategy.convoys[" + convoy.Id + "] position outside 0.9R");
             if (!stationIds.Contains(convoy.FromStationId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown fromStationId " + convoy.FromStationId);
             if (!stationIds.Contains(convoy.ToStationId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown toStationId " + convoy.ToStationId);
+            if (!Enum.IsDefined(typeof(ConvoyKind), convoy.Kind)) errors.Add("strategy.convoys[" + convoy.Id + "] invalid kind " + (int)convoy.Kind);
+            if (!Enum.IsDefined(typeof(ConvoyState), convoy.State)) errors.Add("strategy.convoys[" + convoy.Id + "] invalid state " + (int)convoy.State);
             if (convoy.Kind == ConvoyKind.Mining && !fieldIds.Contains(convoy.FieldId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown fieldId " + convoy.FieldId);
             if (convoy.Ships == null) { errors.Add("strategy.convoys[" + convoy.Id + "].ships is null"); continue; }
             if (convoy.StateTicks < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative stateTicks");
+            if (convoy.NextBattleTick < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative nextBattleTick");
             if (convoy.Cargo == null || !ValidCargo(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has negative/NaN");
             ValidateShips(convoy.Ships, "convoy " + convoy.Id, shipIds, errors, maxR);
+        }
+        var seenPairs = new HashSet<string>(StringComparer.Ordinal);
+        string? prevPair = null;
+        for (int i = 0; i < strategy.PendingPairs.Count; i++)
+        {
+            string pair = strategy.PendingPairs[i] ?? "";
+            if (pair.Length == 0) { errors.Add("strategy.pendingPairs[" + i + "] is empty"); continue; }
+            if (!seenPairs.Add(pair)) errors.Add("strategy.pendingPairs duplicate " + pair);
+            if (prevPair != null && string.CompareOrdinal(prevPair, pair) >= 0) errors.Add("strategy.pendingPairs not sorted at " + pair);
+            prevPair = pair;
+            int colon = pair.IndexOf(':');
+            if (colon <= 1 || colon >= pair.Length - 1)
+            {
+                errors.Add("strategy.pendingPairs[" + i + "] bad format " + pair);
+                continue;
+            }
+            string left = pair.Substring(0, colon);
+            string right = pair.Substring(colon + 1);
+            if (string.CompareOrdinal(left, right) >= 0) errors.Add("strategy.pendingPairs[" + i + "] units not ordered " + pair);
+            if (!ValidPendingUnit(left, fleetIds, convoyIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + left);
+            if (!ValidPendingUnit(right, fleetIds, convoyIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + right);
         }
         long prevEventId = long.MinValue;
         for (int i = 0; i < strategy.Events.Count; i++)
@@ -295,12 +324,91 @@ public static class GlobalWarStateRules
             if (!shipIds.Add(ship.Id)) errors.Add("strategy ships duplicate id " + ship.Id);
             if (i > 0 && ships[i - 1] != null && ships[i - 1].Id >= ship.Id) errors.Add("strategy." + owner + " ships not sorted at " + ship.Id);
             if (string.IsNullOrWhiteSpace(ship.BlueprintId)) errors.Add("strategy ship " + ship.Id + " empty blueprintId");
+            if (!Enum.IsDefined(typeof(ShipRole), ship.Role)) errors.Add("strategy ship " + ship.Id + " invalid role " + (int)ship.Role);
+            if (!Enum.IsDefined(typeof(ShipClass), ship.Class)) errors.Add("strategy ship " + ship.Id + " invalid class " + (int)ship.Class);
+            if (ship.StateBytesVersion < 0 || ship.StateBytesVersion > 2) errors.Add("strategy ship " + ship.Id + " invalid stateBytesVersion " + ship.StateBytesVersion);
+            // A materialized ship legitimately has version > 0 with StateBytes cleared (old saves included):
+            // only bytes with a missing/bad version or broken base64 are invalid.
+            if (!string.IsNullOrEmpty(ship.StateBytes))
+            {
+                if (ship.StateBytesVersion == 0) errors.Add("strategy ship " + ship.Id + " stateBytes without version");
+                else if (!LooksLikeBase64(ship.StateBytes)) errors.Add("strategy ship " + ship.Id + " stateBytes is not base64");
+            }
             if (!FiniteNonNegative(ship.HealthFraction) || ship.HealthFraction > 1f) errors.Add("strategy ship " + ship.Id + " healthFraction invalid");
             if (ship.Crew < 0) errors.Add("strategy ship " + ship.Id + " negative crew");
             if (!FiniteNonNegative(ship.Supplies) || !FiniteNonNegative(ship.Ammo) || !FiniteNonNegative(ship.Fuel) || !FiniteNonNegative(ship.Energy)) errors.Add("strategy ship " + ship.Id + " negative supplies");
             if (!ValidPosition(ship.Position, maxR)) errors.Add("strategy ship " + ship.Id + " position outside 0.9R");
             if (ship.Cargo == null || !ValidCargo(ship.Cargo)) errors.Add("strategy ship " + ship.Id + " cargo has negative/NaN");
         }
+    }
+
+    private static bool ValidPendingUnit(string key, HashSet<int> fleetIds, HashSet<int> convoyIds)
+    {
+        if (key.Length < 2 || key.Length > 12) return false;
+        if (key[0] != 'F' && key[0] != 'C') return false;
+        for (int i = 1; i < key.Length; i++)
+        {
+            if (key[i] < '0' || key[i] > '9') return false;
+        }
+        if (!int.TryParse(key.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id)) return false;
+        return key[0] == 'F' ? fleetIds.Contains(id) : convoyIds.Contains(id);
+    }
+
+    /// <summary>
+    /// Load-time cleanup: older builds could save PendingPairs that reference a fleet/convoy already
+    /// removed from the state (e.g. destroyed in auto-battle before pending cleanup existed). Dropping
+    /// such pairs keeps old saves loadable; format/order/duplicate rules still apply via ValidateStrategy.
+    /// </summary>
+    public static int PruneUnknownPendingPairs(StrategyState? strategy)
+    {
+        if (strategy == null || strategy.PendingPairs == null || strategy.PendingPairs.Count == 0) return 0;
+        var fleetIds = new HashSet<int>();
+        if (strategy.Fleets != null)
+        {
+            for (int i = 0; i < strategy.Fleets.Count; i++)
+            {
+                if (strategy.Fleets[i] != null) fleetIds.Add(strategy.Fleets[i].Id);
+            }
+        }
+        var convoyIds = new HashSet<int>();
+        if (strategy.Convoys != null)
+        {
+            for (int i = 0; i < strategy.Convoys.Count; i++)
+            {
+                if (strategy.Convoys[i] != null) convoyIds.Add(strategy.Convoys[i].Id);
+            }
+        }
+        return strategy.PendingPairs.RemoveAll(pair =>
+        {
+            if (string.IsNullOrEmpty(pair)) return false;
+            int colon = pair.IndexOf(':');
+            if (colon <= 1 || colon >= pair.Length - 1) return false;
+            string left = pair.Substring(0, colon);
+            string right = pair.Substring(colon + 1);
+            return !ValidPendingUnit(left, fleetIds, convoyIds) || !ValidPendingUnit(right, fleetIds, convoyIds);
+        });
+    }
+
+    /// <summary>Cheap structural base64 check (no allocation/decoding of large StateBytes).</summary>
+    private static bool LooksLikeBase64(string text)
+    {
+        if (text.Length == 0 || (text.Length & 3) != 0) return false;
+        int pad = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '=')
+            {
+                // Padding is allowed only in the last two positions ("AA==" / "AAA=").
+                pad++;
+                if (pad > 2 || i < text.Length - 2) return false;
+                continue;
+            }
+            if (pad > 0) return false;
+            bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/';
+            if (!ok) return false;
+        }
+        return true;
     }
 
     private static bool FiniteNonNegative(float value)
@@ -532,6 +640,12 @@ public static class GlobalWarStateCodec
         if (state == null)
         {
             throw new InvalidDataException("State JSON deserialized to null");
+        }
+        // Old saves may carry pending pairs that point at already removed units: drop them before
+        // validation so the rest of the state still loads.
+        if (state.Strategy != null)
+        {
+            GlobalWarStateRules.PruneUnknownPendingPairs(state.Strategy);
         }
         var errors = GlobalWarStateRules.ValidateState(state);
         if (errors.Count > 0)

@@ -584,6 +584,124 @@ public class StrategyTests
         Assert.Equal(6, plan.ToMaterialize.Sum(r => r.ShipCount));
     }
 
+    [Fact]
+    public void Tick_FleetResuppliedAtHome_EmitsStationResuppliedOncePerCycle()
+    {
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        state.Stations.Add(new StationRecord
+        {
+            Id = 1,
+            Kind = StrategicPointKind.Station,
+            FactionId = 0,
+            Position = new WorldVector2(0f, 0f),
+            RadiusMeters = 500f,
+            Health = 1f,
+            Inventory = new SortedDictionary<string, float>(StringComparer.Ordinal)
+        });
+        FleetRecord fleet = AddFleet(state, 1, 0, new WorldVector2(1000f, 0f));
+        ShipRecord ship = fleet.Ships[0];
+        ship.Supplies = 50f;
+        StrategyTickContext ctx = Context();
+        for (int i = 0; i < 8; i++) StrategySim.Tick(state, ctx);
+        Assert.Equal(1, state.Events.Count(e => e.Kind == StrategyEventKind.StationResupplied));
+        StrategyEvent ev = state.Events.First(e => e.Kind == StrategyEventKind.StationResupplied);
+        Assert.Equal(0, ev.FactionA);
+        Assert.Contains("station=1", ev.Summary);
+        Assert.Contains("fleet=1", ev.Summary);
+        Assert.True(fleet.Ships[0].Supplies > 50f);
+        for (int i = 0; i < 5; i++) StrategySim.Tick(state, ctx);
+        Assert.Equal(1, state.Events.Count(e => e.Kind == StrategyEventKind.StationResupplied));
+        // Cooldown: a second depletion inside the cooldown window is silent.
+        ship.Supplies = 50f;
+        for (int i = 0; i < 30; i++) StrategySim.Tick(state, ctx);
+        Assert.Equal(1, state.Events.Count(e => e.Kind == StrategyEventKind.StationResupplied));
+        // After the cooldown a new depletion at home emits the next event.
+        for (int i = 0; i < StrategyConstants.ResupplyEventCooldownTicks; i++) StrategySim.Tick(state, ctx);
+        fleet.Position = new WorldVector2(1000f, 0f);
+        fleet.State = FleetState.Patrol;
+        fleet.TargetPosition = null;
+        ship.Supplies = 50f;
+        for (int i = 0; i < 30; i++) StrategySim.Tick(state, ctx);
+        Assert.Equal(2, state.Events.Count(e => e.Kind == StrategyEventKind.StationResupplied));
+    }
+
+    [Fact]
+    public void RecordSectorBattle_OnlyCoalitionWinnersFlipOwner()
+    {
+        HexCoord hex = HexSectors.WorldToHex(new WorldVector2(600f, 0f), HexSectors.HexRadiusMetersFor(Radius));
+
+        // Pirate winner: ownership stays unchanged (coalition A keeps the sector).
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord weak = AddFleet(state, 1, 0, new WorldVector2(0f, 0f));
+        weak.Ships[0].HealthFraction = 0.2f;
+        FleetRecord pirates = AddFleet(state, 2, 2, new WorldVector2(1200f, 0f));
+        pirates.Ships.Clear();
+        for (int i = 0; i < 3; i++)
+        {
+            pirates.Ships.Add(new ShipRecord
+            {
+                Id = 100200 + i,
+                BlueprintId = "Falconet",
+                Role = ShipRole.Combat,
+                FactionId = 2,
+                Class = ShipClass.Large,
+                Position = pirates.Position,
+                HealthFraction = 1f,
+                Supplies = 100f,
+                Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal)
+            });
+        }
+        state.Sectors.Add(new SectorState { Q = hex.Q, R = hex.R, OwnerFactionId = 0, BattleCount = 0 });
+        StrategySim.Tick(state, Context());
+        Assert.Contains(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
+        Assert.Equal(1, state.Sectors[0].BattleCount);
+        Assert.Equal(0, state.Sectors[0].OwnerFactionId);
+
+        // Coalition B winner: ownership flips to the winning coalition.
+        var flip = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord winner = AddFleet(flip, 1, 1, new WorldVector2(0f, 0f));
+        FleetRecord loser = AddFleet(flip, 2, 0, new WorldVector2(1200f, 0f));
+        loser.Ships[0].HealthFraction = 0.05f;
+        flip.Sectors.Add(new SectorState { Q = hex.Q, R = hex.R, OwnerFactionId = 0, BattleCount = 0 });
+        StrategySim.Tick(flip, Context());
+        Assert.Contains(flip.Events, e => e.Kind == StrategyEventKind.BattleResolved);
+        Assert.Equal(1, flip.Sectors[0].BattleCount);
+        Assert.Equal(1, flip.Sectors[0].OwnerFactionId);
+    }
+
+    [Fact]
+    public void StrategyEventText_FormatsAllSixKinds()
+    {
+        static string Fmt(StrategyEvent ev) => StrategyEventText.Format(ev, k => k switch
+        {
+            StrategyEventKind.BattleResolved => "{0}|{1}|{2}|{3}",
+            StrategyEventKind.BattlePendingReal => "{0}|{1}|{2}",
+            _ => "{0}|{1}"
+        }, f => "F" + f);
+        Assert.Equal("F1|2|0|9", Fmt(new StrategyEvent { Kind = StrategyEventKind.BattleResolved, Tick = 9, Summary = "winner=1 lostA=2 lostB=0" }));
+        Assert.Equal("F-1|?|?|9", Fmt(new StrategyEvent { Kind = StrategyEventKind.BattleResolved, Tick = 9, Summary = "" }));
+        Assert.Equal("F0|F2|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.BattlePendingReal, FactionA = 0, FactionB = 2, Tick = 5 }));
+        Assert.Equal("F0|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.FleetDestroyed, FactionA = 0, Tick = 5 }));
+        Assert.Equal("F1|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.ConvoyRaided, FactionA = 1, Tick = 5 }));
+        Assert.Equal("F2|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.ShipLost, FactionA = 2, Tick = 5 }));
+        Assert.Equal("F0|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.StationResupplied, FactionA = 0, Tick = 5 }));
+    }
+
+    [Fact]
+    public void AddEvent_EventCapacity_TrimsOldest()
+    {
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        int total = StrategyConstants.EventCapacity + 10;
+        for (int i = 0; i < total; i++)
+        {
+            StrategySim.AddEvent(state, StrategyEventKind.ShipLost, 0, -1, new WorldVector2(0f, 0f), "e" + i);
+        }
+        Assert.Equal(StrategyConstants.EventCapacity, state.Events.Count);
+        Assert.Equal(total, state.LastEventId);
+        Assert.Equal(11, state.Events[0].Id);
+        Assert.Equal(total, state.Events[^1].Id);
+    }
+
     private static FleetRecord AddFleet(StrategyState state, int id, int faction, WorldVector2 pos)
     {
         var fleet = new FleetRecord
