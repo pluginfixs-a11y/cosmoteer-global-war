@@ -309,7 +309,10 @@ internal static class RadarGui
         PanelButtonRects(panelRect, out Rect modeRect, out Rect passiveRect);
         if (modeRect.Contains(mouse))
         {
-            runtime.CycleMode();
+            if (runtime.BestHasRadar)
+            {
+                runtime.CycleMode();
+            }
         }
         else if (passiveRect.Contains(mouse))
         {
@@ -1142,7 +1145,7 @@ internal static class RadarGui
             }
             if (string.IsNullOrEmpty(title)) title = T("GlobalWar/Radar/TitleUnknown");
             bool wreck = contact.Kind == RadarTargetKind.Wreck;
-            titleColor = wreck ? WreckColor : ColorForIdentity(contact.Identity, 1f);
+            titleColor = ColorForContact(contact, 1f);
             string kmUnit = T("GlobalWar/Radar/UnitKm");
             string mpsUnit = T("GlobalWar/Radar/UnitMps");
             var rows = new List<(string Label, string Value)>();

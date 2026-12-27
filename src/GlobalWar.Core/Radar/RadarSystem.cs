@@ -252,6 +252,7 @@ public sealed class RadarSystem
             c.ClassifyProgress = 0f;
             c.State = c.Progress >= t.TrackSeconds ? ContactState.Tracked : ContactState.BearingOnly;
             c.Detected = c.Progress >= t.DetectSeconds;
+            SyncContactTarget(c, target, observer.FactionId);
             observer.Contacts[key] = c;
         }
 

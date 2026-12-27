@@ -497,18 +497,18 @@ public static class StrategySim
                         {
                             continue;
                         }
-                        long cooldownA = a.IsFleet ? a.Fleet!.NextBattleTick : a.Convoy!.NextBattleTick;
-                        long cooldownB = b.IsFleet ? b.Fleet!.NextBattleTick : b.Convoy!.NextBattleTick;
-                        if (tick < cooldownA || tick < cooldownB)
-                        {
-                            continue;
-                        }
                         if (a.Position.DistanceSquaredTo(b.Position) > contactSq)
                         {
                             continue;
                         }
                         string pairKey = PairKey(a, b);
                         nearPairs.Add(pairKey);
+                        long cooldownA = a.IsFleet ? a.Fleet!.NextBattleTick : a.Convoy!.NextBattleTick;
+                        long cooldownB = b.IsFleet ? b.Fleet!.NextBattleTick : b.Convoy!.NextBattleTick;
+                        if (tick < cooldownA || tick < cooldownB)
+                        {
+                            continue;
+                        }
                         // A pinned (materialized) record has real ships in the sim: abstract auto-battle
                         // must never remove its records behind the real ships' back (that left stale tags
                         // and desynced StateJson). Such contacts stay pending until the real fight.
