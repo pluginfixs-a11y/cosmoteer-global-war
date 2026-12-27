@@ -87,6 +87,19 @@ public sealed class BoostTimers
         return true;
     }
 
+    /// <summary>Unconditional reset to Idle (time rewind / simulation change must not keep a stale phase).</summary>
+    public bool ForceIdle(double now)
+    {
+        if (Phase == BoostPhase.Idle)
+        {
+            return false;
+        }
+        Phase = BoostPhase.Idle;
+        PhaseStart = now;
+        Multiplier = 1.0;
+        return true;
+    }
+
     private void EnterRecovery(double now)
     {
         Phase = BoostPhase.Recovery;

@@ -105,6 +105,16 @@ internal static class Program
         int fleetsAtStart = state.Fleets.Count;
         int convoysAtStart = state.Convoys.Count;
         float maxR = radius * StrategyInitializer.MaxPositionFraction + 1f;
+        var worldSectorKeys = new HashSet<long>();
+        for (int i = 0; i < world.Sectors.Count; i++)
+        {
+            worldSectorKeys.Add(((long)world.Sectors[i].Q << 32) ^ (uint)world.Sectors[i].R);
+        }
+        var fieldIds = new HashSet<int>();
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            fieldIds.Add(world.AsteroidFields[i].Id);
+        }
 
         var sw = new Stopwatch();
         for (long t = 0; t < totalTicks; t++)
@@ -164,13 +174,13 @@ internal static class Program
             }
 
             // Plan 006 §3.5: positions/values are checked in every tick (outside the timed section).
-            Validate(state, maxR, ref negative, ref nan, ref outside, ref invariants);
+            Validate(state, maxR, worldSectorKeys, fieldIds, ref negative, ref nan, ref outside, ref invariants);
             if (negative || nan || outside || invariants)
             {
                 break;
             }
         }
-        Validate(state, maxR, ref negative, ref nan, ref outside, ref invariants);
+        Validate(state, maxR, worldSectorKeys, fieldIds, ref negative, ref nan, ref outside, ref invariants);
         long lostFleetsFinal = fleetsAtStart - state.Fleets.Count;
         long lostConvoysFinal = convoysAtStart - state.Convoys.Count;
 
@@ -377,7 +387,7 @@ internal static class Program
         else if (v < 0f) negative = true;
     }
 
-    private static void Validate(StrategyState state, float maxR, ref bool negative, ref bool nan, ref bool outside, ref bool invariants)
+    private static void Validate(StrategyState state, float maxR, HashSet<long> worldSectorKeys, HashSet<int> fieldIds, ref bool negative, ref bool nan, ref bool outside, ref bool invariants)
     {
         if (state.Tick < 0) invariants = true;
         int maxFleetId = 0;
@@ -389,15 +399,19 @@ internal static class Program
         var convoyIds = state.PendingPairs.Count > 0 ? new HashSet<int>() : null;
         var stationRefs = new HashSet<int>();
         for (int i = 0; i < state.Stations.Count; i++) stationRefs.Add(state.Stations[i].Id);
+        var shipIds = new HashSet<int>();
         foreach (FleetRecord fleet in state.Fleets)
         {
             if (fleet.Id <= prevFleetId || fleet.Ships.Count == 0 || fleet.NextBattleTick < 0) invariants = true;
             prevFleetId = fleet.Id;
             if (fleet.Id > maxFleetId) maxFleetId = fleet.Id;
             fleetIds?.Add(fleet.Id);
-            if (fleet.TargetStationId < 0 || fleet.LastOrderTick < 0) invariants = true;
+            if (fleet.TargetStationId < 0 || fleet.LastOrderTick < 0 || fleet.StateTicks < 0 || fleet.RetreatTicks < 0 || fleet.LastResupplyEventTick < 0) invariants = true;
             if (fleet.TargetStationId > 0 && !stationRefs.Contains(fleet.TargetStationId)) invariants = true;
+            if (!stationRefs.Contains(fleet.HomeStationId)) invariants = true;
+            if (!Enum.IsDefined(typeof(FleetKind), fleet.Kind) || !Enum.IsDefined(typeof(FleetState), fleet.State)) invariants = true;
             if (!FactionModel.IsKnown(fleet.FactionId)) invariants = true;
+            if (float.IsNaN(fleet.PatrolCenter.X) || float.IsNaN(fleet.PatrolCenter.Y) || fleet.PatrolCenter.Length > maxR) outside = true;
             if (float.IsNaN(fleet.Position.X) || float.IsNaN(fleet.Position.Y) || fleet.Position.Length > maxR) outside = true;
             if (fleet.TargetPosition.HasValue)
             {
@@ -409,11 +423,9 @@ internal static class Program
             {
                 if (ship.Id <= prevShipId) invariants = true;
                 prevShipId = ship.Id;
+                if (!shipIds.Add(ship.Id)) invariants = true;
                 if (ship.Id > maxShipId) maxShipId = ship.Id;
-                CheckValue(ship.HealthFraction, ref negative, ref nan); CheckValue(ship.Supplies, ref negative, ref nan); CheckValue(ship.Ammo, ref negative, ref nan); CheckValue(ship.Fuel, ref negative, ref nan); CheckValue(ship.Energy, ref negative, ref nan);
-                if (ship.HealthFraction > 1f) negative = true;
-                if (float.IsNaN(ship.Position.X) || float.IsNaN(ship.Position.Y) || ship.Position.Length > maxR) outside = true;
-                foreach (float v in ship.Cargo.Values) CheckValue(v, ref negative, ref nan);
+                CheckShip(ship, maxR, ref negative, ref nan, ref outside, ref invariants);
             }
         }
         int prevConvoyId = int.MinValue;
@@ -423,6 +435,11 @@ internal static class Program
             prevConvoyId = convoy.Id;
             if (convoy.Id > maxConvoyId) maxConvoyId = convoy.Id;
             convoyIds?.Add(convoy.Id);
+            if (convoy.StateTicks < 0 || convoy.NextBattleTick < 0) invariants = true;
+            if (!stationRefs.Contains(convoy.FromStationId) || !stationRefs.Contains(convoy.ToStationId)) invariants = true;
+            if (!Enum.IsDefined(typeof(ConvoyKind), convoy.Kind) || !Enum.IsDefined(typeof(ConvoyState), convoy.State)) invariants = true;
+            if (convoy.Kind == ConvoyKind.Mining && !fieldIds.Contains(convoy.FieldId)) invariants = true;
+            if (!FactionModel.IsKnown(convoy.FactionId)) invariants = true;
             if (float.IsNaN(convoy.Position.X) || float.IsNaN(convoy.Position.Y) || convoy.Position.Length > maxR) outside = true;
             foreach (float v in convoy.Cargo.Values) CheckValue(v, ref negative, ref nan);
             int prevShipId = int.MinValue;
@@ -430,10 +447,9 @@ internal static class Program
             {
                 if (ship.Id <= prevShipId) invariants = true;
                 prevShipId = ship.Id;
+                if (!shipIds.Add(ship.Id)) invariants = true;
                 if (ship.Id > maxShipId) maxShipId = ship.Id;
-                CheckValue(ship.HealthFraction, ref negative, ref nan); CheckValue(ship.Supplies, ref negative, ref nan); CheckValue(ship.Ammo, ref negative, ref nan); CheckValue(ship.Fuel, ref negative, ref nan); CheckValue(ship.Energy, ref negative, ref nan);
-                if (float.IsNaN(ship.Position.X) || float.IsNaN(ship.Position.Y) || ship.Position.Length > maxR) outside = true;
-                foreach (float v in ship.Cargo.Values) CheckValue(v, ref negative, ref nan);
+                CheckShip(ship, maxR, ref negative, ref nan, ref outside, ref invariants);
             }
         }
         int prevStationId = int.MinValue;
@@ -443,8 +459,12 @@ internal static class Program
             prevStationId = station.Id;
             if (station.Id > maxStationId) maxStationId = station.Id;
             CheckValue(station.Health, ref negative, ref nan);
+            if (station.Health > 1f) invariants = true;
             if (float.IsNaN(station.Defense) || float.IsInfinity(station.Defense) || station.Defense <= 0f) invariants = true;
-            if (station.DestroyedAtTick < 0 || (station.DestroyedAtTick > 0 && station.Health > 0f)) invariants = true;
+            if (!Enum.IsDefined(typeof(StrategicPointKind), station.Kind)) invariants = true;
+            if (float.IsNaN(station.RadiusMeters) || float.IsInfinity(station.RadiusMeters) || station.RadiusMeters <= 0f) invariants = true;
+            if (station.LastProductionTick < 0) invariants = true;
+            if (station.DestroyedAtTick < 0 || station.DestroyedAtTick > state.Tick || (station.DestroyedAtTick > 0 && station.Health > 0f)) invariants = true;
             if (!FactionModel.IsKnown(station.FactionId)) invariants = true;
             if (float.IsNaN(station.Position.X) || float.IsNaN(station.Position.Y) || station.Position.Length > maxR) outside = true;
             foreach (float v in station.Inventory.Values) CheckValue(v, ref negative, ref nan);
@@ -459,7 +479,10 @@ internal static class Program
         for (int i = 0; i < state.Events.Count; i++)
         {
             StrategyEvent ev = state.Events[i];
-            if (ev.Id <= prevEventId || ev.Tick < 0) invariants = true;
+            if (ev.Id <= prevEventId || ev.Tick < 0 || ev.Tick > state.Tick) invariants = true;
+            if (ev.Summary == null || !Enum.IsDefined(typeof(StrategyEventKind), ev.Kind)) invariants = true;
+            if (ev.FactionA != -1 && !FactionModel.IsKnown(ev.FactionA)) invariants = true;
+            if (ev.FactionB != -1 && !FactionModel.IsKnown(ev.FactionB)) invariants = true;
             prevEventId = ev.Id;
             if (ev.Id > maxEventId) maxEventId = ev.Id;
         }
@@ -474,9 +497,14 @@ internal static class Program
         {
             StrategyTuning tuning = state.Tuning;
             if (state.War.Stats.MaxFullControlTicks > tuning.FullControlResettleTicks) invariants = true;
+            if (state.War.WinnerFactionId != -1 && state.War.WinnerFactionId != 0 && state.War.WinnerFactionId != 1) invariants = true;
+            if (state.War.CapitulatedTick < 0 || state.War.LastBattleTick < 0 || state.War.LastNewsId < 0) invariants = true;
+            if (state.War.ControlBelowTicksA < 0 || state.War.ControlBelowTicksB < 0 || state.War.MotherShipsLostA < 0 || state.War.MotherShipsLostB < 0) invariants = true;
             if (state.War.WinnerFactionId != -1 && state.War.CapitulatedTick < tuning.MinCapitulationTick) invariants = true;
             if (state.War.WinnerFactionId != -1 && state.War.Stats.Capitulations != 1) invariants = true;
             if (state.War.WinnerFactionId == -1 && state.War.Stats.Capitulations != 0) invariants = true;
+            WarStats ws = state.War.Stats;
+            if (ws.Battles < 0 || ws.StationsDestroyed < 0 || ws.StationsBuilt < 0 || ws.StationsCaptured < 0 || ws.SectorCaptures < 0 || ws.SectorResettles < 0 || ws.PlayerThreatDispatches < 0 || ws.MotherShipsLost < 0 || ws.Capitulations < 0) invariants = true;
             if (state.War.News.Count > WarState.NewsCapacity) invariants = true;
             long prevNewsId = 0;
             long maxNewsId = 0;
@@ -492,14 +520,29 @@ internal static class Program
             {
                 if (!FactionModel.IsKnown(kv.Key) || float.IsNaN(kv.Value) || float.IsInfinity(kv.Value) || kv.Value < FactionModel.ReputationMin || kv.Value > FactionModel.ReputationMax) invariants = true;
             }
+            for (int f = 0; f <= 5; f++)
+            {
+                if (!state.Factions.Reputation.ContainsKey(f)) invariants = true;
+            }
+            var sectorKeys = new HashSet<long>();
             for (int i = 0; i < state.Sectors.Count; i++)
             {
                 SectorState sector = state.Sectors[i];
                 if (float.IsNaN(sector.ControlA) || float.IsNaN(sector.ControlB) || sector.ControlA < 0f || sector.ControlA > 100f || sector.ControlB < 0f || sector.ControlB > 100f || sector.ControlA + sector.ControlB > 100.5f) invariants = true;
-                if (sector.FullControlTicks < 0 || sector.OwnerSinceTick < 0) invariants = true;
-                if (sector.OwnerFactionId != -1 && sector.OwnerFactionId != 0 && sector.OwnerFactionId != 1) invariants = true;
-                else if (!float.IsNaN(sector.ControlA) && !float.IsNaN(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) invariants = true;
+                if (sector.FullControlTicks < 0 || sector.OwnerSinceTick < 0 || sector.LastBattleTick < 0) invariants = true;
+                if (sector.OwnerFactionId != FactionModel.Neutral && !FactionModel.IsKnown(sector.OwnerFactionId)) invariants = true;
+                else if ((sector.OwnerFactionId == FactionModel.Neutral || sector.OwnerFactionId == FactionModel.CoalitionA || sector.OwnerFactionId == FactionModel.CoalitionB)
+                    && !float.IsNaN(sector.ControlA) && !float.IsNaN(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) invariants = true;
+                long key = ((long)sector.Q << 32) ^ (uint)sector.R;
+                if (!sectorKeys.Add(key) || !worldSectorKeys.Contains(key)) invariants = true;
+                if (i > 0)
+                {
+                    SectorState prev = state.Sectors[i - 1];
+                    int cmp = prev.Q != sector.Q ? prev.Q.CompareTo(sector.Q) : prev.R.CompareTo(sector.R);
+                    if (cmp >= 0) invariants = true;
+                }
             }
+            if (sectorKeys.Count != worldSectorKeys.Count) invariants = true;
         }
         string? prevPair = null;
         for (int i = 0; i < state.PendingPairs.Count; i++)
@@ -514,6 +557,19 @@ internal static class Program
             if (string.CompareOrdinal(left, right) >= 0) invariants = true;
             if (!PendingUnitExists(left, fleetIds, convoyIds) || !PendingUnitExists(right, fleetIds, convoyIds)) invariants = true;
         }
+    }
+
+    private static void CheckShip(ShipRecord ship, float maxR, ref bool negative, ref bool nan, ref bool outside, ref bool invariants)
+    {
+        if (string.IsNullOrWhiteSpace(ship.BlueprintId) || !FactionModel.IsKnown(ship.FactionId)
+            || !Enum.IsDefined(typeof(ShipRole), ship.Role) || !Enum.IsDefined(typeof(ShipClass), ship.Class)) invariants = true;
+        if (ship.StateBytesVersion < 0 || ship.StateBytesVersion > 2) invariants = true;
+        if (float.IsNaN(ship.RotationRadians) || float.IsInfinity(ship.RotationRadians)) invariants = true;
+        if (ship.Crew < 0) invariants = true;
+        CheckValue(ship.HealthFraction, ref negative, ref nan); CheckValue(ship.Supplies, ref negative, ref nan); CheckValue(ship.Ammo, ref negative, ref nan); CheckValue(ship.Fuel, ref negative, ref nan); CheckValue(ship.Energy, ref negative, ref nan);
+        if (ship.HealthFraction > 1f) negative = true;
+        if (float.IsNaN(ship.Position.X) || float.IsNaN(ship.Position.Y) || ship.Position.Length > maxR) outside = true;
+        foreach (float v in ship.Cargo.Values) CheckValue(v, ref negative, ref nan);
     }
 
     private static bool PendingUnitExists(string key, HashSet<int>? fleetIds, HashSet<int>? convoyIds)

@@ -36,6 +36,7 @@ internal sealed class AsteroidFieldLod
     private readonly List<Vector2> _humanShips = new List<Vector2>(4);
     private readonly List<Candidate> _candidates = new List<Candidate>(32);
     private readonly List<(int FieldId, int RockIndex)> _toRemove = new List<(int, int)>();
+    private readonly HashSet<(int FieldId, int RockIndex)> _destroyedRocks = new HashSet<(int, int)>();
     private bool _initialized;
     private bool _worldBound;
     private ulong _worldSeed;
@@ -50,6 +51,23 @@ internal sealed class AsteroidFieldLod
     private int _totalRemoved;
 
     public int ActiveCount => _active.Count;
+
+    /// <summary>Called when a game starts/loads: destroyed rocks of a previous visit are back in the loaded world.</summary>
+    public void OnGameStarting()
+    {
+        _destroyedRocks.Clear();
+        _active.Clear();
+        _layouts.Clear();
+        _candidates.Clear();
+        _toRemove.Clear();
+        _worldBound = false;
+        _initialized = false;
+        _settledLogged = false;
+        _lastTickSeconds = -1000.0;
+        _lastLogSeconds = -1000.0;
+        _spawnedSinceLog = 0;
+        _removedSinceLog = 0;
+    }
 
     public void Tick(GameRoot game, GlobalWarSaveState state)
     {
@@ -85,7 +103,23 @@ internal sealed class AsteroidFieldLod
             _worldBound = true;
             _worldSeed = state.Seed;
             _worldRadius = state.WorldRadiusMeters;
+            foreach (KeyValuePair<(int FieldId, int RockIndex), Ship> pair in _active)
+            {
+                Ship old = pair.Value;
+                try
+                {
+                    if (old != null && old.ExistsInSim(sim))
+                    {
+                        sim.Ships.Remove(old, dispose: true, handleLostShip: false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ModEntry.LogOnce("WORLD asteroids reset remove error: " + ex.GetType().Name + ": " + ex.Message);
+                }
+            }
             _active.Clear();
+            _destroyedRocks.Clear();
             _layouts.Clear();
             _rules.Clear();
             _candidates.Clear();
@@ -102,12 +136,15 @@ internal sealed class AsteroidFieldLod
             try
             {
                 AdoptExisting(sim, state);
+                _initialized = true;
             }
             catch (Exception ex)
             {
+                // Retry adoption on the next tick instead of marking the world initialized with
+                // stale/orphaned tagged rocks still in the sim.
                 ModEntry.LogOnce("WORLD asteroids adopt error: " + ex.GetType().Name + ": " + ex.Message);
+                return;
             }
-            _initialized = true;
         }
         double now = sim.LogicalTime.Seconds;
         if (now - _lastTickSeconds < TickIntervalSeconds)
@@ -142,6 +179,9 @@ internal sealed class AsteroidFieldLod
                 Ship ship = pair.Value;
                 if (!ship.ExistsInSim(sim))
                 {
+                    // Destroyed in a battle/mined: remember the slot so the rock does not respawn
+                    // 0.25 s later at the same layout position (until a new game/load resets it).
+                    _destroyedRocks.Add(pair.Key);
                     toRemove.Add(pair.Key);
                     continue;
                 }
@@ -188,7 +228,7 @@ internal sealed class AsteroidFieldLod
                     {
                         continue;
                     }
-                    if (_active.ContainsKey((field.Id, spec.Index)))
+                    if (_active.ContainsKey((field.Id, spec.Index)) || _destroyedRocks.Contains((field.Id, spec.Index)))
                     {
                         continue;
                     }
@@ -198,7 +238,7 @@ internal sealed class AsteroidFieldLod
                     {
                         continue;
                     }
-                    if (humanShips.Count > 0 && MinDistance(pos, humanShips) < spec.SpawnRadiusMeters + ShipSafetyMarginMeters)
+                    if (IsBlockedByShip(sim, pos, spec.SpawnRadiusMeters))
                     {
                         continue;
                     }
@@ -247,6 +287,12 @@ internal sealed class AsteroidFieldLod
 
     private bool SpawnRock(SimRoot sim, Candidate candidate)
     {
+        // Re-check occupancy right before spawning: another ship/rock of this batch may have
+        // appeared after candidate collection, and force-snapping onto a ship is not allowed.
+        if (IsBlockedByShip(sim, candidate.Position, candidate.Spec.SpawnRadiusMeters))
+        {
+            return false;
+        }
         GeneratedShipDoodadRules? rule = ResolveRule(candidate.Spec.RuleId);
         if (rule == null)
         {
@@ -281,15 +327,80 @@ internal sealed class AsteroidFieldLod
             }
             return false;
         }
-        // SpawnAt shifts the ship via ShipSpawner.GetSpawnLocation/SeparateCircles; the layout
-        // already guarantees non-overlap, so snap to the exact layout position and refresh the
-        // spatial index.
+        // The candidate position was verified free of ships; snap to the exact layout point so the
+        // rock matches the deterministic layout (layout itself guarantees rock-rock spacing).
         ship.WorldCenter = candidate.Position;
         sim.Ships.RefreshShipPosition(ship);
         _active[(candidate.Field.Id, candidate.Spec.Index)] = ship;
         _spawnedSinceLog++;
         _totalSpawned++;
         return true;
+    }
+
+    /// <summary>
+    /// True when a non-asteroid ship (player, NPC fleet, station) is closer to the slot than its
+    /// bounding radius + rock spawn radius + safety margin. Other LOD rocks are skipped here: their
+    /// mutual spacing is guaranteed by AsteroidFieldLayout.
+    /// </summary>
+    private static bool IsBlockedByShip(SimRoot sim, Vector2 pos, float rockRadiusMeters)
+    {
+        foreach (Ship other in sim.Ships)
+        {
+            if (other == null || other.IsDisposed)
+            {
+                continue;
+            }
+            try
+            {
+                if (other.Rules != null && other.Rules.IsAsteroid)
+                {
+                    continue;
+                }
+                Vector2 c = other.WorldCenter;
+                float dx = c.X - pos.X;
+                float dy = c.Y - pos.Y;
+                float minDist = rockRadiusMeters + ShipSafetyMarginMeters + (float)other.WorldBoundingRadius;
+                if (dx * dx + dy * dy < minDist * minDist)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                // A disposed ship is not an obstacle.
+            }
+        }
+        return false;
+    }
+
+    private static bool IsBlockedByShipExcept(SimRoot sim, Vector2 pos, float rockRadiusMeters, Ship self)
+    {
+        foreach (Ship other in sim.Ships)
+        {
+            if (ReferenceEquals(other, self) || other == null || other.IsDisposed)
+            {
+                continue;
+            }
+            try
+            {
+                if (other.Rules != null && other.Rules.IsAsteroid)
+                {
+                    continue;
+                }
+                Vector2 c = other.WorldCenter;
+                float dx = c.X - pos.X;
+                float dy = c.Y - pos.Y;
+                float minDist = rockRadiusMeters + ShipSafetyMarginMeters + (float)other.WorldBoundingRadius;
+                if (dx * dx + dy * dy < minDist * minDist)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return false;
     }
 
     private GeneratedShipDoodadRules? ResolveRule(string ruleId)
@@ -349,14 +460,22 @@ internal sealed class AsteroidFieldLod
                     continue;
                 }
                 var key = (fieldId, rockIndex);
-                if (_active.ContainsKey(key))
+                if (_active.TryGetValue(key, out Ship? activeShip))
                 {
+                    if (ReferenceEquals(activeShip, ship))
+                    {
+                        // Retry after an exception mid-adopt: this rock was already adopted by
+                        // this same ship, so keep it instead of treating it as stale.
+                        adoptedThisShip = true;
+                        break;
+                    }
                     // Duplicate tagged ship: keep the first adopted one; the extra tagged copy is
                     // a stale LOD rock and is removed below so it cannot duplicate the layout.
                     continue;
                 }
                 var layoutPos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
-                if ((ship.WorldCenter - layoutPos).Length > 0.01f)
+                if ((ship.WorldCenter - layoutPos).Length > 0.01f
+                    && !IsBlockedByShipExcept(sim, layoutPos, spec.SpawnRadiusMeters, ship))
                 {
                     ship.WorldCenter = layoutPos;
                     sim.Ships.RefreshShipPosition(ship);

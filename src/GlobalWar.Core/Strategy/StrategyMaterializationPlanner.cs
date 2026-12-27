@@ -17,7 +17,10 @@ public sealed class PlannerRecord
     public int Id { get; set; }
     public WorldVector2 Position { get; set; }
     public int ShipCount { get; set; }
+    /// <summary>High-priority eviction protection (CoalitionA): not evicted by the ship budget.</summary>
     public bool IsCritical { get; set; }
+    /// <summary>Unit is part of an active pending real-battle pair: never dematerialized, materialized out-of-radius/over-budget.</summary>
+    public bool IsPendingPair { get; set; }
 }
 
 public sealed class MaterializationPlan
@@ -99,6 +102,8 @@ public static class MaterializationPlanner
         }
 
         // 1. Dematerialize pinned records beyond the exit radius (hysteresis).
+        // Critical records (units in an active pending battle pair) are never dematerialized out
+        // from under the real-battle contract: the pair must keep both sides materialized.
         var keptPinned = new List<PlannerRecord>();
         var dematKeys = new HashSet<long>();
         foreach (PlannerRecord r in recordsSorted)
@@ -106,6 +111,11 @@ public static class MaterializationPlanner
             long key = Key(r.Kind, r.Id);
             if (!pinned.Contains(key))
             {
+                continue;
+            }
+            if (r.IsPendingPair)
+            {
+                keptPinned.Add(r);
                 continue;
             }
             if (!anchors.Any() || distances[key] > dematerializeRadiusMeters)
@@ -148,7 +158,7 @@ public static class MaterializationPlanner
                     break;
                 }
                 long key = Key(r.Kind, r.Id);
-                if (r.IsCritical)
+                if (r.IsCritical || r.IsPendingPair)
                 {
                     continue;
                 }
@@ -162,6 +172,11 @@ public static class MaterializationPlanner
         plan.PinnedShipsAfter = pinnedShips;
 
         // 3. Materialize unpinned records inside the enter radius, whole records only, budget in ships.
+        // Pending-pair records are prioritized and may be materialized outside the enter radius and
+        // over budget up to StrategyConstants.CriticalOverBudgetShips, so the other side of a
+        // pinned-vs-unpinned contact always gets real ships (no permanent pending deadlock).
+        // IsCritical (CoalitionA) does NOT bypass the enter radius or the budget here: it only
+        // protects already-pinned CoalitionA records from eviction in step 2.
         var candidates = new List<PlannerRecord>();
         foreach (PlannerRecord r in recordsSorted)
         {
@@ -171,13 +186,21 @@ public static class MaterializationPlanner
             {
                 continue;
             }
-            if (anchors.Any() && distances[key] <= materializeRadiusMeters && r.ShipCount > 0)
+            if (r.ShipCount <= 0)
+            {
+                continue;
+            }
+            if (r.IsPendingPair || (anchors.Any() && distances[key] <= materializeRadiusMeters))
             {
                 candidates.Add(r);
             }
         }
         candidates.Sort((a, b) =>
         {
+            if (a.IsPendingPair != b.IsPendingPair)
+            {
+                return a.IsPendingPair ? -1 : 1;
+            }
             long ka = Key(a.Kind, a.Id);
             long kb = Key(b.Kind, b.Id);
             int d = distances[ka].CompareTo(distances[kb]);
@@ -192,7 +215,15 @@ public static class MaterializationPlanner
         {
             if (total + r.ShipCount > shipBudget)
             {
-                continue;
+                if (!r.IsPendingPair)
+                {
+                    continue;
+                }
+                int overBudget = total + r.ShipCount - shipBudget;
+                if (overBudget > StrategyConstants.CriticalOverBudgetShips)
+                {
+                    continue;
+                }
             }
             total += r.ShipCount;
             plan.ToMaterialize.Add(r);

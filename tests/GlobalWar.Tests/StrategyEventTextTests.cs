@@ -12,6 +12,7 @@ public class StrategyEventTextTests
         return StrategyEventText.Format(ev, kind => kind switch
         {
             StrategyEventKind.BattleResolved => "{0}|{1}|{2}|{3}",
+            StrategyEventKind.RealBattleResolved => "{0}|{1}|{2}|{3}",
             StrategyEventKind.BattlePendingReal => "{0}|{1}|{2}",
             _ => "{0}|{1}"
         }, faction => "F" + faction);
@@ -31,6 +32,14 @@ public class StrategyEventTextTests
         Assert.Equal("F-1|?|?|42", FormatInline(ev));
         var negative = new StrategyEvent { Kind = StrategyEventKind.BattleResolved, Tick = 7, Summary = "winner= lostA=-1 lostB=x" };
         Assert.Equal("F-1|?|?|7", FormatInline(negative));
+    }
+
+    [Fact]
+    public void Format_RealBattleResolved_UsesWinnerFactionAndLosses()
+    {
+        var ev = new StrategyEvent { Kind = StrategyEventKind.RealBattleResolved, Tick = 500, Summary = "real-battle tick=500 winner=1 lostA=2 lostB=4" };
+        Assert.Equal("F1|2|4|500", FormatInline(ev));
+        Assert.Equal("RealBattleResolved", StrategyEventText.KindSuffix(ev));
     }
 
     [Fact]

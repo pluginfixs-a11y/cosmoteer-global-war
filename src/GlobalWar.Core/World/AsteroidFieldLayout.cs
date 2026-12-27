@@ -59,7 +59,7 @@ public static class AsteroidFieldLayout
     public const float SmallSpawnRadiusMeters = 15f;
     public const float MediumSpawnRadiusMeters = 20f;
     public const float LargeSpawnRadiusMeters = 29f;
-    public const float GiantSpawnRadiusMeters = 120f;
+    public const float GiantSpawnRadiusMeters = 160f;
 
     private const ulong LayoutSalt = 0xD6E8FEB86659FD93UL;
     private const ulong FieldIndexSalt = 0x9E3779B97F4A7C15UL;
@@ -105,7 +105,51 @@ public static class AsteroidFieldLayout
 
         int outerCount = (int)Math.Floor(OuterShare * count);
         var specs = new List<AsteroidRockSpec>(count + GiantMax);
-        var accepted = new List<AsteroidRockSpec>(count);
+        var accepted = new List<AsteroidRockSpec>(count + GiantMax);
+
+        // Giant slots are placed first (inner 0.05..0.20 R) and take part in overlap checks, so
+        // regular rocks never spawn inside a giant megaroid (radius 160 m, vanilla doodad_megaroid_l).
+        int giantCount = rng.NextInt(GiantMin, GiantMax + 1);
+        for (int g = 0; g < giantCount; g++)
+        {
+            bool placedGiant = false;
+            for (int attempt = 0; attempt < MaxPlacementAttempts; attempt++)
+            {
+                float giantAngle = rng.NextAngle();
+                float giantNorm = rng.NextFloat(0.05f, 0.2f);
+                float distance = radius * giantNorm;
+                float ox = MathF.Cos(giantAngle) * distance;
+                float oy = MathF.Sin(giantAngle) * distance;
+                if (OverlapsAny(accepted, ox, oy, GiantSpawnRadiusMeters))
+                {
+                    continue;
+                }
+                float giantRotation = rng.NextAngle();
+                bool giantOre = rng.Chance(ExtraOreChance);
+                var giantSpec = new AsteroidRockSpec
+                {
+                    Index = specs.Count,
+                    OffsetX = ox,
+                    OffsetY = oy,
+                    RotationRadians = giantRotation,
+                    Kind = AsteroidRockKind.Giant,
+                    IsOre = giantOre,
+                    OreName = giantOre ? ore : "",
+                    RuleId = "cosmoteer.megaroid_l",
+                    SpawnRadiusMeters = GiantSpawnRadiusMeters,
+                    IsGiant = true
+                };
+                accepted.Add(giantSpec);
+                specs.Add(giantSpec);
+                placedGiant = true;
+                break;
+            }
+            if (!placedGiant)
+            {
+                continue;
+            }
+        }
+
         for (int i = 0; i < count; i++)
         {
             bool outer = i < outerCount;
@@ -162,29 +206,6 @@ public static class AsteroidFieldLayout
             };
             accepted.Add(spec);
             specs.Add(spec);
-        }
-
-        int giantCount = rng.NextInt(GiantMin, GiantMax + 1);
-        for (int g = 0; g < giantCount; g++)
-        {
-            float giantAngle = rng.NextAngle();
-            float giantNorm = rng.NextFloat(0.05f, 0.2f);
-            float giantRotation = rng.NextAngle();
-            float distance = radius * giantNorm;
-            bool giantOre = rng.Chance(ExtraOreChance);
-            specs.Add(new AsteroidRockSpec
-            {
-                Index = specs.Count,
-                OffsetX = MathF.Cos(giantAngle) * distance,
-                OffsetY = MathF.Sin(giantAngle) * distance,
-                RotationRadians = giantRotation,
-                Kind = AsteroidRockKind.Giant,
-                IsOre = giantOre,
-                OreName = giantOre ? ore : "",
-                RuleId = "cosmoteer.megaroid_l",
-                SpawnRadiusMeters = GiantSpawnRadiusMeters,
-                IsGiant = true
-            });
         }
         return specs;
     }
@@ -320,7 +341,6 @@ public static class AsteroidFieldLayout
             for (int j = 0; j < rocks.Count; j++)
             {
                 AsteroidRockSpec spec = rocks[j];
-                if (spec.IsGiant) continue;
                 float dx = field.Position.X + spec.OffsetX - position.X;
                 float dy = field.Position.Y + spec.OffsetY - position.Y;
                 float dist = MathF.Sqrt(dx * dx + dy * dy);
@@ -366,7 +386,7 @@ public static class AsteroidFieldLayout
         for (int i = 0; i < rocks.Count; i++)
         {
             AsteroidRockSpec spec = rocks[i];
-            if (spec.IsGiant || spec.Index != rockIndex)
+            if (spec.Index != rockIndex)
             {
                 continue;
             }

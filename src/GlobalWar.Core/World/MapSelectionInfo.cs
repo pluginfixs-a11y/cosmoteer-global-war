@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
 
 namespace GlobalWar.Core.World;
@@ -228,7 +229,7 @@ public sealed class MapSelectionInfo
 
     private static SectorClass ClassifyStrategySector(SectorState sector)
     {
-        if (sector.OwnerFactionId == 0 || sector.OwnerFactionId == 1)
+        if (sector.OwnerFactionId >= 0 && FactionModel.IsKnown(sector.OwnerFactionId))
         {
             return SectorClass.Controlled;
         }

@@ -126,6 +126,7 @@ GlobalWar
 		EventsTitle = "Сводка"
 		EventsEmpty = "Событий пока нет"
 		EventBattleResolved = "Автобой: победа ({0}), потери {1} и {2} (тик {3})"
+		EventRealBattleResolved = "Реальный бой: победа ({0}), потери {1} и {2} (тик {3})"
 		EventBattlePendingReal = "Бой перешёл в реальный ({0} против {1}, тик {2})"
 		EventFleetDestroyed = "Флот уничтожен ({0}, тик {1})"
 		EventConvoyRaided = "Конвой разграблен ({0}, тик {1})"

@@ -131,19 +131,16 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     public void PrepareStrategySaveCache()
     {
         // Called on the main thread from the TrySaveAsAsync prefix right before Task.Run.
-        // A serialization failure must not abort the save path: keep the last valid cached StateJson.
+        // Fail closed: never write the previous snapshot over the player's save when the current
+        // state fails validation/serialization; the save must abort instead.
         try
         {
             _strategy.RebuildCache(State);
         }
         catch (Exception ex)
         {
-            ModEntry.Log("STRAT cache keep previous: " + ex.GetType().Name + ": " + ex.Message);
-            if (string.IsNullOrEmpty(_strategy.CachedStateJson))
-            {
-                // No previous valid snapshot exists: fail the save instead of writing an empty strategy.
-                throw;
-            }
+            ModEntry.Log("STRAT cache fail (save aborted): " + ex.GetType().Name + ": " + ex.Message);
+            throw;
         }
     }
 
@@ -237,7 +234,17 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         {
             return true;
         }
-        return mpInput is MPUpdateShipInput || mpInput is MPUpdatePaintInput || mpInput is MPNewShipInput;
+        if (mpInput is MPUpdateShipInput || mpInput is MPUpdatePaintInput)
+        {
+            return true;
+        }
+        // Stage 13 scope: spawning a ship through MPNewShipInput is allowed only in single player
+        // (editor/repair); in multiplayer any client could otherwise spawn any faction anywhere.
+        if (mpInput is MPNewShipInput)
+        {
+            return Game?.NetManager == null || !Game.NetManager.IsMultiplayer;
+        }
+        return false;
     }
 
     private void RepairLegacySimMode()
@@ -301,6 +308,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         {
             WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
         }
+        _asteroidLod.OnGameStarting();
         _strategy.OnGameStarting(Game, State, loaded);
         _radar.OnGameStarting(Game, State, loaded);
         if (Game.Sim != null)

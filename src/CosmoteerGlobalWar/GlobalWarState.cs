@@ -178,6 +178,7 @@ public static class GlobalWarStateRules
 
     public static void ValidateStrategy(StrategyState strategy, ulong seed, WorldModel world, List<string> errors)
     {
+        int before = errors.Count;
         if (strategy.Version != 1) errors.Add("strategy.version must be 1, got " + strategy.Version);
         if (strategy.Seed != seed) errors.Add("strategy.seed does not match state.seed");
         if (strategy.Tick < 0) errors.Add("strategy.tick must be >= 0");
@@ -190,15 +191,16 @@ public static class GlobalWarStateRules
         if (strategy.Factions == null) errors.Add("strategy.factions is null");
         if (strategy.War == null) errors.Add("strategy.war is null");
         if (strategy.Tuning == null) errors.Add("strategy.tuning is null");
-        if (errors.Count > 0)
+        if (errors.Count > before)
         {
             return;
         }
         StrategyTuning tuning = strategy.Tuning;
+        float maxR = world.RadiusMeters * StrategyInitializer.MaxPositionFraction + 1f;
+        float eventMaxR = world.RadiusMeters + HexSectors.HexRadiusMetersFor(world.RadiusMeters) + 1f;
         ValidateTuning(tuning, errors);
         ValidateFactions(strategy.Factions, errors);
-        ValidateWar(strategy.War, errors);
-        float maxR = world.RadiusMeters * StrategyInitializer.MaxPositionFraction + 1f;
+        ValidateWar(strategy.War, errors, eventMaxR);
         var pointIds = new HashSet<int>();
         for (int i = 0; i < world.StrategicPoints.Count; i++)
         {
@@ -214,6 +216,9 @@ public static class GlobalWarStateRules
             if (station.Id > maxStationId) maxStationId = station.Id;
             if (i > 0 && strategy.Stations[i - 1] != null && strategy.Stations[i - 1].Id >= station.Id) errors.Add("strategy.stations not sorted by id at " + station.Id);
             if (station.StrategicPointId.HasValue && !pointIds.Contains(station.StrategicPointId.Value)) errors.Add("strategy.stations[" + station.Id + "] unknown strategicPointId " + station.StrategicPointId.Value);
+            if (!Enum.IsDefined(typeof(StrategicPointKind), station.Kind)) errors.Add("strategy.stations[" + station.Id + "] invalid kind " + (int)station.Kind);
+            if (!Finite(station.RadiusMeters) || station.RadiusMeters <= 0f) errors.Add("strategy.stations[" + station.Id + "].radiusMeters invalid");
+            if (station.LastProductionTick < 0) errors.Add("strategy.stations[" + station.Id + "] negative lastProductionTick");
             if (!FiniteNonNegative(station.Health)) errors.Add("strategy.stations[" + station.Id + "].health invalid");
             if (!FactionModel.IsKnown(station.FactionId)) errors.Add("strategy.stations[" + station.Id + "] unknown factionId " + station.FactionId);
             if (!Finite(station.Defense) || station.Defense <= 0f) errors.Add("strategy.stations[" + station.Id + "].defense invalid");
@@ -234,6 +239,7 @@ public static class GlobalWarStateRules
             if (fleet.Id > maxFleetId) maxFleetId = fleet.Id;
             if (i > 0 && strategy.Fleets[i - 1] != null && strategy.Fleets[i - 1].Id >= fleet.Id) errors.Add("strategy.fleets not sorted by id at " + fleet.Id);
             if (!ValidPosition(fleet.Position, maxR)) errors.Add("strategy.fleets[" + fleet.Id + "] position outside 0.9R");
+            if (!ValidPosition(fleet.PatrolCenter, maxR)) errors.Add("strategy.fleets[" + fleet.Id + "] patrolCenter outside 0.9R");
             if (fleet.TargetPosition.HasValue && !ValidPosition(fleet.TargetPosition.Value, maxR)) errors.Add("strategy.fleets[" + fleet.Id + "] target outside 0.9R");
             if (!stationIds.Contains(fleet.HomeStationId)) errors.Add("strategy.fleets[" + fleet.Id + "] unknown homeStationId " + fleet.HomeStationId);
             if (fleet.Ships == null) { errors.Add("strategy.fleets[" + fleet.Id + "].ships is null"); continue; }
@@ -300,6 +306,10 @@ public static class GlobalWarStateRules
             if (ev == null) { errors.Add("strategy.events[" + i + "] is null"); continue; }
             if (ev.Tick < 0) errors.Add("strategy.events[" + ev.Id + "] negative tick");
             if (!Enum.IsDefined(typeof(StrategyEventKind), ev.Kind)) errors.Add("strategy.events[" + ev.Id + "] invalid kind " + (int)ev.Kind);
+            if (ev.Summary == null) errors.Add("strategy.events[" + ev.Id + "] null summary");
+            if (!ValidPosition(ev.Position, eventMaxR)) errors.Add("strategy.events[" + ev.Id + "] position outside world");
+            if (ev.FactionA != -1 && !FactionModel.IsKnown(ev.FactionA)) errors.Add("strategy.events[" + ev.Id + "] unknown factionA " + ev.FactionA);
+            if (ev.FactionB != -1 && !FactionModel.IsKnown(ev.FactionB)) errors.Add("strategy.events[" + ev.Id + "] unknown factionB " + ev.FactionB);
             if (ev.Id <= 0 || ev.Id <= prevEventId) errors.Add("strategy.events not strictly increasing at " + ev.Id);
             if (strategy.LastEventId < ev.Id) errors.Add("strategy.lastEventId " + strategy.LastEventId + " < event id " + ev.Id);
             prevEventId = ev.Id;
@@ -313,13 +323,15 @@ public static class GlobalWarStateRules
             SectorState sector = strategy.Sectors[i];
             if (sector == null) { errors.Add("strategy.sectors[" + i + "] is null"); continue; }
             if (sector.BattleCount < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative battleCount");
+            if (sector.LastBattleTick < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative lastBattleTick");
             if (!Finite(sector.ControlA) || sector.ControlA < 0f || sector.ControlA > 100f) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] controlA invalid");
             if (!Finite(sector.ControlB) || sector.ControlB < 0f || sector.ControlB > 100f) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] controlB invalid");
             if (Finite(sector.ControlA) && Finite(sector.ControlB) && sector.ControlA + sector.ControlB > 100.5f) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] control sum exceeds 100");
             if (sector.FullControlTicks < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative fullControlTicks");
             if (sector.OwnerSinceTick < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative ownerSinceTick");
-            if (sector.OwnerFactionId != -1 && sector.OwnerFactionId != 0 && sector.OwnerFactionId != 1) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] invalid ownerFactionId " + sector.OwnerFactionId);
-            else if (Finite(sector.ControlA) && Finite(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] owner does not match control");
+            if (sector.OwnerFactionId != FactionModel.Neutral && !FactionModel.IsKnown(sector.OwnerFactionId)) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] invalid ownerFactionId " + sector.OwnerFactionId);
+            else if ((sector.OwnerFactionId == FactionModel.Neutral || sector.OwnerFactionId == FactionModel.CoalitionA || sector.OwnerFactionId == FactionModel.CoalitionB)
+                && Finite(sector.ControlA) && Finite(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] owner does not match control");
             if (i > 0 && strategy.Sectors[i - 1] != null)
             {
                 SectorState prev = strategy.Sectors[i - 1];
@@ -327,6 +339,21 @@ public static class GlobalWarStateRules
                 if (cmp >= 0) errors.Add("strategy.sectors not sorted at " + sector.Q + "," + sector.R);
             }
         }
+        var worldSectorKeys = new HashSet<long>();
+        for (int i = 0; i < world.Sectors.Count; i++)
+        {
+            worldSectorKeys.Add(SectorKey(world.Sectors[i].Q, world.Sectors[i].R));
+        }
+        var strategySectorKeys = new HashSet<long>();
+        for (int i = 0; i < strategy.Sectors.Count; i++)
+        {
+            SectorState sector = strategy.Sectors[i];
+            if (sector == null) continue;
+            long key = SectorKey(sector.Q, sector.R);
+            strategySectorKeys.Add(key);
+            if (!worldSectorKeys.Contains(key)) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] missing in world");
+        }
+        if (strategySectorKeys.Count != worldSectorKeys.Count) errors.Add("strategy.sectors count does not match world");
         if (strategy.NextFleetId <= 0 || strategy.NextConvoyId <= 0 || strategy.NextStationId <= 0 || strategy.NextShipId <= 0)
         {
             errors.Add("strategy.next*Id must be positive");
@@ -365,6 +392,7 @@ public static class GlobalWarStateRules
             if (!FiniteNonNegative(ship.HealthFraction) || ship.HealthFraction > 1f) errors.Add("strategy ship " + ship.Id + " healthFraction invalid");
             if (ship.Crew < 0) errors.Add("strategy ship " + ship.Id + " negative crew");
             if (!FiniteNonNegative(ship.Supplies) || !FiniteNonNegative(ship.Ammo) || !FiniteNonNegative(ship.Fuel) || !FiniteNonNegative(ship.Energy)) errors.Add("strategy ship " + ship.Id + " negative supplies");
+            if (!Finite(ship.RotationRadians)) errors.Add("strategy ship " + ship.Id + " rotation not finite");
             if (!ValidPosition(ship.Position, maxR)) errors.Add("strategy ship " + ship.Id + " position outside 0.9R");
             if (ship.Cargo == null || !ValidCargo(ship.Cargo)) errors.Add("strategy ship " + ship.Id + " cargo has negative/NaN");
         }
@@ -493,7 +521,12 @@ public static class GlobalWarStateRules
         }
     }
 
-    private static void ValidateWar(WarState war, List<string> errors)
+    private static long SectorKey(int q, int r)
+    {
+        return ((long)q << 32) ^ (uint)r;
+    }
+
+    private static void ValidateWar(WarState war, List<string> errors, float eventMaxR)
     {
         if (war.News == null)
         {
@@ -526,6 +559,9 @@ public static class GlobalWarStateRules
             if (news.Tick < 0) errors.Add("strategy.war.news[" + news.Id + "] negative tick");
             if (!Enum.IsDefined(typeof(WarNewsKind), news.Kind)) errors.Add("strategy.war.news[" + news.Id + "] invalid kind");
             if (news.Summary == null) errors.Add("strategy.war.news[" + news.Id + "] null summary");
+            if (!ValidPosition(news.Position, eventMaxR)) errors.Add("strategy.war.news[" + news.Id + "] position outside world");
+            if (news.FactionA != -1 && !FactionModel.IsKnown(news.FactionA)) errors.Add("strategy.war.news[" + news.Id + "] unknown factionA " + news.FactionA);
+            if (news.FactionB != -1 && !FactionModel.IsKnown(news.FactionB)) errors.Add("strategy.war.news[" + news.Id + "] unknown factionB " + news.FactionB);
         }
         if (war.LastNewsId < maxNewsId) errors.Add("strategy.war.lastNewsId < max news id");
         WarStats s = war.Stats;

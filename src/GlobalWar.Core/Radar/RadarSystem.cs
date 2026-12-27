@@ -649,6 +649,7 @@ public sealed class RadarSystem
             RadarEntity enemy = entities[i];
             if (enemy == null || !enemy.IsAlive) continue;
             if (enemy.Kind == RadarTargetKind.Wreck) continue;
+            if (enemy.IsAbstract) continue;
             if (!RadarGeometry.IsHostile(observer.FactionId, enemy.FactionId, hostile)) continue;
             // Any active enemy radar emits, including the default 5 km cabin radar (0 blocks): it can
             // illuminate/detect but cannot lock (no radar slots below).

@@ -82,7 +82,8 @@ public class AsteroidFieldLayoutTests
         foreach (AsteroidFieldRecord field in World().AsteroidFields)
         {
             List<AsteroidRockSpec> rocks = AsteroidFieldLayout.Generate(Seed, field);
-            var regular = rocks.Where(r => !r.IsGiant).ToList();
+            // All pairs (regular and giant) must respect rock-rock spacing: giants are part of the same layout.
+            var regular = rocks;
             var seen = new HashSet<int>();
             foreach (AsteroidRockSpec rock in rocks)
             {
@@ -279,10 +280,12 @@ public class AsteroidFieldLayoutTests
         Assert.False(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, target.Index, new WorldVector2(layoutPos.X + 600f, layoutPos.Y), 500f, out _));
         Assert.False(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id + 999, target.Index, layoutPos, 500f, out _));
         Assert.False(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, 9999, layoutPos, 500f, out _));
-        // A Giant slot is not adoptable/spawnable in 005.
+        // Giant slots participate in layout matching (materialization in LOD remains stage 7.6).
         AsteroidRockSpec giant = AsteroidFieldLayout.Generate(Seed, field).First(r => r.IsGiant);
         var giantPos = new WorldVector2(field.Position.X + giant.OffsetX, field.Position.Y + giant.OffsetY);
-        Assert.False(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, giant.Index, giantPos, 500f, out _));
+        Assert.True(AsteroidFieldLayout.TryMatchTaggedRock(Seed, world.AsteroidFields, field.Id, giant.Index, giantPos, 500f, out AsteroidRockSpec? giantMatched));
+        Assert.True(giantMatched!.IsGiant);
+        Assert.Equal(160f, AsteroidFieldLayout.GiantSpawnRadiusMeters);
     }
 
     [Fact]

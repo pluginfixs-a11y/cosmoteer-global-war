@@ -68,6 +68,8 @@ public sealed class RadarEntity
     public float StaticRangeMeters { get; set; }
     public bool IsAlive { get; set; } = true;
     public bool IsObserverOwn { get; set; }
+    /// <summary>Abstract strategic record (far Fleet/Convoy without a physical ship): contact only, never an RWR source.</summary>
+    public bool IsAbstract { get; set; }
 }
 
 public sealed class RadarContact

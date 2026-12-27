@@ -305,8 +305,18 @@ public static class WarSystem
             FleetRecord fleet = state.Fleets[i];
             // Materialized (pinned) records carry live ships, including the player's adopted ships:
             // keep them as-is so the player's progress survives the sandbox transition (O-8).
+            // War orders (hunt/siege) are still dropped for the loser's pinned fleets so a
+            // materialized hunter cannot keep chasing the player after capitulation.
             if (StrategySim.IsPinned(fleet.Ships))
             {
+                if (fleet.FactionId == loserFaction)
+                {
+                    fleet.State = FleetState.Patrol;
+                    fleet.TargetPosition = null;
+                    fleet.TargetStationId = 0;
+                    fleet.HuntPlayer = false;
+                    fleet.LastOrderTick = 0;
+                }
                 continue;
             }
             if (fleet.FactionId == loserFaction)

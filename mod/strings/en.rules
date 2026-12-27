@@ -126,6 +126,7 @@ GlobalWar
 		EventsTitle = "Summary"
 		EventsEmpty = "No events yet"
 		EventBattleResolved = "Auto-battle: {0} wins, losses {1} and {2} (tick {3})"
+		EventRealBattleResolved = "Real battle: {0} wins, losses {1} and {2} (tick {3})"
 		EventBattlePendingReal = "Battle turned real ({0} vs {1}, tick {2})"
 		EventFleetDestroyed = "Fleet destroyed ({0}, tick {1})"
 		EventConvoyRaided = "Convoy raided ({0}, tick {1})"

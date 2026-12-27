@@ -554,9 +554,17 @@ internal sealed class WarMapGui : DialogBase
             }
             if (_inspectorDirty)
             {
-                _inspectorDirty = false;
                 var sw = Stopwatch.StartNew();
-                RebuildInspector();
+                try
+                {
+                    RebuildInspector();
+                    _inspectorDirty = false;
+                }
+                catch (Exception ex)
+                {
+                    // Keep the dirty flag for the next logical frame, but do not crash the map frame.
+                    ModEntry.LogOnce("WORLD map inspector error: " + ex.GetType().Name + ": " + ex.Message);
+                }
                 sw.Stop();
                 LogSlow("inspector", sw.Elapsed.TotalMilliseconds, "lines=" + _inspectorScroll.Children.Count.ToString(CultureInfo.InvariantCulture));
             }
@@ -1375,10 +1383,19 @@ internal sealed class WarMapGui : DialogBase
     private string FormatStrategyEvent(StrategyEvent ev)
     {
         // Pure formatting/argument logic lives in Core (StrategyEventText) and is unit-tested.
-        return StrategyEventText.Format(
-            ev,
-            kind => L(KeyPrefix + "Event" + kind),
-            FactionDisplayName);
+        // A malformed event/string must never take the whole inspector down.
+        try
+        {
+            return StrategyEventText.Format(
+                ev,
+                kind => L(KeyPrefix + "Event" + kind),
+                FactionDisplayName);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("WORLD map event format error: " + ex.GetType().Name + ": " + ex.Message);
+            return ev.Kind.ToString();
+        }
     }
 
     private string FactionDisplayName(int factionId)
@@ -1995,6 +2012,41 @@ internal sealed class WarMapGui : DialogBase
         return x;
     }
 
+    private static void SectorFactionColors(int faction, out Color fill, out Color edge)
+    {
+        switch (faction)
+        {
+            case 0:
+                fill = new Color(0.20f, 0.44f, 0.82f, 0.32f);
+                edge = new Color(0.36f, 0.62f, 0.98f, 0.52f);
+                return;
+            case 1:
+                fill = new Color(0.80f, 0.27f, 0.26f, 0.32f);
+                edge = new Color(0.98f, 0.46f, 0.42f, 0.52f);
+                return;
+            case 2:
+                fill = new Color(0.78f, 0.50f, 0.20f, 0.30f);
+                edge = new Color(0.96f, 0.68f, 0.34f, 0.50f);
+                return;
+            case 3:
+                fill = new Color(0.30f, 0.62f, 0.38f, 0.30f);
+                edge = new Color(0.48f, 0.82f, 0.56f, 0.50f);
+                return;
+            case 4:
+                fill = new Color(0.22f, 0.58f, 0.62f, 0.30f);
+                edge = new Color(0.38f, 0.78f, 0.82f, 0.50f);
+                return;
+            case 5:
+                fill = new Color(0.50f, 0.36f, 0.72f, 0.30f);
+                edge = new Color(0.70f, 0.54f, 0.92f, 0.50f);
+                return;
+            default:
+                fill = new Color(0.36f, 0.42f, 0.44f, 0.22f);
+                edge = new Color(0.52f, 0.60f, 0.62f, 0.36f);
+                return;
+        }
+    }
+
     private static void AddSector(Func<WorldVector2, Vector2> toScreen, HexSectorState sector, float hexRadius, List<Quad> quads, SectorState? live = null)
     {
         Color fill;
@@ -2010,7 +2062,7 @@ internal sealed class WarMapGui : DialogBase
             int faction;
             if (live != null)
             {
-                if (live.OwnerFactionId == 0 || live.OwnerFactionId == 1)
+                if (live.OwnerFactionId >= 0 && live.OwnerFactionId <= 5)
                 {
                     sectorClass = SectorClass.Controlled;
                     faction = live.OwnerFactionId;
@@ -2031,16 +2083,7 @@ internal sealed class WarMapGui : DialogBase
             }
             if (sectorClass == SectorClass.Controlled)
             {
-                if (faction == 0)
-                {
-                    fill = new Color(0.20f, 0.44f, 0.82f, 0.32f);
-                    edge = new Color(0.36f, 0.62f, 0.98f, 0.52f);
-                }
-                else
-                {
-                    fill = new Color(0.80f, 0.27f, 0.26f, 0.32f);
-                    edge = new Color(0.98f, 0.46f, 0.42f, 0.52f);
-                }
+                SectorFactionColors(faction, out fill, out edge);
             }
             else if (sectorClass == SectorClass.Contested)
             {

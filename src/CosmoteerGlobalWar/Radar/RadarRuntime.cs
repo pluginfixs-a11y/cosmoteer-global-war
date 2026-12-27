@@ -51,7 +51,9 @@ internal sealed class RadarRuntime
     private readonly Dictionary<string, RadarEntity> _shipEntities = new Dictionary<string, RadarEntity>(StringComparer.Ordinal);
     private readonly HashSet<string> _seenShipKeys = new HashSet<string>(StringComparer.Ordinal);
     private readonly HashSet<string> _liveRecordKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> _seenRecordKeys = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> _pruneShipKeys = new List<string>();
+    private readonly List<string> _pruneRecordKeys = new List<string>();
     private readonly List<(RadarEntity Entity, int[] ShipIds)> _farRecords = new List<(RadarEntity, int[])>();
     private StrategyState? _farStrategy;
     private long _farTick = -1;
@@ -433,6 +435,7 @@ internal sealed class RadarRuntime
         float bestCameraDistance = float.MaxValue;
         _seenShipKeys.Clear();
         _liveRecordKeys.Clear();
+        bool bestActive = false;
         foreach (Ship ship in sim.Ships)
         {
             if (ship == null) continue;
@@ -531,14 +534,16 @@ internal sealed class RadarRuntime
                 int blocks = scan.RadarBlocks;
                 float clarity = blocks > 0 ? RadarGeometry.ModeClarityFactor(mode, Cfg) : Cfg.CabinClarity;
                 float camDist = (pos - camera).LengthSquared;
-                int baseline = Cfg.RangeForBlocks(blocks) > 0 ? (int)(Cfg.RangeForBlocks(blocks) * 1000f) : 0;
-                int bestBaseline = bestBlocks >= 0 ? (int)(Cfg.RangeForBlocks(bestBlocks) * 1000f) : -1;
-                bool better = blocks > bestBlocks
-                    || (blocks == bestBlocks && clarity > bestClarity + 1e-4f)
-                    || (blocks == bestBlocks && Math.Abs(clarity - bestClarity) <= 1e-4f && camDist < bestCameraDistance - 1f)
-                    || (blocks == bestBlocks && Math.Abs(clarity - bestClarity) <= 1e-4f && Math.Abs(camDist - bestCameraDistance) <= 1f && string.CompareOrdinal(key, bestKey) < 0);
+                bool candidateActive = !passive;
+                bool better = candidateActive != bestActive
+                    ? candidateActive
+                    : blocks > bestBlocks
+                        || (blocks == bestBlocks && clarity > bestClarity + 1e-4f)
+                        || (blocks == bestBlocks && Math.Abs(clarity - bestClarity) <= 1e-4f && camDist < bestCameraDistance - 1f)
+                        || (blocks == bestBlocks && Math.Abs(clarity - bestClarity) <= 1e-4f && Math.Abs(camDist - bestCameraDistance) <= 1f && string.CompareOrdinal(key, bestKey) < 0);
                 if (better)
                 {
+                    bestActive = candidateActive;
                     bestBlocks = blocks;
                     bestClarity = clarity;
                     bestCameraDistance = camDist;
@@ -548,7 +553,8 @@ internal sealed class RadarRuntime
             }
         }
 
-        // Drop cached entities of ships that left Sim (dematerialized/destroyed) without scanning every tick.
+        // Drop cached entities/caches of ships that left Sim (dematerialized/destroyed) without
+        // scanning every tick; bounds _scanCache/_modes/_passive growth over long sessions.
         if (_shipEntities.Count > _seenShipKeys.Count + 64)
         {
             _pruneShipKeys.Clear();
@@ -556,7 +562,14 @@ internal sealed class RadarRuntime
             {
                 if (!_seenShipKeys.Contains(cachedKey)) _pruneShipKeys.Add(cachedKey);
             }
-            for (int i = 0; i < _pruneShipKeys.Count; i++) _shipEntities.Remove(_pruneShipKeys[i]);
+            for (int i = 0; i < _pruneShipKeys.Count; i++)
+            {
+                string gone = _pruneShipKeys[i];
+                _shipEntities.Remove(gone);
+                _scanCache.Remove(gone);
+                _modes.Remove(gone);
+                _passive.Remove(gone);
+            }
         }
 
         // Far strategic records not represented by a live ship entity in this tick.
@@ -847,6 +860,7 @@ internal sealed class RadarRuntime
         float step = _farLastTime >= 0.0 ? (float)(time - _farLastTime) : dt;
         _farLastTime = time;
         _farRecords.Clear();
+        _seenRecordKeys.Clear();
         foreach (FleetRecord fleet in strategy.Fleets)
         {
             // A fleet record without ships is a phantom (would emit a hostile radar picture / RWR).
@@ -854,6 +868,7 @@ internal sealed class RadarRuntime
             float power = AutoBattle.RawStrength(fleet.Ships);
             float signal = Cfg.RecordSignal(power);
             string key = "fleet:" + fleet.Id.ToString(CultureInfo.InvariantCulture);
+            _seenRecordKeys.Add(key);
             WorldVector2 pos = new WorldVector2(fleet.Position.X, fleet.Position.Y);
             WorldVector2 vel = EstimateRecordVelocity(key, pos, fleet.Ships, time, step);
             float heading = fleet.Ships[0].RotationRadians;
@@ -877,7 +892,8 @@ internal sealed class RadarRuntime
                 Active = true,
                 IsStation = false,
                 IsAlive = true,
-                IsObserverOwn = false
+                IsObserverOwn = false,
+                IsAbstract = true
             }, ids));
         }
         foreach (ConvoyRecord convoy in strategy.Convoys)
@@ -887,6 +903,7 @@ internal sealed class RadarRuntime
             float power = AutoBattle.RawStrength(convoy.Ships);
             float signal = Cfg.RecordSignal(power);
             string key = "convoy:" + convoy.Id.ToString(CultureInfo.InvariantCulture);
+            _seenRecordKeys.Add(key);
             WorldVector2 pos = new WorldVector2(convoy.Position.X, convoy.Position.Y);
             WorldVector2 vel = EstimateRecordVelocity(key, pos, convoy.Ships, time, step);
             float heading = convoy.Ships[0].RotationRadians;
@@ -910,8 +927,18 @@ internal sealed class RadarRuntime
                 Active = true,
                 IsStation = false,
                 IsAlive = true,
-                IsObserverOwn = false
+                IsObserverOwn = false,
+                IsAbstract = true
             }, ids));
+        }
+        if (_recordPositions.Count > _seenRecordKeys.Count + 64)
+        {
+            _pruneRecordKeys.Clear();
+            foreach (string cachedKey in _recordPositions.Keys)
+            {
+                if (!_seenRecordKeys.Contains(cachedKey)) _pruneRecordKeys.Add(cachedKey);
+            }
+            for (int i = 0; i < _pruneRecordKeys.Count; i++) _recordPositions.Remove(_pruneRecordKeys[i]);
         }
     }
 

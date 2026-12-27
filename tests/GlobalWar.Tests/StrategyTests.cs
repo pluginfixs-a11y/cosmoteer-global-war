@@ -364,6 +364,45 @@ public class StrategyTests
     }
 
     [Fact]
+    public void Initializer_ExtraStationsAndPirateBases_RespectFieldAndBodyClearances()
+    {
+        foreach (ulong seed in new ulong[] { Seed, 123456789UL, 1234UL })
+        {
+            WorldModel world = WorldGenerator.Generate(seed, Radius);
+            StrategyState state = StrategyInitializer.Create(seed, Radius, world);
+            float maxR = Radius * StrategyInitializer.MaxPositionFraction + 1f;
+            foreach (StationRecord station in state.Stations)
+            {
+                Assert.True(station.Position.Length <= maxR);
+                if (station.FactionId == 2)
+                {
+                    Assert.Equal(StrategicPointKind.Base, station.Kind);
+                    foreach (AsteroidFieldRecord field in world.AsteroidFields)
+                    {
+                        Assert.True(field.Position.DistanceTo(station.Position) >= field.RadiusMeters + 1500f - 0.5f,
+                            "pirate base inside field at seed " + seed);
+                    }
+                    continue;
+                }
+                if (station.StrategicPointId != null)
+                {
+                    continue;
+                }
+                foreach (CelestialBody body in world.CelestialBodies)
+                {
+                    Assert.True(body.Position.DistanceTo(station.Position) >= body.RadiusMeters + 3000f - 0.5f,
+                        "extra station near body at seed " + seed);
+                }
+                foreach (AsteroidFieldRecord field in world.AsteroidFields)
+                {
+                    Assert.True(field.Position.DistanceTo(station.Position) >= field.RadiusMeters + 4000f - 0.5f,
+                        "extra station inside field at seed " + seed);
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void MaterializationPlanner_NegativeShipCount_Throws()
     {
         var records = new List<PlannerRecord>
@@ -372,6 +411,105 @@ public class StrategyTests
         };
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             MaterializationPlanner.Plan(records, Array.Empty<long>(), new List<WorldVector2> { new WorldVector2(0f, 0f) }));
+    }
+
+    [Fact]
+    public void PairKey_CanonicalOrder_AndParser()
+    {
+        Assert.Equal("F10:F2", StrategySim.PairKeyFor(StrategyRecordKind.Fleet, 2, StrategyRecordKind.Fleet, 10));
+        Assert.Equal("C10001:F1", StrategySim.PairKeyFor(StrategyRecordKind.Fleet, 1, StrategyRecordKind.Convoy, 10001));
+        Assert.True(StrategySim.TryParsePairKey("F10:F2", out StrategyRecordKind ka, out int ia, out StrategyRecordKind kb, out int ib));
+        Assert.Equal(StrategyRecordKind.Fleet, ka);
+        Assert.Equal(10, ia);
+        Assert.Equal(StrategyRecordKind.Fleet, kb);
+        Assert.Equal(2, ib);
+        Assert.False(StrategySim.TryParsePairKey("F2:F10", out _, out _, out _, out _));
+        Assert.False(StrategySim.TryParsePairKey("X1:F2", out _, out _, out _, out _));
+        Assert.False(StrategySim.TryParsePairKey("F0:F2", out _, out _, out _, out _));
+        Assert.False(StrategySim.TryParsePairKey("F1", out _, out _, out _, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StrategySim.PairKeyFor((StrategyRecordKind)7, 1, StrategyRecordKind.Fleet, 2));
+    }
+
+    [Fact]
+    public void ResolveRealBattle_UpdatesPendingCooldownEventWarTerritory()
+    {
+        StrategyState state = NewState();
+        FleetRecord a = state.Fleets.First(f => f.FactionId == 0 && f.Kind == FleetKind.Medium);
+        FleetRecord b = state.Fleets.First(f => f.FactionId == 1 && f.Kind == FleetKind.Medium);
+        string pair = StrategySim.PairKeyFor(StrategyRecordKind.Fleet, a.Id, StrategyRecordKind.Fleet, b.Id);
+        state.PendingPairs.Add(pair);
+        int battlesBefore = state.War.Stats.Battles;
+        long tick = state.Tick + 10;
+        Assert.True(StrategySim.ResolveRealBattle(state, World.Value, StrategyRecordKind.Fleet, a.Id,
+            StrategyRecordKind.Fleet, b.Id, 0, tick, lostA: 1, lostB: 3));
+        Assert.Empty(state.PendingPairs);
+        Assert.Equal(tick + StrategyConstants.RealBattleCooldownTicks, a.NextBattleTick);
+        Assert.Equal(tick + StrategyConstants.RealBattleCooldownTicks, b.NextBattleTick);
+        StrategyEvent ev = Assert.Single(state.Events, e => e.Kind == StrategyEventKind.RealBattleResolved);
+        Assert.Contains("winner=0", ev.Summary);
+        Assert.Contains("lostA=1", ev.Summary);
+        Assert.Contains("lostB=3", ev.Summary);
+        Assert.Equal(battlesBefore + 1, state.War.Stats.Battles);
+        // Guard: unknown winner / same pair again (units still exist, but wrong winner) does not mutate.
+        long beforeNext = a.NextBattleTick;
+        Assert.False(StrategySim.ResolveRealBattle(state, World.Value, StrategyRecordKind.Fleet, a.Id,
+            StrategyRecordKind.Fleet, b.Id, 5, tick + 1, 0, 0));
+        Assert.Equal(beforeNext, a.NextBattleTick);
+        Assert.False(StrategySim.ResolveRealBattle(state, World.Value, StrategyRecordKind.Fleet, a.Id,
+            StrategyRecordKind.Fleet, b.Id, 0, -1, 0, 0));
+        Assert.False(StrategySim.ResolveRealBattle(state, World.Value, StrategyRecordKind.Fleet, a.Id,
+            StrategyRecordKind.Fleet, b.Id, 0, tick, -1, 0));
+        Assert.False(StrategySim.ResolveRealBattle(state, World.Value, StrategyRecordKind.Fleet, a.Id,
+            StrategyRecordKind.Fleet, b.Id, 0, tick, 0, -1));
+        Assert.False(StrategySim.ResolveRealBattle(null!, World.Value, StrategyRecordKind.Fleet, a.Id,
+            StrategyRecordKind.Fleet, b.Id, 0, tick, 0, 0));
+        Assert.False(StrategySim.ResolveRealBattle(state, null!, StrategyRecordKind.Fleet, a.Id,
+            StrategyRecordKind.Fleet, b.Id, 0, tick, 0, 0));
+        Assert.False(StrategySim.ResolveRealBattle(state, World.Value, StrategyRecordKind.Fleet, 999999,
+            StrategyRecordKind.Fleet, b.Id, 0, tick, 0, 0));
+    }
+
+    [Fact]
+    public void Plan_CriticalPendingRecord_OutsideRadiusAndOverBudget_Materializes()
+    {
+        var anchors = new List<WorldVector2> { new WorldVector2(0f, 0f) };
+        var records = new List<PlannerRecord>
+        {
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 1, Position = new WorldVector2(400_000f, 0f), ShipCount = 4, IsPendingPair = true }
+        };
+        MaterializationPlan plan = MaterializationPlanner.Plan(records, Array.Empty<long>(), anchors, shipBudget: 2);
+        Assert.Contains(plan.ToMaterialize, r => r.Id == 1);
+
+        var pinnedCritical = new List<PlannerRecord>
+        {
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 2, Position = new WorldVector2(400_000f, 0f), ShipCount = 4, IsPendingPair = true }
+        };
+        MaterializationPlan keep = MaterializationPlanner.Plan(pinnedCritical,
+            new[] { MaterializationPlanner.Key(StrategyRecordKind.Fleet, 2) }, anchors, shipBudget: 100);
+        Assert.Empty(keep.ToDematerialize);
+        Assert.Empty(keep.ToMaterialize);
+    }
+
+    [Fact]
+    public void Plan_CriticalOverBudget_CappedAtCriticalOverBudgetShips()
+    {
+        var anchors = new List<WorldVector2> { new WorldVector2(0f, 0f) };
+        var records = new List<PlannerRecord>
+        {
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 1, Position = new WorldVector2(0f, 0f), ShipCount = 200, IsPendingPair = false },
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 2, Position = new WorldVector2(0f, 0f), ShipCount = 120, IsPendingPair = true }
+        };
+        MaterializationPlan plan = MaterializationPlanner.Plan(records, Array.Empty<long>(), anchors, shipBudget: 100);
+        // Fleet 1 (non-pending 200) does not fit; fleet 2 is pending: 120 <= 100 + 100 cap -> fits.
+        Assert.DoesNotContain(plan.ToMaterialize, r => r.Id == 1);
+        Assert.Contains(plan.ToMaterialize, r => r.Id == 2);
+
+        var tooBig = new List<PlannerRecord>
+        {
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 3, Position = new WorldVector2(0f, 0f), ShipCount = 250, IsPendingPair = true }
+        };
+        MaterializationPlan capped = MaterializationPlanner.Plan(tooBig, Array.Empty<long>(), anchors, shipBudget: 100);
+        Assert.DoesNotContain(capped.ToMaterialize, r => r.Id == 3);
     }
 
     private static string NormalizedHash(StrategyState state)
@@ -625,7 +763,8 @@ public class StrategyTests
         FleetRecord a = AddFleet(state, 1, 0, new WorldVector2(1000f, 1000f));
         FleetRecord b = AddFleet(state, 2, 1, new WorldVector2(2000f, 1000f));
         StrategySim.Tick(state, Context(new WorldVector2(0f, 0f)));
-        Assert.Contains(state.Events, e => e.Kind == StrategyEventKind.BattlePendingReal);
+        StrategyEvent pending = Assert.Single(state.Events, e => e.Kind == StrategyEventKind.BattlePendingReal);
+        Assert.Contains("pair=" + StrategySim.PairKeyFor(StrategyRecordKind.Fleet, a.Id, StrategyRecordKind.Fleet, b.Id), pending.Summary);
         Assert.Single(state.PendingPairs);
         b.Position = new WorldVector2(100_000f, 100_000f);
         b.PatrolCenter = b.Position;
@@ -653,7 +792,7 @@ public class StrategyTests
     }
 
     [Fact]
-    public void NotifyShipLost_CleansPendingPairs_AndUsesStateTick()
+    public void NotifyShipLost_CleansPendingPairs_AndUsesPassedTick()
     {
         var state = new StrategyState { Version = 1, Seed = Seed };
         FleetRecord a = AddFleet(state, 1, 0, new WorldVector2(1000f, 1000f));
@@ -664,9 +803,8 @@ public class StrategyTests
         Assert.True(StrategySim.NotifyShipLost(state, a.Ships[0].Id, 50, a.Position));
         Assert.Empty(state.PendingPairs);
         StrategyEvent lost = state.Events.Last(e => e.Kind == StrategyEventKind.ShipLost);
-        Assert.Equal(77, lost.Tick);
-        Assert.Contains("tick=77", lost.Summary);
-        Assert.DoesNotContain("tick=50", lost.Summary);
+        Assert.Equal(50, lost.Tick);
+        Assert.Contains("tick=50", lost.Summary);
     }
 
     [Fact]
@@ -821,10 +959,12 @@ public class StrategyTests
         static string Fmt(StrategyEvent ev) => StrategyEventText.Format(ev, k => k switch
         {
             StrategyEventKind.BattleResolved => "{0}|{1}|{2}|{3}",
+            StrategyEventKind.RealBattleResolved => "{0}|{1}|{2}|{3}",
             StrategyEventKind.BattlePendingReal => "{0}|{1}|{2}",
             _ => "{0}|{1}"
         }, f => "F" + f);
         Assert.Equal("F1|2|0|9", Fmt(new StrategyEvent { Kind = StrategyEventKind.BattleResolved, Tick = 9, Summary = "winner=1 lostA=2 lostB=0" }));
+        Assert.Equal("F0|1|2|15", Fmt(new StrategyEvent { Kind = StrategyEventKind.RealBattleResolved, Tick = 15, Summary = "real-battle tick=15 winner=0 lostA=1 lostB=2" }));
         Assert.Equal("F-1|?|?|9", Fmt(new StrategyEvent { Kind = StrategyEventKind.BattleResolved, Tick = 9, Summary = "" }));
         Assert.Equal("F0|F2|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.BattlePendingReal, FactionA = 0, FactionB = 2, Tick = 5 }));
         Assert.Equal("F0|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.FleetDestroyed, FactionA = 0, Tick = 5 }));

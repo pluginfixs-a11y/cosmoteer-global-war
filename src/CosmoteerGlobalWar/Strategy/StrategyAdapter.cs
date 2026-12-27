@@ -257,7 +257,8 @@ internal static class StrategyAdapter
             {
                 ship.Metadata.PlayerIndex = StrategyFactions.PlayerIndexFor(record.FactionId, record.Class == ShipClass.Civilian);
             }
-            ship.WorldCenter = position;
+            Vector2 spawnPos = AvoidAsteroidOverlap(game.Sim, ship, position);
+            ship.WorldCenter = spawnPos;
             ship.Tags ??= new HashSet<ID<SimObjectSpawner>>();
             ship.Tags.Add(new ID<SimObjectSpawner>(TagFor(record.Id)));
             game.Sim.Ships.Add(ship, giveDefaultCommand: false, reseedShipRand: false);
@@ -280,6 +281,70 @@ internal static class StrategyAdapter
             }
             return null;
         }
+    }
+
+    /// <summary>
+    /// Stage 7 readiness: a materialized NPC ship must not spawn inside an existing LOD asteroid.
+    /// Pushes the desired position out of any overlapping asteroid ships (deterministic by ship order).
+    /// </summary>
+    private static Vector2 AvoidAsteroidOverlap(SimRoot sim, Ship ship, Vector2 desired)
+    {
+        float shipRadius = (float)ship.WorldBoundingRadius;
+        float px = desired.X;
+        float py = desired.Y;
+        bool moved = false;
+        for (int pass = 0; pass < 8; pass++)
+        {
+            bool shifted = false;
+            foreach (Ship other in sim.Ships)
+            {
+                if (other == null || other.IsDisposed)
+                {
+                    continue;
+                }
+                try
+                {
+                    if (other.Rules == null || !other.Rules.IsAsteroid)
+                    {
+                        continue;
+                    }
+                    Vector2 c = other.WorldCenter;
+                    float minDist = shipRadius + (float)other.WorldBoundingRadius + 100f;
+                    float dx = px - c.X;
+                    float dy = py - c.Y;
+                    float distSq = dx * dx + dy * dy;
+                    if (distSq >= minDist * minDist)
+                    {
+                        continue;
+                    }
+                    float dist = MathF.Sqrt(distSq);
+                    if (dist < 0.01f)
+                    {
+                        dx = 1f;
+                        dy = 0f;
+                        dist = 1f;
+                    }
+                    float push = minDist - dist + 1f;
+                    px += dx / dist * push;
+                    py += dy / dist * push;
+                    shifted = true;
+                    moved = true;
+                }
+                catch
+                {
+                    // Ignore a disposed asteroid during the overlap pass.
+                }
+            }
+            if (!shifted)
+            {
+                break;
+            }
+        }
+        if (moved)
+        {
+            ModEntry.LogOnce("STRAT spawn adjusted for asteroid");
+        }
+        return new Vector2(px, py);
     }
 
     public static ShipRecord? FindShipRecord(StrategyState strategy, int shipRecordId, out string owner)

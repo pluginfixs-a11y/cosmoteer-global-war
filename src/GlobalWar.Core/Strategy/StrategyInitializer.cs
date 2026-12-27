@@ -95,7 +95,9 @@ public static class StrategyInitializer
         for (int i = 0; i < PirateBases && i < fieldOrder.Count; i++)
         {
             AsteroidFieldRecord field = world.AsteroidFields[fieldOrder[i]];
-            WorldVector2 pos = ClampToDisk(field.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(3000f, 6000f)), maxR);
+            // Bases sit just outside the rock field (pirates still live in fields with their fleets,
+            // but a base must not coincide with asteroid rocks, bodies, other fields or stations).
+            WorldVector2 pos = SampleBasePosition(rng, field, maxR, state.Stations, world);
             var record = new StationRecord
             {
                 Id = stationId++,
@@ -399,39 +401,94 @@ public static class StrategyInitializer
         };
     }
 
+    private static bool HasStationClearance(WorldVector2 pos, List<StationRecord> existing, WorldModel world, int ownFieldId)
+    {
+        for (int i = 0; i < existing.Count; i++)
+        {
+            if (existing[i].Position.DistanceSquaredTo(pos) < 5000f * 5000f)
+            {
+                return false;
+            }
+        }
+        foreach (CelestialBody body in world.CelestialBodies)
+        {
+            if (body.Position.DistanceTo(pos) < body.RadiusMeters + 3000f)
+            {
+                return false;
+            }
+        }
+        foreach (AsteroidFieldRecord field in world.AsteroidFields)
+        {
+            float gap = field.Id == ownFieldId ? 1500f : 4000f;
+            if (field.Position.DistanceTo(pos) < field.RadiusMeters + gap)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static WorldVector2 SampleBasePosition(SplitMix64 rng, AsteroidFieldRecord field, float maxR, List<StationRecord> existing, WorldModel world)
+    {
+        bool Clear(WorldVector2 pos)
+        {
+            return pos.Length <= maxR && HasStationClearance(pos, existing, world, field.Id);
+        }
+        for (int attempt = 0; attempt < 128; attempt++)
+        {
+            float angle = rng.NextFloat(0f, MathF.PI * 2f);
+            float dist = field.RadiusMeters + rng.NextFloat(1500f, 3500f);
+            WorldVector2 pos = field.Position + WorldVector2.FromPolar(angle, dist);
+            if (Clear(pos))
+            {
+                return pos;
+            }
+        }
+        // Deterministic fallback scan around the field at the required 1500..3500 m gap.
+        float[] offsets = { 1500f, 2500f, 3500f };
+        for (int ring = 0; ring < offsets.Length; ring++)
+        {
+            float dist = field.RadiusMeters + offsets[ring];
+            for (int step = 0; step < 72; step++)
+            {
+                WorldVector2 pos = field.Position + WorldVector2.FromPolar(MathF.PI * 2f * step / 72f, dist);
+                if (Clear(pos))
+                {
+                    return pos;
+                }
+            }
+        }
+        throw new InvalidOperationException("StrategyInitializer: no free pirate base position with required clearances");
+    }
+
     private static WorldVector2 SampleStationPosition(SplitMix64 rng, float radius, float maxR, List<StationRecord> existing, WorldModel world)
     {
-        for (int attempt = 0; attempt < 64; attempt++)
+        bool HasClearance(WorldVector2 pos) => HasStationClearance(pos, existing, world, -1);
+        for (int attempt = 0; attempt < 128; attempt++)
         {
             float angle = rng.NextFloat(0f, MathF.PI * 2f);
             float dist = rng.NextFloat(0.12f, 0.84f) * radius;
             WorldVector2 pos = WorldVector2.FromPolar(angle, dist);
-            bool ok = true;
-            for (int i = 0; i < existing.Count; i++)
-            {
-                if (existing[i].Position.DistanceSquaredTo(pos) < 5000f * 5000f)
-                {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok)
-            {
-                foreach (AsteroidFieldRecord field in world.AsteroidFields)
-                {
-                    if (field.Position.DistanceTo(pos) < field.RadiusMeters + 4000f)
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if (ok)
+            if (HasClearance(pos))
             {
                 return ClampToDisk(pos, maxR);
             }
         }
-        return WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(0.2f, 0.8f) * radius);
+        // Deterministic fallback scan on concentric rings with the same clearances; never return a
+        // bare random point inside a body/field/other station.
+        for (int ring = 0; ring < 24; ring++)
+        {
+            float dist = (0.15f + 0.03f * ring) * radius;
+            for (int step = 0; step < 36; step++)
+            {
+                WorldVector2 pos = WorldVector2.FromPolar(MathF.PI * 2f * step / 36f, dist);
+                if (HasClearance(pos))
+                {
+                    return ClampToDisk(pos, maxR);
+                }
+            }
+        }
+        throw new InvalidOperationException("StrategyInitializer: no free station position with required clearances");
     }
 
     public static WorldVector2 ClampToDisk(WorldVector2 pos, float maxRadius)

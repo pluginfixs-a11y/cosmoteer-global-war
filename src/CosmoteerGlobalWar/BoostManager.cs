@@ -290,6 +290,15 @@ internal static class BoostManager
             }
             ShipBoostState state = GetOrCreate(ship);
             BindDrag(ship, state);
+            if (!double.IsNaN(state.LastNow) && now < state.LastNow)
+            {
+                // Logical time rewound (rollback/load onto an existing ship): never feed a negative
+                // elapsed into phase transitions/Recovery; reset to Idle and restore the turn cap.
+                if (state.Timers.ForceIdle(now))
+                {
+                    SyncPhase(ship, state, now);
+                }
+            }
             state.LastNow = now;
 
             state.Timers.Update(now);
@@ -589,7 +598,7 @@ internal static class BoostManager
         float speed = SpeedOf(ship);
         var loc = ship.Physics.PhysicsWrapper.Location;
         float dist = loc.Length;
-        if (!state.LoggedOver600 && speed > 600f)
+        if (!state.LoggedOver600 && speed > 600f && ship.IsHumanPlayerShip)
         {
             state.LoggedOver600 = true;
             ModEntry.Log("LIMIT SPEED>600 ship=" + ShipId(ship) + " v=" + speed.ToString("0.#") + " phase=" + phase + " maxAbsLinearVelocity=" + ship.Physics.PhysicsWrapper.MaxAbsLinearVelocity);

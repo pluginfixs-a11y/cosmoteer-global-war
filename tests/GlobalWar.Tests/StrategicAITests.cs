@@ -248,4 +248,68 @@ public class StrategicAITests
         Assert.Contains(state.Events, e => e.Kind == StrategyEventKind.PlayerThreat && e.FactionA == 1);
         Assert.True(fleetB.HuntPlayer);
     }
+
+    [Fact]
+    public void AI_HuntPlayer_ClearsOnArrival()
+    {
+        StrategyState state = NewState();
+        state.Tick = 299;
+        AddStation(state, 1, 1, new WorldVector2(0f, 0f));
+        FleetRecord hunter = AddFleet(state, 1, 1, FleetKind.Small, new WorldVector2(0f, 0f), 1);
+        hunter.State = FleetState.Attack;
+        hunter.HuntPlayer = true;
+        hunter.TargetPosition = new WorldVector2(100f, 0f);
+
+        StrategySim.Tick(state, Context());
+
+        Assert.False(hunter.HuntPlayer);
+        Assert.Equal(FleetState.Patrol, hunter.State);
+        Assert.Null(hunter.TargetPosition);
+        Assert.Equal(0, hunter.LastOrderTick);
+    }
+
+    [Fact]
+    public void AI_Defense_DoesNotPullFleetOffActiveSiege()
+    {
+        StrategyState state = NewState();
+        AddStation(state, 1, 0, new WorldVector2(0f, 0f));
+        AddStation(state, 2, 1, new WorldVector2(100_000f, 0f));
+        FleetRecord sieging = AddFleet(state, 1, 0, FleetKind.Large, new WorldVector2(10_000f, 0f), 1);
+        sieging.State = FleetState.Attack;
+        sieging.TargetStationId = 2;
+        sieging.TargetPosition = new WorldVector2(100_000f, 0f);
+        FleetRecord free = AddFleet(state, 3, 0, FleetKind.Small, new WorldVector2(50_000f, 0f), 1);
+        FleetRecord raider = AddFleet(state, 2, 1, FleetKind.Small, new WorldVector2(5_000f, 0f), 2);
+        raider.State = FleetState.Attack;
+        raider.TargetStationId = 1;
+
+        StrategySim.Tick(state, Context());
+
+        Assert.Equal(FleetState.Attack, sieging.State);
+        Assert.Equal(2, sieging.TargetStationId);
+        Assert.Equal(FleetState.EnRoute, free.State);
+        Assert.Equal(0f, free.TargetPosition!.Value.X, 2);
+    }
+
+    [Fact]
+    public void AI_PlayerThreat_PrefersFreeFleetOverSiegingOne()
+    {
+        StrategyState state = NewState();
+        state.Factions.Reputation[0] = FactionModel.HostileThreshold;
+        AddStation(state, 1, 0, new WorldVector2(0f, 0f));
+        AddStation(state, 2, 1, new WorldVector2(100_000f, 0f));
+        FleetRecord sieging = AddFleet(state, 1, 0, FleetKind.Large, new WorldVector2(95_000f, 0f), 1);
+        sieging.State = FleetState.Attack;
+        sieging.TargetStationId = 2;
+        sieging.TargetPosition = new WorldVector2(100_000f, 0f);
+        FleetRecord free = AddFleet(state, 3, 0, FleetKind.Medium, new WorldVector2(300_000f, 0f), 1);
+        var assets = new List<PlayerAssetInfo> { new PlayerAssetInfo { Position = new WorldVector2(99_000f, 0f), Power = 12f } };
+
+        StrategySim.Tick(state, Context(assets));
+
+        Assert.True(free.HuntPlayer);
+        Assert.False(sieging.HuntPlayer);
+        Assert.Equal(FleetState.Attack, sieging.State);
+        Assert.Equal(2, sieging.TargetStationId);
+    }
 }

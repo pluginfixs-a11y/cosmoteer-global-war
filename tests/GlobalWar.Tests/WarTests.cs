@@ -140,6 +140,10 @@ public class WarTests
         StationRecord stationA = AddStation(state, 1, 0, new WorldVector2(0f, 0f));
         AddStation(state, 2, 1, new WorldVector2(200_000f, 0f));
         FleetRecord pinned = AddFleet(state, 1, 0, FleetKind.Large, new WorldVector2(1_000f, 0f), 1, pinned: true);
+        pinned.State = FleetState.Attack;
+        pinned.HuntPlayer = true;
+        pinned.TargetStationId = 2;
+        pinned.TargetPosition = new WorldVector2(150_000f, 0f);
         FleetRecord unpinned = AddFleet(state, 2, 0, FleetKind.Medium, new WorldVector2(2_000f, 0f), 1);
 
         StrategySim.Tick(state, Context());
@@ -148,6 +152,11 @@ public class WarTests
         Assert.Equal(FactionModel.Pirates, stationA.FactionId);
         Assert.Equal(FactionModel.CoalitionA, pinned.FactionId);
         Assert.Equal(FactionModel.CoalitionA, pinned.Ships[0].FactionId);
+        // War orders are dropped even for pinned loser fleets (no post-capitulation hunting/siege).
+        Assert.False(pinned.HuntPlayer);
+        Assert.Equal(FleetState.Patrol, pinned.State);
+        Assert.Equal(0, pinned.TargetStationId);
+        Assert.Null(pinned.TargetPosition);
         Assert.Equal(FactionModel.Pirates, unpinned.FactionId);
         Assert.Equal(FactionModel.Pirates, unpinned.Ships[0].FactionId);
     }
@@ -349,15 +358,10 @@ public class WarTests
             Assert.Contains(key + " =", ru);
             Assert.Contains(key + " =", en);
         }
-        var newKinds = new[]
-        {
-            StrategyEventKind.StationDestroyed, StrategyEventKind.StationBuilt, StrategyEventKind.StationCaptured,
-            StrategyEventKind.SectorCaptured, StrategyEventKind.SectorResettled, StrategyEventKind.Capitulation,
-            StrategyEventKind.MotherShipLost, StrategyEventKind.PlayerThreat, StrategyEventKind.PlayerAction
-        };
+        StrategyEventKind[] allKinds = Enum.GetValues<StrategyEventKind>();
         foreach (string rules in new[] { ru, en })
         {
-            foreach (StrategyEventKind kind in newKinds)
+            foreach (StrategyEventKind kind in allKinds)
             {
                 string key = "Event" + kind;
                 Match m = Regex.Match(rules, "^\\s*" + key + "\\s*=\\s*\"([^\"]*)\"", RegexOptions.Multiline);

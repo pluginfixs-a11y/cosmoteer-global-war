@@ -370,6 +370,19 @@ public class MapSelectionInfoTests
     }
 
     [Fact]
+    public void StrategyOverride_NonCoalitionOwner_IsControlled()
+    {
+        WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
+        HexSectorState sector = world.Sectors.First(s => s.StrategicPointIds.Count > 0);
+        sector.PlayerVisibility = SectorVisibility.Visible;
+        var strategy = new StrategyState { Version = 1, Seed = Seed };
+        strategy.Sectors.Add(new SectorState { Q = sector.Q, R = sector.R, OwnerFactionId = 2, ControlA = 100f, ControlB = 0f });
+        MapSelectionInfo? info = MapSelectionInfo.BuildSectorInfo(world, sector, strategy);
+        Assert.NotNull(info);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescSectorControlled", info!.Description.Key);
+    }
+
+    [Fact]
     public void Builders_RejectNullArguments()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);

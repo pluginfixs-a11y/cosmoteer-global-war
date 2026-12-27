@@ -519,6 +519,56 @@ public class RadarTests
     }
 
     [Fact]
+    public void Rwr_EnemyStationEmits_AbstractFarRecordDoesNot()
+    {
+        var t = new RadarTuning();
+        RadarEntity BuildOwn() => Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        RadarEntity BuildStation() => Ship("tower:1", 1, 10_000f, 0f, 0, RadarMode.Sphere, MathF.PI, signal: 0.8f, station: true, staticRange: 35_000f);
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var entities = new List<RadarEntity> { BuildOwn(), BuildStation() };
+        double time = 0.0;
+        for (int i = 0; i < 90; i++)
+        {
+            time += 0.1;
+            sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = t });
+        }
+        Assert.NotEmpty(obs.Rwr);
+
+        var sysAbstract = new RadarSystem(t);
+        var obsAbstract = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        RadarEntity far = Ship("fleet:9", 1, 10_000f, 0f, 0, RadarMode.Sphere, MathF.PI, signal: 0.8f, station: false);
+        far.IsAbstract = true;
+        var entitiesAbstract = new List<RadarEntity> { BuildOwn(), far };
+        double time2 = 0.0;
+        for (int i = 0; i < 90; i++)
+        {
+            time2 += 0.1;
+            sysAbstract.Step(obsAbstract, new RadarStepContext { Time = time2, Dt = 0.1f, Entities = entitiesAbstract, Tuning = t });
+        }
+        Assert.Empty(obsAbstract.Rwr);
+    }
+
+    [Fact]
+    public void OwnStation_DoesNotCreateContactsOrRwr()
+    {
+        var t = new RadarTuning();
+        RadarEntity ownShip = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        RadarEntity ownStation = Ship("station:1", 0, 10_000f, 0f, 0, RadarMode.Sphere, MathF.PI, signal: 0.8f, station: true, staticRange: 35_000f);
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var entities = new List<RadarEntity> { ownShip, ownStation };
+        double time = 0.0;
+        for (int i = 0; i < 90; i++)
+        {
+            time += 0.1;
+            sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = t });
+        }
+        Assert.Empty(obs.Contacts);
+        Assert.Empty(obs.Rwr);
+    }
+
+    [Fact]
     public void Step_ZeroDt_DoesNotAdvanceOrCreateContacts()
     {
         var sys = new RadarSystem(new RadarTuning());

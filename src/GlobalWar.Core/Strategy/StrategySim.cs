@@ -32,6 +32,7 @@ public static class StrategyConstants
     public const int MinRealShipBudget = 100;
     public const int MaxRealShipBudget = 200;
     public const int RealShipBudget = 200;
+    public const int CriticalOverBudgetShips = MinRealShipBudget;
     public const int EventCapacity = 256;
     public const float LargeSpeed = 70f;
     public const float MediumSpeed = 90f;
@@ -50,6 +51,7 @@ public static class StrategyConstants
     public const int UnloadTicks = 30;
     public const int MiningMaxTicks = 240;
     public const int BattleCooldownTicks = 1800;
+    public const int RealBattleCooldownTicks = 120;
 }
 
 public static class StrategySim
@@ -244,8 +246,17 @@ public static class StrategySim
             {
                 WorldVector2 huntTarget = StrategyInitializer.ClampToDisk(fleet.TargetPosition.Value, maxR);
                 fleet.TargetPosition = huntTarget;
-                MoveToward(fleet.Position, huntTarget, speed, out WorldVector2 huntNext);
+                bool huntArrived = MoveToward(fleet.Position, huntTarget, speed, out WorldVector2 huntNext);
                 fleet.Position = huntNext;
+                if (huntArrived)
+                {
+                    // The player asset that triggered the hunt is a snapshot; once the fleet reaches it
+                    // the order is spent (a new decision tick may dispatch another hunt).
+                    fleet.HuntPlayer = false;
+                    fleet.State = FleetState.Patrol;
+                    fleet.TargetPosition = null;
+                    fleet.LastOrderTick = 0;
+                }
             }
             else
             {
@@ -660,7 +671,7 @@ public static class StrategySim
                             {
                                 WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
                                 AddEvent(state, StrategyEventKind.BattlePendingReal, a.Faction, b.Faction, mid,
-                                    string.Format(CultureInfo.InvariantCulture, "battle-pending tick={0} a={1} b={2}", tick, a.Id, b.Id));
+                                    string.Format(CultureInfo.InvariantCulture, "battle-pending tick={0} a={1} b={2} pair={3}", tick, a.Id, b.Id, pairKey));
                             }
                             continue;
                         }
@@ -732,6 +743,9 @@ public static class StrategySim
             fleet.State = FleetState.Retreat;
             fleet.RetreatTicks = 0;
             fleet.TargetPosition = home != null ? home.Position : fleet.PatrolCenter;
+            fleet.TargetStationId = 0;
+            fleet.HuntPlayer = false;
+            fleet.LastOrderTick = 0;
         }
         else if (unit.Convoy != null)
         {
@@ -955,6 +969,189 @@ public static class StrategySim
         WarSystem.AddNewsAt(state, tick, WarNewsKind.PlayerAction, factionId, -1, pos, summary);
     }
 
+    /// <summary>Canonical pending-pair key ("C12:F3", "F10:F2" by ordinal order of full unit keys).</summary>
+    public static string PairKeyFor(StrategyRecordKind kindA, int idA, StrategyRecordKind kindB, int idB)
+    {
+        string ka = UnitKey(kindA, idA);
+        string kb = UnitKey(kindB, idB);
+        return string.CompareOrdinal(ka, kb) < 0 ? ka + ":" + kb : kb + ":" + ka;
+    }
+
+    public static bool TryParsePairKey(string? pairKey, out StrategyRecordKind kindA, out int idA, out StrategyRecordKind kindB, out int idB)
+    {
+        kindA = StrategyRecordKind.Fleet;
+        kindB = StrategyRecordKind.Fleet;
+        idA = 0;
+        idB = 0;
+        if (string.IsNullOrEmpty(pairKey))
+        {
+            return false;
+        }
+        int colon = pairKey!.IndexOf(':');
+        if (colon <= 1 || colon >= pairKey.Length - 1 || pairKey.IndexOf(':', colon + 1) >= 0)
+        {
+            return false;
+        }
+        if (!TryParseUnitKey(pairKey.Substring(0, colon), out kindA, out idA)
+            || !TryParseUnitKey(pairKey.Substring(colon + 1), out kindB, out idB))
+        {
+            return false;
+        }
+        return string.Equals(pairKey, PairKeyFor(kindA, idA, kindB, idB), StringComparison.Ordinal);
+    }
+
+    private static string UnitKey(StrategyRecordKind kind, int id)
+    {
+        if (kind != StrategyRecordKind.Fleet && kind != StrategyRecordKind.Convoy)
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind), "Unsupported strategy record kind: " + kind);
+        }
+        if (id <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(id), "Record id must be positive");
+        }
+        return (kind == StrategyRecordKind.Fleet ? "F" : "C") + id.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static bool TryParseUnitKey(string key, out StrategyRecordKind kind, out int id)
+    {
+        kind = StrategyRecordKind.Fleet;
+        id = 0;
+        if (key.Length < 2)
+        {
+            return false;
+        }
+        if (key[0] == 'F')
+        {
+            kind = StrategyRecordKind.Fleet;
+        }
+        else if (key[0] == 'C')
+        {
+            kind = StrategyRecordKind.Convoy;
+        }
+        else
+        {
+            return false;
+        }
+        return int.TryParse(key.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0;
+    }
+
+    /// <summary>
+    /// Stage 7 contract: closes a real (materialized) battle between two existing units. Abstract
+    /// losses are not applied here: the caller removes ships via NotifyShipLost AFTER this call
+    /// (while both units still exist). Updates cooldown, pending pairs, event, territory, war and retreat.
+    /// </summary>
+    public static bool ResolveRealBattle(
+        StrategyState state,
+        WorldModel world,
+        StrategyRecordKind kindA,
+        int idA,
+        StrategyRecordKind kindB,
+        int idB,
+        int winnerFaction,
+        long tick,
+        int lostA,
+        int lostB)
+    {
+        if (state == null || world == null)
+        {
+            return false;
+        }
+        if (tick < 0 || lostA < 0 || lostB < 0)
+        {
+            return false;
+        }
+        if (!TryGetUnit(state, kindA, idA, out UnitRef? a) || !TryGetUnit(state, kindB, idB, out UnitRef? b))
+        {
+            return false;
+        }
+        if (a == null || b == null || a.Id == b.Id && a.IsFleet == b.IsFleet)
+        {
+            return false;
+        }
+        if (a.Faction == b.Faction)
+        {
+            return false;
+        }
+        if (winnerFaction != a.Faction && winnerFaction != b.Faction)
+        {
+            return false;
+        }
+        string pairKey;
+        try
+        {
+            pairKey = PairKeyFor(kindA, idA, kindB, idB);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return false;
+        }
+        List<ShipRecord> shipsA = a.IsFleet ? a.Fleet!.Ships : a.Convoy!.Ships;
+        List<ShipRecord> shipsB = b.IsFleet ? b.Fleet!.Ships : b.Convoy!.Ships;
+        long nextBattle = tick + StrategyConstants.RealBattleCooldownTicks;
+        if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle; else a.Convoy!.NextBattleTick = nextBattle;
+        if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle; else b.Convoy!.NextBattleTick = nextBattle;
+        state.PendingPairs.RemoveAll(p => string.Equals(p, pairKey, StringComparison.Ordinal));
+        state.PendingPairs.Sort(StringComparer.Ordinal);
+
+        int loserFaction = winnerFaction == a.Faction ? b.Faction : a.Faction;
+        WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
+        string summary = string.Format(CultureInfo.InvariantCulture,
+            "real-battle tick={0} winner={1} lostA={2} lostB={3}", tick, winnerFaction, lostA, lostB);
+        AddEventAt(state, tick, StrategyEventKind.RealBattleResolved, a.Faction, b.Faction, mid, summary);
+        TerritoryState.OnBattle(state, world, mid, tick, winnerFaction, loserFaction);
+        WarSystem.RecordBattle(state, tick, winnerFaction, loserFaction, mid, summary);
+        var stations = new Dictionary<int, StationRecord>();
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            if (!stations.ContainsKey(state.Stations[i].Id))
+            {
+                stations[state.Stations[i].Id] = state.Stations[i];
+            }
+        }
+        float rawA = AutoBattle.RawStrength(shipsA);
+        float rawB = AutoBattle.RawStrength(shipsB);
+        RetreatIfBroken(a, rawA, rawB, winnerFaction, stations);
+        RetreatIfBroken(b, rawB, rawA, winnerFaction, stations);
+        return true;
+    }
+
+    private static bool TryGetUnit(StrategyState state, StrategyRecordKind kind, int id, out UnitRef? unit)
+    {
+        unit = null;
+        if (id <= 0)
+        {
+            return false;
+        }
+        if (kind == StrategyRecordKind.Fleet)
+        {
+            for (int i = 0; i < state.Fleets.Count; i++)
+            {
+                FleetRecord fleet = state.Fleets[i];
+                if (fleet.Id == id)
+                {
+                    unit = new UnitRef { IsFleet = true, Fleet = fleet, Id = fleet.Id, Faction = fleet.FactionId, Position = fleet.Position };
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (kind == StrategyRecordKind.Convoy)
+        {
+            for (int i = 0; i < state.Convoys.Count; i++)
+            {
+                ConvoyRecord convoy = state.Convoys[i];
+                if (convoy.Id == id)
+                {
+                    unit = new UnitRef { IsFleet = false, Convoy = convoy, Id = convoy.Id, Faction = convoy.FactionId, Position = convoy.Position };
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
     public static bool NotifyShipLost(StrategyState state, int shipRecordId, long tick, WorldVector2 pos)
     {
         for (int i = 0; i < state.Fleets.Count; i++)
@@ -964,13 +1161,14 @@ public static class StrategySim
             if (index >= 0)
             {
                 fleet.Ships.RemoveAt(index);
-                AddEvent(state, StrategyEventKind.ShipLost, fleet.FactionId, -1, pos,
-                    string.Format(CultureInfo.InvariantCulture, "ship-lost fleet={0} ship={1} tick={2}", fleet.Id, shipRecordId, state.Tick));
+                long eventTick = tick >= 0 ? tick : state.Tick;
+                AddEventAt(state, eventTick, StrategyEventKind.ShipLost, fleet.FactionId, -1, pos,
+                    string.Format(CultureInfo.InvariantCulture, "ship-lost fleet={0} ship={1} tick={2}", fleet.Id, shipRecordId, eventTick));
                 if (fleet.Ships.Count == 0)
                 {
                     state.Fleets.RemoveAt(i);
                     RemovePendingForUnit(state, "F" + fleet.Id.ToString(CultureInfo.InvariantCulture));
-                    AddEvent(state, StrategyEventKind.FleetDestroyed, fleet.FactionId, -1, fleet.Position,
+                    AddEventAt(state, eventTick, StrategyEventKind.FleetDestroyed, fleet.FactionId, -1, fleet.Position,
                         string.Format(CultureInfo.InvariantCulture, "fleet-destroyed faction={0} id={1}", fleet.FactionId, fleet.Id));
                 }
                 return true;
@@ -983,13 +1181,14 @@ public static class StrategySim
             if (index >= 0)
             {
                 convoy.Ships.RemoveAt(index);
-                AddEvent(state, StrategyEventKind.ShipLost, convoy.FactionId, -1, pos,
-                    string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, shipRecordId, state.Tick));
+                long eventTick = tick >= 0 ? tick : state.Tick;
+                AddEventAt(state, eventTick, StrategyEventKind.ShipLost, convoy.FactionId, -1, pos,
+                    string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, shipRecordId, eventTick));
                 if (convoy.Ships.Count == 0)
                 {
                     state.Convoys.RemoveAt(i);
                     RemovePendingForUnit(state, "C" + convoy.Id.ToString(CultureInfo.InvariantCulture));
-                    AddEvent(state, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
+                    AddEventAt(state, eventTick, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
                         string.Format(CultureInfo.InvariantCulture, "convoy-lost faction={0} id={1}", convoy.FactionId, convoy.Id));
                 }
                 return true;
@@ -1145,9 +1344,8 @@ public static class StrategySim
 
     private static string PairKey(UnitRef a, UnitRef b)
     {
-        string ka = (a.IsFleet ? "F" : "C") + a.Id.ToString(CultureInfo.InvariantCulture);
-        string kb = (b.IsFleet ? "F" : "C") + b.Id.ToString(CultureInfo.InvariantCulture);
-        return string.CompareOrdinal(ka, kb) < 0 ? ka + ":" + kb : kb + ":" + ka;
+        return PairKeyFor(a.IsFleet ? StrategyRecordKind.Fleet : StrategyRecordKind.Convoy, a.Id,
+            b.IsFleet ? StrategyRecordKind.Fleet : StrategyRecordKind.Convoy, b.Id);
     }
 
     private static long CellKey(WorldVector2 pos, float cell)

@@ -199,6 +199,8 @@ public static class StrategicAI
     {
         FleetRecord? best = null;
         float bestDist = float.MaxValue;
+        FleetRecord? bestSiege = null;
+        float bestSiegeDist = float.MaxValue;
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
@@ -210,14 +212,30 @@ public static class StrategicAI
             {
                 continue;
             }
+            bool sieging = fleet.State == FleetState.Attack && fleet.TargetStationId != 0 && !fleet.HuntPlayer;
+            // Defense (allowHuntingPlayer=false) never pulls a fleet off an active siege. Player
+            // threat prefers non-sieging fleets and falls back to a sieging one only if none is free.
+            if (sieging && !allowHuntingPlayer)
+            {
+                continue;
+            }
             float dist = fleet.Position.DistanceSquaredTo(pos);
+            if (sieging)
+            {
+                if (bestSiege == null || dist < bestSiegeDist || (dist == bestSiegeDist && fleet.Id < bestSiege.Id))
+                {
+                    bestSiege = fleet;
+                    bestSiegeDist = dist;
+                }
+                continue;
+            }
             if (best == null || dist < bestDist || (dist == bestDist && fleet.Id < best.Id))
             {
                 best = fleet;
                 bestDist = dist;
             }
         }
-        return best;
+        return best ?? bestSiege;
     }
 
     private static StationRecord NearestStation(List<StationRecord> stations, WorldVector2 pos)

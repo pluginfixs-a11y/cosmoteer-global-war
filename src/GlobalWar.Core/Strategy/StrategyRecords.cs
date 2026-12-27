@@ -68,7 +68,8 @@ public enum StrategyEventKind
     Capitulation = 11,
     MotherShipLost = 12,
     PlayerThreat = 13,
-    PlayerAction = 14
+    PlayerAction = 14,
+    RealBattleResolved = 15
 }
 
 public sealed class ShipRecord

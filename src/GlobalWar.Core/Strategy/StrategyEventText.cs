@@ -35,6 +35,7 @@ public static class StrategyEventText
         switch (ev.Kind)
         {
             case StrategyEventKind.BattleResolved:
+            case StrategyEventKind.RealBattleResolved:
             {
                 int winner = ParseSummaryInt(ev.Summary, "winner");
                 int lostA = ParseSummaryInt(ev.Summary, "lostA");

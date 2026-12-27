@@ -749,6 +749,43 @@ public class GlobalWarStateTests
     }
 
     [Fact]
+    public void ValidateStrategy_RejectsPreviouslyUncheckedFields_AndRunsWithForeignErrors()
+    {
+        void Rejected(Action<GlobalWarSaveState> mutate, string fragment)
+        {
+            var st = NewMain();
+            mutate(st);
+            List<string> errs = GlobalWarStateRules.ValidateState(st);
+            Assert.Contains(errs, e => e.Contains(fragment));
+        }
+
+        Rejected(st => st.Strategy!.Stations[0].Kind = (StrategicPointKind)99, "invalid kind");
+        Rejected(st => st.Strategy!.Stations[0].RadiusMeters = 0f, "radiusMeters");
+        Rejected(st => st.Strategy!.Stations[0].LastProductionTick = -1, "lastProductionTick");
+        Rejected(st => st.Strategy!.Fleets[0].PatrolCenter = new WorldVector2(999_999f, 0f), "patrolCenter");
+        Rejected(st => st.Strategy!.Sectors[0].LastBattleTick = -1, "lastBattleTick");
+        Rejected(st => st.Strategy!.Fleets[0].Ships[0].RotationRadians = float.NaN, "rotation not finite");
+        Rejected(st => st.Strategy!.Sectors.RemoveAt(0), "count does not match world");
+        Rejected(st => st.Strategy!.Sectors[0].Q = 9999, "missing in world");
+        Rejected(st =>
+        {
+            StrategySim.AddEvent(st.Strategy!, StrategyEventKind.ShipLost, 0, -1, new WorldVector2(0f, 0f), "x");
+            st.Strategy!.Events[0].Summary = null;
+        }, "null summary");
+        Rejected(st =>
+        {
+            StrategySim.AddEvent(st.Strategy!, StrategyEventKind.ShipLost, 0, -1, new WorldVector2(2_000_000f, 0f), "x");
+        }, "position outside world");
+
+        // Foreign errors already in the list must not stop strategy validation (H5-4).
+        var state = NewMain();
+        state.Strategy!.Fleets[0].Kind = (FleetKind)99;
+        var errors = new List<string> { "foreign error" };
+        GlobalWarStateRules.ValidateStrategy(state.Strategy, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("invalid kind"));
+    }
+
+    [Fact]
     public void NormalizeStage6_NonFiniteWorldControl_BackfillsAsZero()
     {
         GlobalWarSaveState state = GlobalWarStateRules.CreateNew(424242UL, GlobalWarDifficulty.NormalPlus, 425_000f, GlobalWarPlayMode.Main);
