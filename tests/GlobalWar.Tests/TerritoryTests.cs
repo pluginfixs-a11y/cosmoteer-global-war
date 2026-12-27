@@ -12,6 +12,7 @@ namespace GlobalWar.Tests;
 
 public class TerritoryTests
 {
+    // Balance contract (stage 7 may update deliberately): exact expected numbers below depend on current tuning.
     private const ulong Seed = 20261227UL;
     private const float Radius = 425_000f;
     private const float HexRadius = Radius / 10f;

@@ -216,6 +216,14 @@ public sealed class MapSelectionInfo
     private static SortedDictionary<int, float> StrategyControl(SectorState sector)
     {
         var control = new SortedDictionary<int, float>();
+        int owner = sector.OwnerFactionId;
+        // Stage 6: non-coalition owners (pirates/traders/mining/mercenaries) hold a sector whole;
+        // the A/B influence bars stay meaningful only for the two coalitions.
+        if (owner >= FactionModel.Pirates && owner <= FactionModel.Mercenaries && FactionModel.IsKnown(owner))
+        {
+            control[owner] = 1f;
+            return control;
+        }
         if (sector.ControlA > 0f)
         {
             control[0] = sector.ControlA / 100f;

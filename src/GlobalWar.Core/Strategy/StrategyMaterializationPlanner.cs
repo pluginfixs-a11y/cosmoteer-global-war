@@ -8,7 +8,9 @@ namespace GlobalWar.Core.Strategy;
 public enum StrategyRecordKind
 {
     Fleet = 0,
-    Convoy = 1
+    Convoy = 1,
+    /// <summary>H1-M6: strategic station record kind (no physical materialization until stage 7.1/8; never part of a pending pair).</summary>
+    Station = 2
 }
 
 public sealed class PlannerRecord
@@ -58,7 +60,8 @@ public static class MaterializationPlanner
         IReadOnlyList<WorldVector2> anchors,
         int shipBudget,
         float materializeRadiusMeters,
-        float dematerializeRadiusMeters)
+        float dematerializeRadiusMeters,
+        IReadOnlyCollection<long>? busyKeys = null)
     {
         if (records == null)
         {
@@ -78,6 +81,9 @@ public static class MaterializationPlanner
         }
         var plan = new MaterializationPlan();
         var pinned = new HashSet<long>(pinnedKeys);
+        // H1-M1: records with an active materialization/dematerialization job are neither
+        // dematerialized nor re-materialized; they still reserve their ship budget like pinned records.
+        var busy = busyKeys == null ? new HashSet<long>() : new HashSet<long>(busyKeys);
         var byKey = new Dictionary<long, PlannerRecord>();
         var distances = new Dictionary<long, float>();
         // De-duplicate in input order first (deterministic winner among duplicates), then sort.
@@ -109,6 +115,12 @@ public static class MaterializationPlanner
         foreach (PlannerRecord r in recordsSorted)
         {
             long key = Key(r.Kind, r.Id);
+            if (busy.Contains(key))
+            {
+                // A job in flight keeps its ships reserved (and is never dematerialized mid-flight).
+                keptPinned.Add(r);
+                continue;
+            }
             if (!pinned.Contains(key))
             {
                 continue;
@@ -158,7 +170,7 @@ public static class MaterializationPlanner
                     break;
                 }
                 long key = Key(r.Kind, r.Id);
-                if (r.IsCritical || r.IsPendingPair)
+                if (r.IsCritical || r.IsPendingPair || busy.Contains(key))
                 {
                     continue;
                 }
@@ -182,7 +194,7 @@ public static class MaterializationPlanner
         {
             long key = Key(r.Kind, r.Id);
             // Pinned records stay materialized; a record evicted this pass must leave, not rematerialize.
-            if (pinned.Contains(key) || dematKeys.Contains(key))
+            if (pinned.Contains(key) || dematKeys.Contains(key) || busy.Contains(key))
             {
                 continue;
             }

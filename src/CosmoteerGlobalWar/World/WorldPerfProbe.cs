@@ -38,6 +38,18 @@ internal static class WorldPerfProbe
         }
     }
 
+    public static bool IsActive(string label)
+    {
+        for (int i = 0; i < Probes.Count; i++)
+        {
+            if (Probes[i].Label == label)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static void Begin(string label, float radiusMeters)
     {
         // A probe with the same label is stale (e.g. startup from a previous game, or map reopened

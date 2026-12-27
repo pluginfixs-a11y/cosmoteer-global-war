@@ -9,6 +9,7 @@ namespace GlobalWar.Tests;
 
 public class StrategyTests
 {
+    // Balance contract (stage 7 may update deliberately): exact expected numbers below depend on current tuning.
     private const ulong Seed = 20261226UL;
     private const float Radius = 425_000f;
     private static readonly Lazy<WorldModel> World = new Lazy<WorldModel>(() => WorldGenerator.Generate(Seed, Radius));

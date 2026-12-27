@@ -25,6 +25,7 @@ internal static class Program
         int recordsLimit = 0;
         double bucketMinutes = 5.0;
         bool determinism = false;
+        bool stage7Loop = false;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -53,6 +54,9 @@ internal static class Program
                 case "--determinism":
                     determinism = true;
                     break;
+                case "--stage7-loop":
+                    stage7Loop = true;
+                    break;
                 default:
                     Console.Error.WriteLine("Unknown argument: " + args[i]);
                     return 2;
@@ -62,6 +66,10 @@ internal static class Program
         {
             Console.Error.WriteLine("Invalid --hours or --records");
             return 2;
+        }
+        if (stage7Loop)
+        {
+            return RunStage7Loop(hours, seed, radius, determinism, reportPath);
         }
 
         WorldModel world = WorldGenerator.Generate(seed, radius);
@@ -234,7 +242,7 @@ internal static class Program
         {
             Console.WriteLine(string.Format(
                 CultureInfo.InvariantCulture,
-                "SIM1000 records={0} tickAvgMs={1:0.0000} tickP99Ms={2:0.0000} tickMaxMs={3:0.0000} per1000AvgMs={4:0.0000} per1000P99Ms={5:0.0000}",
+                "SIM1000 records={0} tickAvgMs={1:0.0000} tickP99Ms={2:0.0000} tickMaxMs={3:0.0000} per1000AvgMs={4:0.0000} per1000P99Ms={5:0.0000} perf-smoke=1",
                 records, avg, p99, max, per1000Avg, per1000P99));
         }
 
@@ -300,6 +308,292 @@ internal static class Program
             File.WriteAllText(reportPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
         }
         return negative || nan || outside || invariants ? 1 : 0;
+    }
+
+    private sealed class Stage7Result
+    {
+        public long Ticks;
+        public long RealBattles;
+        public long PendingEvents;
+        public long PlayerActions;
+        public long Materializations;
+        public long Dematerializations;
+        public bool Invariants;
+        public bool Negative;
+        public bool Nan;
+        public bool Outside;
+        public string Hash = "";
+        public int PendingAtEnd;
+    }
+
+    private static int RunStage7Loop(double hours, ulong seed, float radius, bool determinism, string? reportPath)
+    {
+        Stage7Result first = RunStage7Once(hours, seed, radius);
+        bool perfSmoke = false; // stage7 loop has no perf sampling/record trimming
+        string line = string.Format(
+            CultureInfo.InvariantCulture,
+            "STAGE7 hours={0:0.##} ticks={1} realBattles={2} materializations={3} dematerializations={4} pendingEvents={5} pendingEnd={6} playerActions={7} invariants={8} negative={9} nan={10} outside={11} perfSmoke={12} stateHash={13}",
+            hours, first.Ticks, first.RealBattles, first.Materializations, first.Dematerializations, first.PendingEvents, first.PendingAtEnd, first.PlayerActions,
+            first.Invariants ? 1 : 0, first.Negative ? 1 : 0, first.Nan ? 1 : 0, first.Outside ? 1 : 0, perfSmoke ? 1 : 0, first.Hash);
+        Console.WriteLine(line);
+        if (determinism)
+        {
+            Stage7Result second = RunStage7Once(hours, seed, radius);
+            bool secondClean = !second.Invariants && !second.Negative && !second.Nan && !second.Outside;
+            bool ok = secondClean && second.Hash == first.Hash && second.RealBattles == first.RealBattles && second.Ticks == first.Ticks
+                && second.PendingAtEnd == first.PendingAtEnd && second.PlayerActions == first.PlayerActions;
+            Console.WriteLine("DETERMINISM " + (ok ? "ok" : "FAIL") + " hash1=" + first.Hash + " hash2=" + second.Hash);
+            if (!ok) return 3;
+        }
+        bool failed = first.Invariants || first.Negative || first.Nan || first.Outside || first.RealBattles < 1;
+        if (!string.IsNullOrEmpty(reportPath))
+        {
+            var report = new Dictionary<string, object?>
+            {
+                ["stage7Loop"] = true,
+                ["hours"] = hours,
+                ["ticks"] = first.Ticks,
+                ["realBattles"] = first.RealBattles,
+                ["materializations"] = first.Materializations,
+                ["dematerializations"] = first.Dematerializations,
+                ["pendingEvents"] = first.PendingEvents,
+                ["pendingEnd"] = first.PendingAtEnd,
+                ["playerActions"] = first.PlayerActions,
+                ["invariants"] = first.Invariants,
+                ["stateHash"] = first.Hash,
+                ["perfSmoke"] = perfSmoke
+            };
+            string? dir = Path.GetDirectoryName(reportPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(reportPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+        }
+        return failed ? 1 : 0;
+    }
+
+    private static Stage7Result RunStage7Once(double hours, ulong seed, float radius)
+    {
+        WorldModel world = WorldGenerator.Generate(seed, radius);
+        StrategyState state = StrategyInitializer.Create(seed, radius, world);
+        // Synthetic stage-7 scenario on HomeSpawn: two hostile materialized fleets in contact.
+        FleetRecord? fleetA = state.Fleets.FirstOrDefault(f => f.FactionId == FactionModel.CoalitionA && f.Ships.Count > 0);
+        FleetRecord? fleetB = state.Fleets.FirstOrDefault(f => f.FactionId == FactionModel.CoalitionB && f.Ships.Count > 0);
+        if (fleetA == null || fleetB == null)
+        {
+            throw new InvalidOperationException("Initial strategy state has no fleets for both coalitions");
+        }
+        WorldVector2 home = world.HomeSpawn;
+        fleetA.Position = new WorldVector2(home.X - 2500f, home.Y);
+        fleetA.State = FleetState.Patrol;
+        fleetA.TargetPosition = null;
+        fleetA.TargetStationId = 0;
+        fleetA.HuntPlayer = false;
+        fleetB.Position = new WorldVector2(home.X + 2500f, home.Y);
+        fleetB.State = FleetState.Patrol;
+        fleetB.TargetPosition = null;
+        fleetB.TargetStationId = 0;
+        fleetB.HuntPlayer = false;
+        int materializations = 0;
+        for (int i = 0; i < fleetA.Ships.Count; i++) { fleetA.Ships[i].IsPinned = true; materializations++; }
+        for (int i = 0; i < fleetB.Ships.Count; i++) { fleetB.Ships[i].IsPinned = true; materializations++; }
+        state.Fleets = new List<FleetRecord> { fleetA, fleetB }.OrderBy(f => f.Id).ToList();
+        // Make sure pending pairs referencing removed fleets don't fail validation.
+        var fleetIds = new HashSet<int>(state.Fleets.Select(f => f.Id));
+        state.PendingPairs = state.PendingPairs.Where(p =>
+        {
+            int c = p.IndexOf(':');
+            if (c <= 1) return false;
+            string l = p.Substring(0, c);
+            string r = p.Substring(c + 1);
+            return (l[0] == 'F' && fleetIds.Contains(int.Parse(l.Substring(1), CultureInfo.InvariantCulture)))
+                && (r[0] == 'F' && fleetIds.Contains(int.Parse(r.Substring(1), CultureInfo.InvariantCulture)));
+        }).ToList();
+
+        var tracker = new RealBattleTracker();
+        var ctx = new StrategyTickContext { World = world };
+        ctx.PlayerAnchors.Add(home);
+        ctx.PlayerAssets.Add(new PlayerAssetInfo { Position = home, Power = 12f });
+
+        float maxR = radius * StrategyInitializer.MaxPositionFraction + 1f;
+        var worldSectorKeys = new HashSet<long>();
+        for (int i = 0; i < world.Sectors.Count; i++) worldSectorKeys.Add(((long)world.Sectors[i].Q << 32) ^ (uint)world.Sectors[i].R);
+        var fieldIds = new HashSet<int>();
+        for (int i = 0; i < world.AsteroidFields.Count; i++) fieldIds.Add(world.AsteroidFields[i].Id);
+
+        var result = new Stage7Result { Materializations = materializations };
+        long lastEventId = 0;
+        long totalTicks = (long)Math.Round(hours * 3600.0);
+        int pendingTicks = 0;
+        bool battleDone = false;
+        string? lastPendingPair = null;
+        string? engagedLoserKey = null;
+        long playerActionsBefore = state.Events.Count(e => e.Kind == StrategyEventKind.PlayerAction);
+        for (long t = 0; t < totalTicks; t++)
+        {
+            StrategySim.Tick(state, ctx);
+            result.Ticks++;
+            // I5 major3: exercise the real planner contour every tick (both synthetic units pinned,
+            // pending pairs marked IsPendingPair); counts come from actual plan output.
+            var plannerRecords = new List<PlannerRecord>();
+            var pendingKeys = new HashSet<long>();
+            for (int i = 0; i < state.PendingPairs.Count; i++)
+            {
+                if (StrategySim.TryParsePairKey(state.PendingPairs[i], out StrategyRecordKind pka, out int pia, out StrategyRecordKind pkb, out int pib))
+                {
+                    pendingKeys.Add(MaterializationPlanner.Key(pka, pia));
+                    pendingKeys.Add(MaterializationPlanner.Key(pkb, pib));
+                }
+            }
+            var pinnedKeys = new HashSet<long>();
+            for (int i = 0; i < state.Fleets.Count; i++)
+            {
+                FleetRecord f = state.Fleets[i];
+                long fk = MaterializationPlanner.Key(StrategyRecordKind.Fleet, f.Id);
+                plannerRecords.Add(new PlannerRecord
+                {
+                    Kind = StrategyRecordKind.Fleet,
+                    Id = f.Id,
+                    Position = f.Position,
+                    ShipCount = f.Ships.Count,
+                    IsCritical = f.FactionId == FactionModel.CoalitionA,
+                    IsPendingPair = pendingKeys.Contains(fk)
+                });
+                if (StrategySim.IsPinned(f.Ships)) pinnedKeys.Add(fk);
+            }
+            MaterializationPlan plan = MaterializationPlanner.Plan(plannerRecords, pinnedKeys, new List<WorldVector2> { home }, StrategyConstants.RealShipBudget, StrategyConstants.MaterializeRadiusMeters, StrategyConstants.DematerializeRadiusMeters, Array.Empty<long>());
+            result.Materializations += plan.ToMaterialize.Sum(r => r.ShipCount);
+            result.Dematerializations += plan.ToDematerialize.Count;
+            // Sync real battles: both synthetic units are materialized (pinned).
+            var materialized = new List<string>();
+            for (int i = 0; i < state.Fleets.Count; i++)
+            {
+                if (StrategySim.IsPinned(state.Fleets[i].Ships)) materialized.Add(RealBattleTracker.UnitKey(StrategyRecordKind.Fleet, state.Fleets[i].Id));
+            }
+            Func<string, float> strengthOf = key => Stage7Strength(state, key);
+            Func<string, int> factionOf = key => Stage7Faction(state, key);
+            foreach (RealBattleResolution r in tracker.Sync(state, materialized, strengthOf, factionOf))
+            {
+                if (StrategySim.ResolveRealBattle(state, world, r.KindA, r.IdA, r.KindB, r.IdB, r.WinnerFaction, state.Tick, r.LostA, r.LostB))
+                {
+                    result.RealBattles++;
+                    battleDone = true;
+                }
+            }
+            if (state.PendingPairs.Count > 0)
+            {
+                string pair = state.PendingPairs[0];
+                if (pair != lastPendingPair)
+                {
+                    lastPendingPair = pair;
+                    pendingTicks = 0;
+                }
+                pendingTicks++;
+                if (!battleDone && engagedLoserKey == null && pendingTicks >= 5)
+                {
+                    var weakened = ChooseWeakerUnit(state, strengthOf);
+                    if (weakened.Kind != null)
+                    {
+                        engagedLoserKey = RealBattleTracker.UnitKey(weakened.Kind.Value, weakened.Id);
+                    }
+                }
+                if (!battleDone && engagedLoserKey != null)
+                {
+                    // Lose one ship per tick from the weaker side; the last loss wipes the unit,
+                    // tracker closes the battle and ResolveRealBattle runs BEFORE NotifyShipsLost.
+                    List<ShipRecord>? loserShips = ParseStage7Ships(state, engagedLoserKey);
+                    if (loserShips != null && loserShips.Count > 0)
+                    {
+                        ShipRecord lost = loserShips[loserShips.Count - 1];
+                        var loss = new ShipLoss(lost.Id, lost.Position);
+                        tracker.RecordLoss(engagedLoserKey, 1);
+                        if (loserShips.Count == 1)
+                        {
+                            var res = tracker.CloseForWipedUnits(new[] { engagedLoserKey }, strengthOf);
+                            if (res.Count > 0)
+                            {
+                                RealBattleResolution r = res[0];
+                                if (StrategySim.ResolveRealBattle(state, world, r.KindA, r.IdA, r.KindB, r.IdB, r.WinnerFaction, state.Tick, r.LostA, r.LostB))
+                                {
+                                    result.RealBattles++;
+                                    battleDone = true;
+                                    engagedLoserKey = null;
+                                }
+                            }
+                        }
+                        StrategySim.NotifyShipsLost(state, new[] { loss }, state.Tick);
+                    }
+                }
+            }
+            for (int e = 0; e < state.Events.Count; e++)
+            {
+                StrategyEvent ev = state.Events[e];
+                if (ev.Id <= lastEventId) continue;
+                lastEventId = ev.Id;
+                if (ev.Kind == StrategyEventKind.BattlePendingReal) result.PendingEvents++;
+            }
+            if (t % 60 == 0 && state.Tick > 100)
+            {
+                // Roundtrip hash check on a copy (never replaces the live state).
+                string copyJson = StrategyHash.CanonicalJson(state);
+                StrategyState copy = StrategyHash.Deserialize(copyJson);
+                if (StrategyHash.Compute(copy) != StrategyHash.Compute(state)) result.Invariants = true;
+            }
+            Validate(state, maxR, worldSectorKeys, fieldIds, ref result.Negative, ref result.Nan, ref result.Outside, ref result.Invariants);
+            if (result.Negative || result.Nan || result.Outside || result.Invariants) break;
+        }
+        result.PlayerActions = state.Events.Count(e => e.Kind == StrategyEventKind.PlayerAction) - playerActionsBefore;
+        result.PendingAtEnd = state.PendingPairs.Count;
+        result.Hash = StrategyHash.Compute(state);
+        return result;
+    }
+
+    private static float Stage7Strength(StrategyState state, string unitKey)
+    {
+        if (unitKey.Length < 2 || !int.TryParse(unitKey.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return 0f;
+        if (unitKey[0] == 'F')
+        {
+            FleetRecord? f = state.Fleets.FirstOrDefault(x => x.Id == id);
+            return f == null ? 0f : AutoBattle.RawStrength(f.Ships);
+        }
+        ConvoyRecord? c = state.Convoys.FirstOrDefault(x => x.Id == id);
+        return c == null ? 0f : AutoBattle.RawStrength(c.Ships);
+    }
+
+    private static int Stage7Faction(StrategyState state, string unitKey)
+    {
+        if (unitKey.Length < 2 || !int.TryParse(unitKey.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return -1;
+        if (unitKey[0] == 'F')
+        {
+            FleetRecord? f = state.Fleets.FirstOrDefault(x => x.Id == id);
+            return f == null ? -1 : f.FactionId;
+        }
+        ConvoyRecord? c = state.Convoys.FirstOrDefault(x => x.Id == id);
+        return c == null ? -1 : c.FactionId;
+    }
+
+    private static (StrategyRecordKind? Kind, int Id, List<ShipRecord>? Ships) ChooseWeakerUnit(StrategyState state, Func<string, float> strengthOf)
+    {
+        if (state.PendingPairs.Count == 0) return (null, 0, null);
+        if (!StrategySim.TryParsePairKey(state.PendingPairs[0], out StrategyRecordKind ka, out int ia, out StrategyRecordKind kb, out int ib)) return (null, 0, null);
+        string keyA = RealBattleTracker.UnitKey(ka, ia);
+        string keyB = RealBattleTracker.UnitKey(kb, ib);
+        float sa = strengthOf(keyA);
+        float sb = strengthOf(keyB);
+        return sa <= sb ? (ka, ia, Stage7Ships(state, ka, ia)) : (kb, ib, Stage7Ships(state, kb, ib));
+    }
+
+    private static List<ShipRecord>? ParseStage7Ships(StrategyState state, string unitKey)
+    {
+        if (unitKey.Length < 2 || !int.TryParse(unitKey.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return null;
+        if (unitKey[0] == 'F') return state.Fleets.FirstOrDefault(x => x.Id == id)?.Ships;
+        if (unitKey[0] == 'C') return state.Convoys.FirstOrDefault(x => x.Id == id)?.Ships;
+        return null;
+    }
+
+    private static List<ShipRecord>? Stage7Ships(StrategyState state, StrategyRecordKind kind, int id)
+    {
+        if (kind == StrategyRecordKind.Fleet) return state.Fleets.FirstOrDefault(x => x.Id == id)?.Ships;
+        if (kind == StrategyRecordKind.Convoy) return state.Convoys.FirstOrDefault(x => x.Id == id)?.Ships;
+        return null;
     }
 
     private static double Percentile(double[] sorted, double p)

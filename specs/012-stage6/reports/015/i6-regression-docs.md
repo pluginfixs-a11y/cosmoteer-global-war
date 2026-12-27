@@ -1,0 +1,15 @@
+# 015 I6 regression/docs (iceman, read-only)
+
+Scope: `git diff HEAD 1a3651c` (working tree vs `1a3651c`), focus Runtime<->Core API, wiring, docs claims vs code. No code edits.
+
+## Findings
+
+- **medium** `specs/012-stage6/audit.md:104-106` / `AGENTS.md:16` — 015 described as completed (tests/hashes/smoke/install) but worktree is uncommitted (`git status` shows modified files + untracked `specs/015-*`, `RealBattleTracker.cs`, `RadarFactions.cs`, `RadarScanBudget.cs`, `StrategyRuntimeRules.cs`, `Iteration015Tests.cs`; HEAD still `1a3651c`). Risk: "done" evidence not in git history; easy to lose/regress. Fix: finish T10 gates, then commit/push (or mark audit/AGENTS as uncommitted draft).
+- **medium** `specs/015-fix-all-bughunts/plan.md:137-140` vs `specs/012-stage6/audit.md:99-106` — plan T10 requires deepseek reviewer, Goldfish drift-check, and 6+6 new bughunters with blocker/major fixed; audit/AGENTS 015 section records none of these (no reviewer/goldfish/bughunter lines, no `ревью:`). Risk: missed T10 gate / false confidence. Fix: run required review passes and append results to audit (or explicitly record not-run with reason).
+- **low** `specs/015-fix-all-bughunts/plan.md:81,85` vs `tests/GlobalWar.Tests/GlobalWarStateTests.cs:495` — plan names missing tests `Deserialize_V4_UnknownPendingPair_Rejected_NotPruned` and `Deserialize_ExplicitNull{Summary,Blueprint,Collection}_Rejected`; not found by name. Existing `Deserialize_PrunesPendingPairsWithUnknownUnits_ButKeepsValidOnes` was adjusted to v3 root (covers legacy prune) but no explicit v4-reject-not-prune test. Risk: H5-10/H5-5 regression guard weaker than plan. Fix: add the named tests (or rename/annotate equivalents).
+- **info** `src/CosmoteerGlobalWar/Strategy/StrategyRuntime.cs:2313-2322` / `src/GlobalWar.Core/Strategy/StrategySim.cs:1148,1269` — Runtime<->Core battle wiring matches contract: `RealBattleTracker.Sync` -> `ResolveRealBattle` (before loss) -> `NotifyShipsLost(batch)`. Also verified `FillPlayerAssets` fills `ctx.PlayerAssets`; `CommandPinnedShips` issues MoveCommand on target change (`allowAiBoost:true` fleets, `false` convoys); `NotifyAiCombatForPendingPairs` cancels boost in combat; `PrepareSaveAsync/EnsureSaveJson/CloneForSave` and `GetIntegrityHash` cache wired; `BoostPatches` uses explicit priorities and calls `RadarRuntime.InvalidateScan`; `ModEntry.ApplyLiveConfig` applies Boost/Radar/Limits. No API mismatch found in inspected paths.
+- **info** docs claims spot-check: `PATCHES applied=18` matches 18 `report.Ok`/PatchOne points (`BoostPatches` 11 + `Limits` 5 + `BoostGui` 1 + `WarMapPatches` 1). `docs/Tech_Sim.md:154-160` has 015/H5-8 checklist; `docs/Tech_Coop.md:63-66` matches `MPStrategyInputV1` validation; `docs/Tech_War.md:126` 015 section present. Test/hash/size numbers are internally consistent across AGENTS/audit; not re-executed (tests not run in this read-only pass).
+
+## Not verified
+- Did not run `dotnet test`/`build.ps1`/SimHarness; test count 383 and hashes/sizes taken as docs claims only.
+- Did not fully audit all H1-H6/I1-I5 code paths line-by-line; focused on integration/wiring and doc-claim consistency.

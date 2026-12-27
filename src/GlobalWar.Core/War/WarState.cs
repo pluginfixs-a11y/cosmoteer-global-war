@@ -343,6 +343,13 @@ public static class WarSystem
             ConvoyRecord convoy = state.Convoys[i];
             if (StrategySim.IsPinned(convoy.Ships))
             {
+                // Pinned (materialized) convoys keep their faction and ships (O-8); the loser's
+                // war-like routing is simply sent back home, mirroring pinned fleet order reset.
+                if (convoy.FactionId == loserFaction)
+                {
+                    convoy.State = ConvoyState.Returning;
+                    convoy.StateTicks = 0;
+                }
                 continue;
             }
             if (convoy.FactionId == loserFaction)

@@ -46,7 +46,7 @@ internal static class BoostGui
             {
                 throw new MissingMethodException("GameModeManager.CreateModeSpecificGui not found");
             }
-            harmony.Patch(target, postfix: new HarmonyMethod(typeof(BoostGui), nameof(CreateModeSpecificGuiPostfix)));
+            harmony.Patch(target, postfix: new HarmonyMethod(typeof(BoostGui), nameof(CreateModeSpecificGuiPostfix)) { priority = 600 });
             report.Ok("gui.CreateModeSpecificGui");
         }
         catch (Exception ex)

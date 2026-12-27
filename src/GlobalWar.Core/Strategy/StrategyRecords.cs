@@ -201,4 +201,253 @@ public sealed class StrategyState
     public StrategyTuning Tuning { get; set; } = new StrategyTuning();
     /// <summary>Stage 6: capitulation, mother-ship losses, news feed and war statistics.</summary>
     public WarState War { get; set; } = new WarState();
+
+    /// <summary>
+    /// H4-M4: deep copy of the strategy state (no JSON) taken on the main thread before a
+    /// background save serializes it. Isolated from the live state; produces the same StrategyHash.
+    /// </summary>
+    public StrategyState CloneForSave()
+    {
+        var clone = new StrategyState
+        {
+            Version = Version,
+            Seed = Seed,
+            Tick = Tick,
+            LastEventId = LastEventId,
+            NextFleetId = NextFleetId,
+            NextConvoyId = NextConvoyId,
+            NextStationId = NextStationId,
+            NextShipId = NextShipId,
+            Factions = new FactionState
+            {
+                Reputation = Factions == null
+                    ? new SortedDictionary<int, float>()
+                    : new SortedDictionary<int, float>(Factions.Reputation)
+            },
+            Tuning = Tuning == null ? new StrategyTuning() : CloneTuning(Tuning),
+            War = CloneWar(War),
+            PendingPairs = PendingPairs == null ? new List<string>() : new List<string>(PendingPairs)
+        };
+        if (Fleets != null)
+        {
+            for (int i = 0; i < Fleets.Count; i++)
+            {
+                FleetRecord f = Fleets[i];
+                if (f == null) { clone.Fleets.Add(null!); continue; }
+                clone.Fleets.Add(new FleetRecord
+                {
+                    Id = f.Id,
+                    FactionId = f.FactionId,
+                    Kind = f.Kind,
+                    Position = f.Position,
+                    HomeStationId = f.HomeStationId,
+                    TargetPosition = f.TargetPosition,
+                    State = f.State,
+                    Ships = CloneShips(f.Ships),
+                    PatrolCenter = f.PatrolCenter,
+                    RetreatTicks = f.RetreatTicks,
+                    StateTicks = f.StateTicks,
+                    NextBattleTick = f.NextBattleTick,
+                    LastResupplyEventTick = f.LastResupplyEventTick,
+                    TargetStationId = f.TargetStationId,
+                    HuntPlayer = f.HuntPlayer,
+                    LastOrderTick = f.LastOrderTick
+                });
+            }
+        }
+        if (Convoys != null)
+        {
+            for (int i = 0; i < Convoys.Count; i++)
+            {
+                ConvoyRecord c = Convoys[i];
+                if (c == null) { clone.Convoys.Add(null!); continue; }
+                clone.Convoys.Add(new ConvoyRecord
+                {
+                    Id = c.Id,
+                    FactionId = c.FactionId,
+                    Kind = c.Kind,
+                    Position = c.Position,
+                    FromStationId = c.FromStationId,
+                    ToStationId = c.ToStationId,
+                    FieldId = c.FieldId,
+                    State = c.State,
+                    Cargo = c.Cargo == null ? new SortedDictionary<string, float>(System.StringComparer.Ordinal) : new SortedDictionary<string, float>(c.Cargo, System.StringComparer.Ordinal),
+                    Ships = CloneShips(c.Ships),
+                    StateTicks = c.StateTicks,
+                    NextBattleTick = c.NextBattleTick
+                });
+            }
+        }
+        if (Stations != null)
+        {
+            for (int i = 0; i < Stations.Count; i++)
+            {
+                StationRecord s = Stations[i];
+                if (s == null) { clone.Stations.Add(null!); continue; }
+                clone.Stations.Add(new StationRecord
+                {
+                    Id = s.Id,
+                    StrategicPointId = s.StrategicPointId,
+                    Kind = s.Kind,
+                    FactionId = s.FactionId,
+                    Position = s.Position,
+                    RadiusMeters = s.RadiusMeters,
+                    Health = s.Health,
+                    Inventory = s.Inventory == null ? new SortedDictionary<string, float>(System.StringComparer.Ordinal) : new SortedDictionary<string, float>(s.Inventory, System.StringComparer.Ordinal),
+                    LastProductionTick = s.LastProductionTick,
+                    Defense = s.Defense,
+                    DestroyedAtTick = s.DestroyedAtTick
+                });
+            }
+        }
+        if (Sectors != null)
+        {
+            for (int i = 0; i < Sectors.Count; i++)
+            {
+                SectorState s = Sectors[i];
+                if (s == null) { clone.Sectors.Add(null!); continue; }
+                clone.Sectors.Add(new SectorState
+                {
+                    Q = s.Q,
+                    R = s.R,
+                    OwnerFactionId = s.OwnerFactionId,
+                    LastBattleTick = s.LastBattleTick,
+                    BattleCount = s.BattleCount,
+                    ControlA = s.ControlA,
+                    ControlB = s.ControlB,
+                    FullControlTicks = s.FullControlTicks,
+                    OwnerSinceTick = s.OwnerSinceTick
+                });
+            }
+        }
+        if (Events != null)
+        {
+            for (int i = 0; i < Events.Count; i++)
+            {
+                StrategyEvent e = Events[i];
+                if (e == null) { clone.Events.Add(null!); continue; }
+                clone.Events.Add(new StrategyEvent
+                {
+                    Id = e.Id,
+                    Tick = e.Tick,
+                    Kind = e.Kind,
+                    FactionA = e.FactionA,
+                    FactionB = e.FactionB,
+                    Position = e.Position,
+                    Summary = e.Summary
+                });
+            }
+        }
+        return clone;
+    }
+
+    private static List<ShipRecord> CloneShips(List<ShipRecord>? ships)
+    {
+        var list = new List<ShipRecord>();
+        if (ships == null) return list;
+        for (int i = 0; i < ships.Count; i++)
+        {
+            ShipRecord s = ships[i];
+            if (s == null) { list.Add(null!); continue; }
+            list.Add(new ShipRecord
+            {
+                Id = s.Id,
+                BlueprintId = s.BlueprintId,
+                Role = s.Role,
+                FactionId = s.FactionId,
+                Class = s.Class,
+                Position = s.Position,
+                RotationRadians = s.RotationRadians,
+                HealthFraction = s.HealthFraction,
+                Crew = s.Crew,
+                Supplies = s.Supplies,
+                Ammo = s.Ammo,
+                Fuel = s.Fuel,
+                Energy = s.Energy,
+                Cargo = s.Cargo == null ? new SortedDictionary<string, float>(System.StringComparer.Ordinal) : new SortedDictionary<string, float>(s.Cargo, System.StringComparer.Ordinal),
+                StateBytes = s.StateBytes,
+                StateBytesVersion = s.StateBytesVersion,
+                IsPinned = s.IsPinned
+            });
+        }
+        return list;
+    }
+
+    private static StrategyTuning CloneTuning(StrategyTuning t)
+    {
+        return new StrategyTuning
+        {
+            CapitulationControlShare = t.CapitulationControlShare,
+            CapitulationHoldTicks = t.CapitulationHoldTicks,
+            MinCapitulationTick = t.MinCapitulationTick,
+            MotherShipLossPenalty = t.MotherShipLossPenalty,
+            FullControlResettleTicks = t.FullControlResettleTicks,
+            ResettlementMinorShare = t.ResettlementMinorShare,
+            StationRebuildTicks = t.StationRebuildTicks,
+            StationRebuildDefenseBonus = t.StationRebuildDefenseBonus,
+            MaxStationDefense = t.MaxStationDefense,
+            StationCaptureHealth = t.StationCaptureHealth,
+            StationSiegeDamagePerPower = t.StationSiegeDamagePerPower,
+            BattleControlShift = t.BattleControlShift,
+            PlayerBattleAidControlShift = t.PlayerBattleAidControlShift,
+            StationCaptureControlShift = t.StationCaptureControlShift,
+            PirateRaidControlShift = t.PirateRaidControlShift,
+            OwnerControlThreshold = t.OwnerControlThreshold,
+            PlayerThreatThresholdPower = t.PlayerThreatThresholdPower,
+            PlayerThreatCooldownTicks = t.PlayerThreatCooldownTicks
+        };
+    }
+
+    private static WarState CloneWar(WarState? w)
+    {
+        if (w == null) return new WarState();
+        var clone = new WarState
+        {
+            CoalitionACapitulated = w.CoalitionACapitulated,
+            CoalitionBCapitulated = w.CoalitionBCapitulated,
+            WinnerFactionId = w.WinnerFactionId,
+            CapitulatedTick = w.CapitulatedTick,
+            ControlBelowTicksA = w.ControlBelowTicksA,
+            ControlBelowTicksB = w.ControlBelowTicksB,
+            MotherShipsLostA = w.MotherShipsLostA,
+            MotherShipsLostB = w.MotherShipsLostB,
+            LastBattleTick = w.LastBattleTick,
+            LastBattleWinner = w.LastBattleWinner,
+            LastBattleSummary = w.LastBattleSummary,
+            LastPlayerThreatTick = w.LastPlayerThreatTick,
+            LastNewsId = w.LastNewsId,
+            Stats = w.Stats == null ? new WarStats() : new WarStats
+            {
+                Battles = w.Stats.Battles,
+                StationsDestroyed = w.Stats.StationsDestroyed,
+                StationsBuilt = w.Stats.StationsBuilt,
+                StationsCaptured = w.Stats.StationsCaptured,
+                SectorCaptures = w.Stats.SectorCaptures,
+                SectorResettles = w.Stats.SectorResettles,
+                MaxFullControlTicks = w.Stats.MaxFullControlTicks,
+                PlayerThreatDispatches = w.Stats.PlayerThreatDispatches,
+                MotherShipsLost = w.Stats.MotherShipsLost,
+                Capitulations = w.Stats.Capitulations
+            }
+        };
+        if (w.News != null)
+        {
+            for (int i = 0; i < w.News.Count; i++)
+            {
+                WarNews n = w.News[i];
+                if (n == null) { clone.News.Add(null!); continue; }
+                clone.News.Add(new WarNews
+                {
+                    Id = n.Id,
+                    Tick = n.Tick,
+                    Kind = n.Kind,
+                    FactionA = n.FactionA,
+                    FactionB = n.FactionB,
+                    Position = n.Position,
+                    Summary = n.Summary
+                });
+            }
+        }
+        return clone;
+    }
 }

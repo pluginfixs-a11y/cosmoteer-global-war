@@ -49,6 +49,7 @@ internal sealed class WarMapGui : DialogBase
     private const float LabelZoomAllPoints = 4.0f;
     private const float WheelEpsilon = 0.0001f;
     private const float SlowPhaseThresholdMs = 25f;
+    private const double LogicalRefreshSeconds = 0.25;
     private const float HeadingLogIntervalSec = 0.5f;
     private const int PrioritySelected = 100;
     private const int PriorityTarget = 90;
@@ -91,6 +92,8 @@ internal sealed class WarMapGui : DialogBase
     private MapCamera? _camera;
     private MapLayerFlags _layers = MapLayerFlags.Sectors | MapLayerFlags.Tunnels | MapLayerFlags.Labels;
     private bool _inspectorDirty;
+    private bool _inspectorUrgent;
+    private double _lastInspectorRebuildLogical = double.NaN;
     private MapSelectionInfo? _selectionInfo;
     private string _selectedTitle = "";
     private MapHit _selected = MapHit.None;
@@ -117,16 +120,32 @@ internal sealed class WarMapGui : DialogBase
     private int _lastSeenStrategyMapHash;
     private bool _strategyMapHashSeen;
     private StrategyState? _lastSeenStrategyRef;
-    private double _visibilityHashFrameTime = double.NaN;
-    private int _visibilityHashFrameValue;
+    private double _visibilityHashLogical = double.NaN;
+    private int _visibilityHashValue;
+    private bool _visibilityHashValid;
+    private int _strategyInstanceRevision;
     private readonly Dictionary<string, double> _lastSlowLogAt = new Dictionary<string, double>(StringComparer.Ordinal);
 
-    private readonly List<Batch> _batches = new List<Batch>();
+    // Static layer (backdrop/stars/base world/fields/bodies/labels): key has no strategy hash.
+    private readonly List<Batch> _backBatches = new List<Batch>();
+    private readonly List<Batch> _worldBatches = new List<Batch>();
+    private readonly List<Batch> _bodyBatches = new List<Batch>();
+    // Dynamic layer (visible sector control, radar rings, station/point markers): rebuilt on strategy changes.
+    private readonly List<Batch> _dynamicSectorBatches = new List<Batch>();
+    private readonly List<Batch> _dynamicRadarBatches = new List<Batch>();
+    private readonly List<Batch> _dynamicMarkerBatches = new List<Batch>();
     private readonly List<LabelEntry> _staticLabels = new List<LabelEntry>();
     private readonly List<LabelEntry> _pendingLabels = new List<LabelEntry>();
     private bool _cacheValid;
     private bool _labelsDirty = true;
     private CacheKey _cacheKey;
+    private bool _dynamicCacheValid;
+    private DynamicCacheKey _dynamicCacheKey;
+    private DynamicGeometryKey _dynamicGeometryKey;
+    private bool _dynamicGeometryValid;
+    private List<Quad>?[]? _sectorQuads;
+    private SectorVisual[]? _sectorVisuals;
+    private int _lastDynamicHexesRebuilt;
 
     public WarMapGui(GameRoot game)
     {
@@ -407,6 +426,11 @@ internal sealed class WarMapGui : DialogBase
     {
         if (strategy == null)
         {
+            if (_strategyHashRef != null)
+            {
+                _strategyHashRef = null;
+                _strategyInstanceRevision++;
+            }
             return 0;
         }
         if (ReferenceEquals(strategy, _strategyHashRef)
@@ -415,11 +439,35 @@ internal sealed class WarMapGui : DialogBase
         {
             return _strategyHashValue;
         }
+        if (!ReferenceEquals(strategy, _strategyHashRef))
+        {
+            _strategyInstanceRevision++;
+        }
         _strategyHashRef = strategy;
         _strategyHashTick = strategy.Tick;
         _strategyHashEventId = strategy.LastEventId;
         _strategyHashValue = StrategyMapHash(strategy);
         return _strategyHashValue;
+    }
+
+    /// <summary>
+    /// H4-m3: fog/control visibility hash is polled on the logical refresh interval (0.25 s of sim time),
+    /// not on every input/render frame. A time rollback (load/new game) forces a fresh computation.
+    /// </summary>
+    private int EnsureVisibilityHash(WorldModel world, double logicalNow)
+    {
+        if (!_visibilityHashValid || RefreshDue(_visibilityHashLogical, logicalNow))
+        {
+            _visibilityHashLogical = logicalNow;
+            _visibilityHashValue = VisibilityHash(world);
+            _visibilityHashValid = true;
+        }
+        return _visibilityHashValue;
+    }
+
+    private static bool RefreshDue(double lastLogical, double logicalNow)
+    {
+        return double.IsNaN(lastLogical) || logicalNow < lastLogical || logicalNow - lastLogical >= LogicalRefreshSeconds;
     }
 
     /// <summary>Rebuilds the stored inspector data for the current selection after a strategy change.</summary>
@@ -436,6 +484,7 @@ internal sealed class WarMapGui : DialogBase
             _selectionInfo = null;
             _selectedTitle = "";
             _inspectorDirty = true;
+            _labelsDirty = true;
             return;
         }
         string nextTitle = BuildTitle(info);
@@ -450,6 +499,7 @@ internal sealed class WarMapGui : DialogBase
         _selectionInfo = info;
         _selectedTitle = nextTitle;
         _inspectorDirty = true;
+        _labelsDirty = true;
     }
 
     /// <summary>Full description equality: DebugSummary only carries the key, not the localized args.</summary>
@@ -534,6 +584,7 @@ internal sealed class WarMapGui : DialogBase
             {
                 return;
             }
+            double logicalNow = LogicalSeconds();
             StrategyState? currentStrategy = GetStrategy();
             long eventId = currentStrategy?.LastEventId ?? 0;
             if (eventId != _lastSeenEventId)
@@ -552,26 +603,30 @@ internal sealed class WarMapGui : DialogBase
                 _lastSeenStrategyMapHash = strategyHash;
                 RefreshSelectionInfo(world);
             }
-            if (_inspectorDirty)
+            // H4-m3: strategy/event churn only marks the inspector dirty; the widget rebuild runs at most
+            // once per 0.25 s of logical time (direct user selection stays immediate, even while paused).
+            if (_inspectorDirty && (_inspectorUrgent || RefreshDue(_lastInspectorRebuildLogical, logicalNow)))
             {
+                bool urgent = _inspectorUrgent;
                 var sw = Stopwatch.StartNew();
                 try
                 {
                     RebuildInspector();
                     _inspectorDirty = false;
+                    _inspectorUrgent = false;
+                    _lastInspectorRebuildLogical = logicalNow;
                 }
                 catch (Exception ex)
                 {
-                    // Keep the dirty flag for the next logical frame, but do not crash the map frame.
+                    // Keep dirty/urgent flags for the next refresh window, but do not crash the map frame.
+                    _inspectorUrgent = urgent;
                     ModEntry.LogOnce("WORLD map inspector error: " + ex.GetType().Name + ": " + ex.Message);
                 }
                 sw.Stop();
                 LogSlow("inspector", sw.Elapsed.TotalMilliseconds, "lines=" + _inspectorScroll.Children.Count.ToString(CultureInfo.InvariantCulture));
             }
 
-            int visibilityHash = VisibilityHash(world);
-            _visibilityHashFrameTime = LogicalSeconds();
-            _visibilityHashFrameValue = visibilityHash;
+            int visibilityHash = EnsureVisibilityHash(world, logicalNow);
             if (visibilityHash != _lastSeenVisibilityHash)
             {
                 _lastSeenVisibilityHash = visibilityHash;
@@ -751,9 +806,15 @@ internal sealed class WarMapGui : DialogBase
         }
         _lastSlowLogAt[phase] = now;
         ModEntry.Log("WORLD map slow phase=" + phase + " ms=" + ms.ToString("0.0", CultureInfo.InvariantCulture)
-            + " batches=" + _batches.Count.ToString(CultureInfo.InvariantCulture)
+            + " batches=" + TotalBatchCount().ToString(CultureInfo.InvariantCulture)
             + " labels=" + _staticLabels.Count.ToString(CultureInfo.InvariantCulture)
             + (extra.Length > 0 ? " " + extra : ""));
+    }
+
+    private int TotalBatchCount()
+    {
+        return _backBatches.Count + _worldBatches.Count + _bodyBatches.Count
+            + _dynamicSectorBatches.Count + _dynamicRadarBatches.Count + _dynamicMarkerBatches.Count;
     }
 
     /// <summary>
@@ -1080,6 +1141,7 @@ internal sealed class WarMapGui : DialogBase
         _selectionInfo = info;
         _selectedTitle = info != null ? BuildTitle(info) : "";
         _inspectorDirty = true;
+        _inspectorUrgent = true;
         // Selection only changes the label layout and dynamic highlight, not the world quads/sprites.
         _labelsDirty = true;
         if (hit.IsNone)
@@ -1108,6 +1170,7 @@ internal sealed class WarMapGui : DialogBase
         _selectionInfo = null;
         _selectedTitle = "";
         _inspectorDirty = true;
+        _inspectorUrgent = true;
         _labelsDirty = true;
         ModEntry.Log("WORLD map select kind=None");
     }
@@ -1514,18 +1577,37 @@ internal sealed class WarMapGui : DialogBase
             {
                 return;
             }
-            int visibilityHash = _visibilityHashFrameTime.Equals(LogicalSeconds()) ? _visibilityHashFrameValue : VisibilityHash(world);
+            double logicalNow = LogicalSeconds();
+            int visibilityHash = EnsureVisibilityHash(world, logicalNow);
             int strategyHash = StrategyMapHashCached(GetStrategy());
             var key = new CacheKey(
                 uiScreenRect.X, uiScreenRect.Y, uiScreenRect.Width, uiScreenRect.Height,
                 camera.CenterX, camera.CenterY, camera.Zoom, camera.ViewportWidth, camera.ViewportHeight,
-                world.RadiusMeters, world.Seed, visibilityHash, strategyHash, (int)_layers, CurrentLanguageId());
+                world.RadiusMeters, world.Seed, visibilityHash, (int)_layers, CurrentLanguageId());
             if (!_cacheValid || !_cacheKey.Equals(key))
             {
                 var swCache = Stopwatch.StartNew();
-                RebuildCache(world, uiScreenRect, camera, visibilityHash, key);
+                RebuildStaticCache(world, uiScreenRect, camera, key);
                 swCache.Stop();
                 LogSlow("cache", swCache.Elapsed.TotalMilliseconds, "");
+            }
+            // H4-M3: strategy changes only rebuild the small dynamic layer (visible sector control,
+            // radar rings, station/point markers); static world/bodies/fields/labels stay cached.
+            var geometryKey = new DynamicGeometryKey(
+                uiScreenRect.X, uiScreenRect.Y, uiScreenRect.Width, uiScreenRect.Height,
+                camera.CenterX, camera.CenterY, camera.Zoom, camera.ViewportWidth, camera.ViewportHeight,
+                world.RadiusMeters, world.Seed, visibilityHash, (int)_layers);
+            var dynamicKey = new DynamicCacheKey(geometryKey, strategyHash, _strategyInstanceRevision);
+            bool geometryChanged = !_dynamicGeometryValid || !_dynamicGeometryKey.Equals(geometryKey);
+            if (!_dynamicCacheValid || geometryChanged || !_dynamicCacheKey.Equals(dynamicKey))
+            {
+                var swDynCache = Stopwatch.StartNew();
+                RebuildDynamicCache(world, uiScreenRect, camera, geometryChanged, dynamicKey);
+                _dynamicGeometryKey = geometryKey;
+                _dynamicGeometryValid = true;
+                swDynCache.Stop();
+                LogSlow("dyncache", swDynCache.Elapsed.TotalMilliseconds,
+                    "hexes=" + _lastDynamicHexesRebuilt.ToString(CultureInfo.InvariantCulture));
             }
             if (_labelsDirty)
             {
@@ -1539,12 +1621,12 @@ internal sealed class WarMapGui : DialogBase
             }
             using (gfx.PushClipperIntersect(pixelRect))
             {
-                for (int i = 0; i < _batches.Count; i++)
-                {
-                    Batch batch = _batches[i];
-                    gfx.SetToMaterial(batch.Material);
-                    gfx.Draw(batch.Quads);
-                }
+                DrawBatches(gfx, _backBatches);
+                DrawBatches(gfx, _dynamicSectorBatches);
+                DrawBatches(gfx, _worldBatches);
+                DrawBatches(gfx, _dynamicRadarBatches);
+                DrawBatches(gfx, _bodyBatches);
+                DrawBatches(gfx, _dynamicMarkerBatches);
                 gfx.SetToMaterial(null);
                 var swDynamic = Stopwatch.StartNew();
                 DrawDynamicLayer(gfx, world, uiScreenRect, camera);
@@ -1561,62 +1643,78 @@ internal sealed class WarMapGui : DialogBase
 
     private void DisposeCache()
     {
-        for (int i = 0; i < _batches.Count; i++)
-        {
-            _batches[i].Quads.Dispose();
-        }
-        _batches.Clear();
+        DisposeStaticCache();
+        DisposeDynamicCache();
         _staticLabels.Clear();
         _pendingLabels.Clear();
         _cacheValid = false;
         _labelsDirty = true;
+        _sectorQuads = null;
+        _sectorVisuals = null;
+        _dynamicGeometryValid = false;
+        // h5: a new game/load must not reuse visibility hash or inspector timing from the previous world.
+        _visibilityHashValid = false;
+        _visibilityHashLogical = double.NaN;
+        _lastInspectorRebuildLogical = double.NaN;
+        _inspectorUrgent = false;
     }
 
-    private void AddBatch(ISprite? material, List<Quad> quads)
+    private void DisposeStaticCache()
+    {
+        DisposeBatches(_backBatches);
+        DisposeBatches(_worldBatches);
+        DisposeBatches(_bodyBatches);
+    }
+
+    private void DisposeDynamicCache()
+    {
+        DisposeBatches(_dynamicSectorBatches);
+        DisposeBatches(_dynamicRadarBatches);
+        DisposeBatches(_dynamicMarkerBatches);
+        _dynamicCacheValid = false;
+    }
+
+    private static void DisposeBatches(List<Batch> batches)
+    {
+        for (int i = 0; i < batches.Count; i++)
+        {
+            batches[i].Quads.Dispose();
+        }
+        batches.Clear();
+    }
+
+    private void AddBatch(List<Batch> target, ISprite? material, List<Quad> quads)
     {
         if (quads.Count == 0)
         {
             return;
         }
         GraphicsArray<Quad> array = App.Graphics.CreateGraphicsArray(quads.ToArray(), PerformanceMode.Immutable);
-        _batches.Add(new Batch(material, array));
+        target.Add(new Batch(material, array));
     }
 
-    private void RebuildCache(WorldModel world, Rect rect, MapCamera camera, int visibilityHash, CacheKey key)
+    private static void DrawBatches(GraphicsManager gfx, List<Batch> batches)
     {
-        DisposeCache();
-        _cacheKey = key;
-
-        // Stage 6: sector control/ownership and station owners live in StrategyState; the static world
-        // data is only a fallback when there is no strategy (map must not show stale territories).
-        StrategyState? mapStrategy = GetStrategy();
-        Dictionary<long, SectorState>? dynamicSectors = null;
-        Dictionary<int, StationRecord>? dynamicStations = null;
-        if (mapStrategy != null)
+        for (int i = 0; i < batches.Count; i++)
         {
-            dynamicSectors = new Dictionary<long, SectorState>(mapStrategy.Sectors.Count);
-            for (int i = 0; i < mapStrategy.Sectors.Count; i++)
-            {
-                SectorState s = mapStrategy.Sectors[i];
-                dynamicSectors[((long)s.Q << 32) ^ (uint)s.R] = s;
-            }
-            dynamicStations = new Dictionary<int, StationRecord>();
-            for (int i = 0; i < mapStrategy.Stations.Count; i++)
-            {
-                StationRecord station = mapStrategy.Stations[i];
-                if (!station.StrategicPointId.HasValue)
-                {
-                    continue;
-                }
-                int pointId = station.StrategicPointId.Value;
-                bool alive = station.DestroyedAtTick <= 0 && station.Health > 0f;
-                if (!dynamicStations.TryGetValue(pointId, out StationRecord? existing)
-                    || (alive && (existing.DestroyedAtTick > 0 || existing.Health <= 0f)))
-                {
-                    dynamicStations[pointId] = station;
-                }
-            }
+            Batch batch = batches[i];
+            gfx.SetToMaterial(batch.Material);
+            gfx.Draw(batch.Quads);
         }
+    }
+
+    /// <summary>
+    /// H4-M3 static layer: backdrop, starfield, base hexes (Unknown outline/Explored neutral), border,
+    /// tunnels, asteroid fields, celestial bodies and all anti-overlap label candidates. The cache key
+    /// carries visibility/seed/radius/layers/language/camera but NOT the strategy hash, so sector control
+    /// and station ownership changes never repaint this layer.
+    /// </summary>
+    private void RebuildStaticCache(WorldModel world, Rect rect, MapCamera camera, CacheKey key)
+    {
+        DisposeStaticCache();
+        // h5: never publish the key/valid flag before the rebuild succeeds; an exception mid-build
+        // must leave the cache invalid so the next frame retries instead of drawing an empty map.
+        _cacheValid = false;
 
         Vector2 origin = new Vector2(rect.X, rect.Y);
         float scale = camera.ScalePixelsPerMeter;
@@ -1624,7 +1722,6 @@ internal sealed class WarMapGui : DialogBase
         float zoom = camera.Zoom;
         bool showSectors = (_layers & MapLayerFlags.Sectors) != 0;
         bool showTunnels = (_layers & MapLayerFlags.Tunnels) != 0;
-        bool showRadar = (_layers & MapLayerFlags.Radar) != 0;
         bool showLabels = (_layers & MapLayerFlags.Labels) != 0;
         List<LabelEntry> pendingLabels = _pendingLabels;
         pendingLabels.Clear();
@@ -1638,7 +1735,7 @@ internal sealed class WarMapGui : DialogBase
         // 1. Map backdrop.
         var backdrop = new List<Quad>(4);
         AddRect(backdrop, rect.X, rect.Y, rect.Width, rect.Height, MapBackdrop);
-        AddBatch(null, backdrop);
+        AddBatch(_backBatches, null, backdrop);
 
         // 2. Starfield (vanilla star.png converted to a soft alpha dot, tiled with parallax).
         ISprite? starSprite = GetStarSprite();
@@ -1648,10 +1745,11 @@ internal sealed class WarMapGui : DialogBase
             uint starSeed = (uint)(world.Seed & 0xFFFFFFFFUL) ^ (uint)(world.Seed >> 32);
             AddStarLayer(stars, rect, camera, starSprite, starSeed, 0.10f, 62f, 9f, 18f, 0.22f, 0.52f, 1);
             AddStarLayer(stars, rect, camera, starSprite, starSeed, 0.24f, 86f, 14f, 30f, 0.38f, 0.85f, 2);
-            AddBatch(starSprite, stars);
+            AddBatch(_backBatches, starSprite, stars);
         }
 
-        // 3. World space layer: sectors, border, tunnels, radar, fields.
+        // 3. Static world space layer: fog-fixed hexes, border, tunnels, fields.
+        // Visible sectors are painted by the dynamic layer (control/ownership live in StrategyState).
         var worldQuads = new List<Quad>(4096);
         if (showSectors)
         {
@@ -1661,11 +1759,12 @@ internal sealed class WarMapGui : DialogBase
                 if (sector.PlayerVisibility == SectorVisibility.Unknown)
                 {
                     AddSectorOutline(ToScreen, sector, hexRadius, worldQuads, new Color(0.38f, 0.46f, 0.58f, 0.085f), 1f);
-                    continue;
                 }
-                SectorState? liveSector = null;
-                dynamicSectors?.TryGetValue(((long)sector.Q << 32) ^ (uint)sector.R, out liveSector);
-                AddSector(ToScreen, sector, hexRadius, worldQuads, liveSector);
+                else if (sector.PlayerVisibility == SectorVisibility.Explored)
+                {
+                    // Explored sectors never reveal control (Q17): neutral static style, never strategy-driven.
+                    AddSector(ToScreen, sector, hexRadius, worldQuads, null);
+                }
             }
         }
 
@@ -1688,26 +1787,6 @@ internal sealed class WarMapGui : DialogBase
             }
         }
 
-        if (showRadar)
-        {
-            List<GlobalWar.Core.Radar.StaticRadarSource> sources = GlobalWar.Core.Radar.WorldRadarSources.Build(world, GetStrategy());
-            for (int i = 0; i < sources.Count; i++)
-            {
-                GlobalWar.Core.Radar.StaticRadarSource source = sources[i];
-                if (!source.IsAlive || source.FactionId != world.PlayerFactionId || source.RangeMeters <= 0f)
-                {
-                    continue;
-                }
-                Vector2 pos = ToScreen(source.Position);
-                float radius = source.RangeMeters * scale;
-                if (radius > 2f)
-                {
-                    AddCircleOutline(worldQuads, pos, radius, 1.5f, RadarRingColor, CircleSegments(radius));
-                }
-                AddCircleFilled(worldQuads, pos, 2.5f, RadarRingColor, 8);
-            }
-        }
-
         for (int i = 0; i < world.AsteroidFields.Count; i++)
         {
             AsteroidFieldRecord field = world.AsteroidFields[i];
@@ -1723,7 +1802,7 @@ internal sealed class WarMapGui : DialogBase
                 pendingLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + radius + 4f), L(KeyPrefix + "FieldTitle"), true, PriorityField));
             }
         }
-        AddBatch(null, worldQuads);
+        AddBatch(_worldBatches, null, worldQuads);
 
         // 4. Celestial body sprites, grouped by texture in first-appearance order.
         var bodyMaterials = new List<ISprite>();
@@ -1764,13 +1843,172 @@ internal sealed class WarMapGui : DialogBase
         }
         for (int i = 0; i < bodyMaterials.Count; i++)
         {
-            AddBatch(bodyMaterials[i], bodyQuads[bodyMaterials[i]]);
+            AddBatch(_bodyBatches, bodyMaterials[i], bodyQuads[bodyMaterials[i]]);
         }
 
-        // 5. Strategic point markers (Visible sectors only).
-        var markerQuads = new List<Quad>(1024);
+        // 5. Strategic point labels (Visible sectors only). Markers are drawn by the dynamic layer
+        // because station ownership follows StrategyState; label text/priority/positions are strategy-free.
         bool labelKeyPoints = showLabels && zoom >= LabelZoomKeyPoints;
         bool labelAllPoints = showLabels && zoom >= LabelZoomAllPoints;
+        for (int i = 0; i < world.StrategicPoints.Count; i++)
+        {
+            StrategicPoint point = world.StrategicPoints[i];
+            if (!IsSectorVisible(world, point.Position, hexRadius))
+            {
+                continue;
+            }
+            if (labelAllPoints || (labelKeyPoints && (point.IsKeyPoint || point.Kind == StrategicPointKind.RadarTower)))
+            {
+                Vector2 pos = ToScreen(point.Position);
+                float size = point.IsKeyPoint ? 5.5f : 4.2f;
+                int priority = point.IsKeyPoint || point.Kind == StrategicPointKind.RadarTower ? PriorityKeyPoint : PriorityPoint;
+                pendingLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + size + 6f), L(MapSelectionInfo.KindKey(point.Kind)), true, priority));
+            }
+        }
+        _staticLabels.Clear();
+        ApplyLabelLayout(world, rect, camera, pendingLabels);
+        _labelsDirty = false;
+        _cacheKey = key;
+        _cacheValid = true;
+    }
+
+    /// <summary>
+    /// H4-M3 dynamic layer: control/ownership of visible sectors, radar rings and point/station markers.
+    /// Rebuilt when the strategy hash changes or the map geometry/visibility changes. When only strategy
+    /// state changed, per-sector visuals are compared and only changed hexes regenerate their quads.
+    /// </summary>
+    private void RebuildDynamicCache(WorldModel world, Rect rect, MapCamera camera, bool geometryChanged, DynamicCacheKey key)
+    {
+        DisposeDynamicCache();
+        // h5: key/valid are published only after the whole dynamic layer is built (see static cache).
+        _dynamicCacheValid = false;
+
+        // Stage 6: sector control/ownership and station owners live in StrategyState; the static world
+        // data is only a fallback when there is no strategy (map must not show stale territories).
+        StrategyState? mapStrategy = GetStrategy();
+        Dictionary<long, SectorState>? dynamicSectors = null;
+        Dictionary<int, StationRecord>? dynamicStations = null;
+        if (mapStrategy != null)
+        {
+            dynamicSectors = new Dictionary<long, SectorState>(mapStrategy.Sectors.Count);
+            for (int i = 0; i < mapStrategy.Sectors.Count; i++)
+            {
+                SectorState s = mapStrategy.Sectors[i];
+                dynamicSectors[((long)s.Q << 32) ^ (uint)s.R] = s;
+            }
+            dynamicStations = new Dictionary<int, StationRecord>();
+            for (int i = 0; i < mapStrategy.Stations.Count; i++)
+            {
+                StationRecord station = mapStrategy.Stations[i];
+                if (!station.StrategicPointId.HasValue)
+                {
+                    continue;
+                }
+                int pointId = station.StrategicPointId.Value;
+                bool alive = station.DestroyedAtTick <= 0 && station.Health > 0f;
+                if (!dynamicStations.TryGetValue(pointId, out StationRecord? existing)
+                    || (alive && (existing.DestroyedAtTick > 0 || existing.Health <= 0f)))
+                {
+                    dynamicStations[pointId] = station;
+                }
+            }
+        }
+
+        Vector2 origin = new Vector2(rect.X, rect.Y);
+        float scale = camera.ScalePixelsPerMeter;
+        float hexRadius = HexSectors.HexRadiusMetersFor(world.RadiusMeters);
+        bool showSectors = (_layers & MapLayerFlags.Sectors) != 0;
+        bool showRadar = (_layers & MapLayerFlags.Radar) != 0;
+
+        Vector2 ToScreen(WorldVector2 w)
+        {
+            WorldVector2 s = camera.WorldToScreen(w);
+            return new Vector2(origin.X + s.X, origin.Y + s.Y);
+        }
+
+        // 1. Visible sector control/ownership (changed hexes only when geometry is unchanged).
+        int sectorCount = world.Sectors.Count;
+        if (_sectorQuads == null || _sectorQuads.Length != sectorCount || _sectorVisuals == null || _sectorVisuals.Length != sectorCount)
+        {
+            _sectorQuads = new List<Quad>?[sectorCount];
+            _sectorVisuals = new SectorVisual[sectorCount];
+            geometryChanged = true;
+        }
+        List<Quad>?[] sectorQuads = _sectorQuads!;
+        SectorVisual[] sectorVisuals = _sectorVisuals!;
+        int hexesRebuilt = 0;
+        for (int i = 0; i < sectorCount; i++)
+        {
+            HexSectorState sector = world.Sectors[i];
+            SectorState? liveSector = null;
+            dynamicSectors?.TryGetValue(((long)sector.Q << 32) ^ (uint)sector.R, out liveSector);
+            var visual = new SectorVisual(sector, liveSector);
+            if (!geometryChanged && sectorVisuals[i].Equals(visual))
+            {
+                continue;
+            }
+            sectorVisuals[i] = visual;
+            hexesRebuilt++;
+            List<Quad>? quads = null;
+            if (showSectors && sector.PlayerVisibility == SectorVisibility.Visible)
+            {
+                quads = new List<Quad>(20);
+                AddSector(ToScreen, sector, hexRadius, quads, liveSector);
+            }
+            sectorQuads[i] = quads;
+        }
+        _lastDynamicHexesRebuilt = hexesRebuilt;
+        if (showSectors)
+        {
+            int quadCount = 0;
+            for (int i = 0; i < sectorCount; i++)
+            {
+                List<Quad>? cached = sectorQuads[i];
+                if (cached != null)
+                {
+                    quadCount += cached.Count;
+                }
+            }
+            if (quadCount > 0)
+            {
+                var sectorLayerQuads = new List<Quad>(quadCount);
+                for (int i = 0; i < sectorCount; i++)
+                {
+                    List<Quad>? cached = sectorQuads[i];
+                    if (cached != null)
+                    {
+                        sectorLayerQuads.AddRange(cached);
+                    }
+                }
+                AddBatch(_dynamicSectorBatches, null, sectorLayerQuads);
+            }
+        }
+
+        // 2. Player radar rings (station/tower aliveness and faction come from StrategyState).
+        if (showRadar)
+        {
+            var radarQuads = new List<Quad>(64);
+            List<GlobalWar.Core.Radar.StaticRadarSource> sources = GlobalWar.Core.Radar.WorldRadarSources.Build(world, mapStrategy);
+            for (int i = 0; i < sources.Count; i++)
+            {
+                GlobalWar.Core.Radar.StaticRadarSource source = sources[i];
+                if (!source.IsAlive || source.FactionId != world.PlayerFactionId || source.RangeMeters <= 0f)
+                {
+                    continue;
+                }
+                Vector2 pos = ToScreen(source.Position);
+                float radius = source.RangeMeters * scale;
+                if (radius > 2f)
+                {
+                    AddCircleOutline(radarQuads, pos, radius, 1.5f, RadarRingColor, CircleSegments(radius));
+                }
+                AddCircleFilled(radarQuads, pos, 2.5f, RadarRingColor, 8);
+            }
+            AddBatch(_dynamicRadarBatches, null, radarQuads);
+        }
+
+        // 3. Strategic point / station markers (Visible sectors only).
+        var markerQuads = new List<Quad>(1024);
         for (int i = 0; i < world.StrategicPoints.Count; i++)
         {
             StrategicPoint point = world.StrategicPoints[i];
@@ -1792,17 +2030,10 @@ internal sealed class WarMapGui : DialogBase
             {
                 AddCircleOutline(markerQuads, pos, size + 4.5f, 1.4f, color, 16);
             }
-            if (labelAllPoints || (labelKeyPoints && (point.IsKeyPoint || point.Kind == StrategicPointKind.RadarTower)))
-            {
-                int priority = point.IsKeyPoint || point.Kind == StrategicPointKind.RadarTower ? PriorityKeyPoint : PriorityPoint;
-                pendingLabels.Add(new LabelEntry(new Vector2(pos.X, pos.Y + size + 6f), L(MapSelectionInfo.KindKey(point.Kind)), true, priority));
-            }
         }
-        AddBatch(null, markerQuads);
-        _staticLabels.Clear();
-        ApplyLabelLayout(world, rect, camera, pendingLabels);
-        _labelsDirty = false;
-        _cacheValid = true;
+        AddBatch(_dynamicMarkerBatches, null, markerQuads);
+        _dynamicCacheKey = key;
+        _dynamicCacheValid = true;
     }
 
     private void ApplyLabelLayout(WorldModel world, Rect rect, MapCamera camera, List<LabelEntry> pending)
@@ -2888,6 +3119,124 @@ internal sealed class WarMapGui : DialogBase
         }
     }
 
+    /// <summary>
+    /// Visual inputs of one sector's dynamic hex: visibility and the live strategy state that chooses
+    /// fill/edge colors. Used to skip unchanged hexes when only the strategy changed.
+    /// </summary>
+    private readonly struct SectorVisual : IEquatable<SectorVisual>
+    {
+        private readonly bool _valid;
+        private readonly int _visibility;
+        private readonly bool _hasLive;
+        private readonly int _owner;
+        private readonly int _controlABits;
+        private readonly int _controlBBits;
+
+        public SectorVisual(HexSectorState sector, SectorState? live)
+        {
+            _valid = true;
+            _visibility = (int)sector.PlayerVisibility;
+            if (live != null)
+            {
+                _hasLive = true;
+                _owner = live.OwnerFactionId;
+                _controlABits = BitConverter.SingleToInt32Bits(live.ControlA);
+                _controlBBits = BitConverter.SingleToInt32Bits(live.ControlB);
+            }
+        }
+
+        public bool Equals(SectorVisual other)
+        {
+            return _valid == other._valid && _visibility == other._visibility && _hasLive == other._hasLive
+                && _owner == other._owner && _controlABits == other._controlABits && _controlBBits == other._controlBBits;
+        }
+
+        public override bool Equals(object? obj) => obj is SectorVisual other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(_valid, _visibility, _hasLive, _owner, _controlABits, _controlBBits);
+        }
+    }
+
+    private readonly struct DynamicGeometryKey : IEquatable<DynamicGeometryKey>
+    {
+        private readonly float _x;
+        private readonly float _y;
+        private readonly float _w;
+        private readonly float _h;
+        private readonly float _centerX;
+        private readonly float _centerY;
+        private readonly float _zoom;
+        private readonly float _viewW;
+        private readonly float _viewH;
+        private readonly float _worldRadius;
+        private readonly ulong _seed;
+        private readonly int _visibilityHash;
+        private readonly int _layers;
+
+        public DynamicGeometryKey(float x, float y, float w, float h, float centerX, float centerY, float zoom,
+            float viewW, float viewH, float worldRadius, ulong seed, int visibilityHash, int layers)
+        {
+            _x = x;
+            _y = y;
+            _w = w;
+            _h = h;
+            _centerX = centerX;
+            _centerY = centerY;
+            _zoom = zoom;
+            _viewW = viewW;
+            _viewH = viewH;
+            _worldRadius = worldRadius;
+            _seed = seed;
+            _visibilityHash = visibilityHash;
+            _layers = layers;
+        }
+
+        public bool Equals(DynamicGeometryKey other)
+        {
+            return _x == other._x && _y == other._y && _w == other._w && _h == other._h
+                && _centerX == other._centerX && _centerY == other._centerY && _zoom == other._zoom
+                && _viewW == other._viewW && _viewH == other._viewH && _worldRadius == other._worldRadius
+                && _seed == other._seed && _visibilityHash == other._visibilityHash && _layers == other._layers;
+        }
+
+        public override bool Equals(object? obj) => obj is DynamicGeometryKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(_x, _y, _w, _h, _centerX, _centerY, _zoom,
+                HashCode.Combine(_viewW, _viewH, _worldRadius, _seed, _visibilityHash, _layers));
+        }
+    }
+
+    private readonly struct DynamicCacheKey : IEquatable<DynamicCacheKey>
+    {
+        private readonly DynamicGeometryKey _geometry;
+        private readonly int _strategyHash;
+        private readonly int _strategyRevision;
+
+        public DynamicCacheKey(DynamicGeometryKey geometry, int strategyHash, int strategyRevision)
+        {
+            _geometry = geometry;
+            _strategyHash = strategyHash;
+            _strategyRevision = strategyRevision;
+        }
+
+        public bool Equals(DynamicCacheKey other)
+        {
+            return _strategyHash == other._strategyHash && _strategyRevision == other._strategyRevision
+                && _geometry.Equals(other._geometry);
+        }
+
+        public override bool Equals(object? obj) => obj is DynamicCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(_geometry, _strategyHash, _strategyRevision);
+        }
+    }
+
     private readonly struct CacheKey : IEquatable<CacheKey>
     {
         private readonly float _x;
@@ -2902,12 +3251,11 @@ internal sealed class WarMapGui : DialogBase
         private readonly float _worldRadius;
         private readonly ulong _seed;
         private readonly int _visibilityHash;
-        private readonly int _strategyHash;
         private readonly int _layers;
         private readonly string _language;
 
         public CacheKey(float x, float y, float w, float h, float centerX, float centerY, float zoom,
-            float viewW, float viewH, float worldRadius, ulong seed, int visibilityHash, int strategyHash, int layers, string language)
+            float viewW, float viewH, float worldRadius, ulong seed, int visibilityHash, int layers, string language)
         {
             _x = x;
             _y = y;
@@ -2921,7 +3269,6 @@ internal sealed class WarMapGui : DialogBase
             _worldRadius = worldRadius;
             _seed = seed;
             _visibilityHash = visibilityHash;
-            _strategyHash = strategyHash;
             _layers = layers;
             _language = language ?? "";
         }
@@ -2931,7 +3278,7 @@ internal sealed class WarMapGui : DialogBase
             return _x == other._x && _y == other._y && _w == other._w && _h == other._h
                 && _centerX == other._centerX && _centerY == other._centerY && _zoom == other._zoom
                 && _viewW == other._viewW && _viewH == other._viewH && _worldRadius == other._worldRadius
-                && _seed == other._seed && _visibilityHash == other._visibilityHash && _strategyHash == other._strategyHash
+                && _seed == other._seed && _visibilityHash == other._visibilityHash
                 && _layers == other._layers
                 && string.Equals(_language, other._language, StringComparison.Ordinal);
         }
@@ -2941,7 +3288,7 @@ internal sealed class WarMapGui : DialogBase
         public override int GetHashCode()
         {
             return HashCode.Combine(_x, _y, _w, _h, _centerX, _centerY, _zoom,
-                HashCode.Combine(_viewW, _viewH, _worldRadius, _seed, _visibilityHash, _strategyHash, _layers, _language));
+                HashCode.Combine(_viewW, _viewH, _worldRadius, _seed, _visibilityHash, _layers, _language));
         }
     }
 }

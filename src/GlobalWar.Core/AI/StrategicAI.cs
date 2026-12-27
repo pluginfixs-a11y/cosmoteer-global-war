@@ -78,8 +78,9 @@ public static class StrategicAI
             {
                 continue;
             }
+            // I1-minor: intercept the approaching attacker instead of parking on the station.
             defender.State = FleetState.EnRoute;
-            defender.TargetPosition = station.Position;
+            defender.TargetPosition = attacker != null ? attacker.Position : station.Position;
             defender.TargetStationId = 0;
             defender.HuntPlayer = false;
             defender.LastOrderTick = tick;
@@ -170,10 +171,12 @@ public static class StrategicAI
     private static bool StationUnderThreat(StrategyState state, StationRecord station, int factionId, long tick, out FleetRecord? attacker)
     {
         attacker = null;
+        // Deterministic choice independent of state.Fleets list order: explicit siege orders win,
+        // then the lowest fleet id within ThreatRadiusMeters.
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
-            if (fleet.Ships.Count == 0 || fleet.FactionId == factionId || StrategySim.IsPinned(fleet.Ships))
+            if (fleet.Ships.Count == 0 || fleet.FactionId == factionId)
             {
                 continue;
             }
@@ -181,18 +184,20 @@ public static class StrategicAI
             {
                 continue;
             }
-            if (fleet.State == FleetState.Attack && fleet.TargetStationId == station.Id)
+            bool explicitAttack = fleet.State == FleetState.Attack && fleet.TargetStationId == station.Id;
+            bool inRadius = fleet.Position.DistanceSquaredTo(station.Position) <= ThreatRadiusSq;
+            if (!explicitAttack && !inRadius)
             {
-                attacker = fleet;
-                return true;
+                continue;
             }
-            if (fleet.Position.DistanceSquaredTo(station.Position) <= ThreatRadiusSq)
+            if (attacker == null
+                || (explicitAttack && !(attacker.State == FleetState.Attack && attacker.TargetStationId == station.Id))
+                || ((explicitAttack == (attacker.State == FleetState.Attack && attacker.TargetStationId == station.Id)) && fleet.Id < attacker.Id))
             {
                 attacker = fleet;
-                return true;
             }
         }
-        return false;
+        return attacker != null;
     }
 
     private static FleetRecord? FindNearestFleet(StrategyState state, int factionId, WorldVector2 pos, HashSet<int> assigned, bool allowHuntingPlayer)

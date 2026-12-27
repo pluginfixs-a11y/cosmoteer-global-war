@@ -30,6 +30,10 @@ internal sealed class GlobalWarSettingsPanel
     private FloatEditField? _recoverySmallScale;
     private FloatEditField? _recoveryHugeScale;
     private TextEditField? _hotkey;
+    private ToggleButton? _aiBoost;
+    private FloatEditField? _rwrMinAlpha;
+    private TextEditField? _radarModeHotkey;
+    private TextEditField? _radarPassiveHotkey;
     private ToggleButton? _forceUnlimited;
     private Label? _restartHint;
 
@@ -56,6 +60,29 @@ internal sealed class GlobalWarSettingsPanel
         _hotkey.Text = draft.Boost.Hotkey;
         _hotkey.ToolTips.TextProvider = Strings.KeyString("GlobalWar/Settings/HotkeyTip");
         parent.AddChild(UITools.WrapInLabeledBox(_hotkey, Strings.KeyString("GlobalWar/Settings/Hotkey"), 55f));
+
+        _aiBoost = new ToggleButton(ToggleButton.Style.Check);
+        _aiBoost.Height = 32f;
+        _aiBoost.TextProvider = Strings.KeyString("GlobalWar/Settings/AiBoostEnabled");
+        _aiBoost.ToolTips.TextProvider = Strings.KeyString("GlobalWar/Settings/AiBoostEnabledTip");
+        _aiBoost.IsSelected = draft.Boost.AiBoostEnabled;
+        parent.AddChild(_aiBoost);
+
+        AddSection(parent, "GlobalWar/SettingsSectionRadar");
+
+        _rwrMinAlpha = AddFloat(parent, draft.Radar.RwrMinAlpha, 0.2f, 1f, "RwrMinAlpha");
+
+        _radarModeHotkey = new TextEditField(TextEditField.DefaultSingleLine);
+        _radarModeHotkey.MaxTextLength = 16;
+        _radarModeHotkey.Text = draft.Radar.ModeHotkey;
+        _radarModeHotkey.ToolTips.TextProvider = Strings.KeyString("GlobalWar/Settings/RadarModeHotkeyTip");
+        parent.AddChild(UITools.WrapInLabeledBox(_radarModeHotkey, Strings.KeyString("GlobalWar/Settings/RadarModeHotkey"), 55f));
+
+        _radarPassiveHotkey = new TextEditField(TextEditField.DefaultSingleLine);
+        _radarPassiveHotkey.MaxTextLength = 16;
+        _radarPassiveHotkey.Text = draft.Radar.PassiveHotkey;
+        _radarPassiveHotkey.ToolTips.TextProvider = Strings.KeyString("GlobalWar/Settings/RadarPassiveHotkeyTip");
+        parent.AddChild(UITools.WrapInLabeledBox(_radarPassiveHotkey, Strings.KeyString("GlobalWar/Settings/RadarPassiveHotkey"), 55f));
 
         AddSection(parent, "GlobalWar/SettingsSectionRestart");
 
@@ -119,6 +146,10 @@ internal sealed class GlobalWarSettingsPanel
         if (_recoverySmallScale != null) _draft.Boost.RecoverySmallScale = _recoverySmallScale.Value;
         if (_recoveryHugeScale != null) _draft.Boost.RecoveryHugeScale = _recoveryHugeScale.Value;
         if (_hotkey != null) _draft.Boost.Hotkey = _hotkey.Text;
+        if (_aiBoost != null) _draft.Boost.AiBoostEnabled = _aiBoost.IsSelected;
+        if (_rwrMinAlpha != null) _draft.Radar.RwrMinAlpha = _rwrMinAlpha.Value;
+        if (_radarModeHotkey != null) _draft.Radar.ModeHotkey = _radarModeHotkey.Text;
+        if (_radarPassiveHotkey != null) _draft.Radar.PassiveHotkey = _radarPassiveHotkey.Text;
         if (_forceUnlimited != null) _draft.Limits.ForceUnlimitedLinearVelocity = _forceUnlimited.IsSelected;
     }
 
@@ -169,12 +200,28 @@ internal sealed class GlobalWarSettingsPanel
             errors.RemoveAll(e => e.StartsWith("Boost.Hotkey ", StringComparison.Ordinal));
             errors.Add(Strings.FormatText("GlobalWar/SettingsHotkeyInvalidFmt", draft.Boost.Hotkey));
         }
+        if (draft.Radar != null)
+        {
+            errors.RemoveAll(e => e.StartsWith("Radar.ModeHotkey ", StringComparison.Ordinal));
+            errors.RemoveAll(e => e.StartsWith("Radar.PassiveHotkey ", StringComparison.Ordinal));
+            if (!RadarHotkey.IsValid(draft.Radar.ModeHotkey))
+            {
+                errors.Add(Strings.FormatText("GlobalWar/SettingsRadarModeHotkeyInvalidFmt", draft.Radar.ModeHotkey ?? ""));
+            }
+            if (!RadarHotkey.IsValid(draft.Radar.PassiveHotkey))
+            {
+                errors.Add(Strings.FormatText("GlobalWar/SettingsRadarPassiveHotkeyInvalidFmt", draft.Radar.PassiveHotkey ?? ""));
+            }
+        }
         return errors;
     }
 
     public static bool LimitsDifferFromApplied(GlobalWarConfig config)
     {
-        return config.Limits.ForceUnlimitedLinearVelocity != Limits.ForceUnlimitedLinearVelocity;
+        // ShipPhysics applies ForceUnlimitedLinearVelocity only at construction, so this setting is
+        // the only one that still needs a game restart (compared against the startup value, not the
+        // live flag updated by ApplyLiveConfig for newly spawned ships).
+        return config.Limits.ForceUnlimitedLinearVelocity != Limits.StartupForceUnlimitedLinearVelocity;
     }
 
     public static bool ApplyDraft(GlobalWarConfig draft)

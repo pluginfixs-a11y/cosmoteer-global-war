@@ -381,7 +381,7 @@ public static class GlobalWarStateRules
             if (!FactionModel.IsKnown(ship.FactionId)) errors.Add("strategy ship " + ship.Id + " unknown factionId " + ship.FactionId);
             if (!Enum.IsDefined(typeof(ShipRole), ship.Role)) errors.Add("strategy ship " + ship.Id + " invalid role " + (int)ship.Role);
             if (!Enum.IsDefined(typeof(ShipClass), ship.Class)) errors.Add("strategy ship " + ship.Id + " invalid class " + (int)ship.Class);
-            if (ship.StateBytesVersion < 0 || ship.StateBytesVersion > 2) errors.Add("strategy ship " + ship.Id + " invalid stateBytesVersion " + ship.StateBytesVersion);
+            if (ship.StateBytesVersion < 0 || ship.StateBytesVersion > StrategyConstants.MaxStateBytesVersion) errors.Add("strategy ship " + ship.Id + " invalid stateBytesVersion " + ship.StateBytesVersion);
             // A materialized ship legitimately has version > 0 with StateBytes cleared (old saves included):
             // only bytes with a missing/bad version or broken base64 are invalid.
             if (!string.IsNullOrEmpty(ship.StateBytes))
@@ -631,7 +631,16 @@ public static class GlobalWarStateMigrator
             {
                 throw new InvalidDataException("No state migration registered from schema version " + version + " to " + (version + 1));
             }
-            step(root);
+            try
+            {
+                step(root);
+            }
+            catch (Exception ex)
+            {
+                // H5-6: every migration failure is reported as InvalidDataException with the step
+                // so the loader never sees raw ArgumentOutOfRange/NullReference/format exceptions.
+                throw new InvalidDataException("State migration " + version + "->" + (version + 1) + " failed: " + ex.Message, ex);
+            }
             root["schemaVersion"] = version + 1;
         }
     }
@@ -815,7 +824,7 @@ public static class GlobalWarStateMigrations
         root["worldSpawned"] = false;
     }
 
-    private static bool TryGetULong(JsonObject root, string name, out ulong value)
+    internal static bool TryGetULong(JsonObject root, string name, out ulong value)
     {
         value = 0;
         if (!root.TryGetPropertyValue(name, out JsonNode? node) || node is not JsonValue jsonValue)
@@ -825,7 +834,7 @@ public static class GlobalWarStateMigrations
         return jsonValue.TryGetValue(out value);
     }
 
-    private static bool TryGetFloat(JsonObject root, string name, out float value)
+    internal static bool TryGetFloat(JsonObject root, string name, out float value)
     {
         value = 0f;
         if (!root.TryGetPropertyValue(name, out JsonNode? node) || node is not JsonValue jsonValue)
@@ -906,6 +915,21 @@ public static class GlobalWarStateCodec
         {
             throw new InvalidDataException("State schema version " + version + " is newer than supported " + CurrentSchemaVersion);
         }
+        // H5-6: validate seed/radius before any migration so corrupt legacy saves fail with
+        // InvalidDataException instead of ArgumentOutOfRange/format exceptions inside migration steps.
+        if (!GlobalWarStateMigrations.TryGetULong(root, "seed", out _))
+        {
+            throw new InvalidDataException("State JSON missing or invalid integer 'seed'");
+        }
+        if (!GlobalWarStateMigrations.TryGetFloat(root, "worldRadiusMeters", out float savedRadius))
+        {
+            throw new InvalidDataException("State JSON missing or invalid number 'worldRadiusMeters'");
+        }
+        List<string> radiusErrors = GlobalWarStateRules.ValidateRadius(savedRadius);
+        if (radiusErrors.Count > 0)
+        {
+            throw new InvalidDataException("State JSON invalid worldRadiusMeters: " + string.Join("; ", radiusErrors));
+        }
         bool migrated = version < CurrentSchemaVersion;
         if (migrated)
         {
@@ -925,9 +949,9 @@ public static class GlobalWarStateCodec
         {
             throw new InvalidDataException("State JSON deserialized to null");
         }
-        // Old saves may carry pending pairs that point at already removed units: drop them before
-        // validation so the rest of the state still loads.
-        if (state.Strategy != null)
+        // H5-10: only pre-v4 saves carried pending pairs pointing at already removed units.
+        // From v4 on an unknown pair is a corrupt state and must be rejected by ValidateStrategy.
+        if (state.Strategy != null && version < 4)
         {
             GlobalWarStateRules.PruneUnknownPendingPairs(state.Strategy);
         }

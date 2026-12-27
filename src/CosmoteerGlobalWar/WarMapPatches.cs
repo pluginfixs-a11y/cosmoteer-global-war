@@ -24,7 +24,7 @@ internal static class WarMapPatches
             {
                 throw new MissingMethodException("GameGui.OnToggleMapClicked(object, EventArgs) not found");
             }
-            harmony.Patch(target, prefix: new HarmonyMethod(typeof(WarMapPatches), nameof(OnToggleMapClickedPrefix)));
+            harmony.Patch(target, prefix: new HarmonyMethod(typeof(WarMapPatches), nameof(OnToggleMapClickedPrefix)) { priority = 600 });
             report.Ok("gui.OnToggleMapClicked");
         }
         catch (Exception ex)

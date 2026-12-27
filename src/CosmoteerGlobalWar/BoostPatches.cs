@@ -15,23 +15,28 @@ namespace GlobalWar;
 internal static class BoostPatches
 {
     private static int _tickErrors;
+    private static int _tickErrorsLogged;
+    private static int _tickErrorsSuppressed;
 
     public static void Patch(Harmony harmony, PatchReport report)
     {
-        PatchOne(harmony, report, "boost.SimRoot.FixedUpdate", AccessTools.DeclaredMethod(typeof(SimRoot), "FixedUpdate", Type.EmptyTypes), null, nameof(SimTickPostfix));
-        PatchOne(harmony, report, "boost.Thruster.Force", AccessTools.PropertyGetter(typeof(Thruster), "Force"), null, nameof(ThrusterForcePostfix));
-        PatchOne(harmony, report, "boost.Thruster.MinActivation", AccessTools.PropertyGetter(typeof(Thruster), "MinActivation"), null, nameof(ThrusterMinActivationPostfix));
-        PatchOne(harmony, report, "boost.Thruster.MaxActivation", AccessTools.PropertyGetter(typeof(Thruster), "MaxActivation"), null, nameof(ThrusterMaxActivationPostfix));
-        PatchOne(harmony, report, "boost.Thruster.ApplyForce", AccessTools.DeclaredMethod(typeof(Thruster), "ApplyForce", new[] { typeof(Halfling.Geometry.Vector2).MakeByRefType() }), nameof(ThrusterApplyForcePrefix), null);
-        PatchOne(harmony, report, "boost.Weapon.HasPermissionToFire", AccessTools.DeclaredMethod(typeof(Weapon), "HasPermissionToFire"), null, nameof(WeaponPermissionPostfix));
-        PatchOne(harmony, report, "boost.ArcShield.ValidateShieldHit", AccessTools.DeclaredMethod(typeof(ArcShield), "ValidateShieldHit"), nameof(ShieldValidatePrefix), null);
-        PatchOne(harmony, report, "boost.Part.OnHealthChanged", AccessTools.DeclaredMethod(typeof(Part), "OnHealthChanged"), nameof(PartHealthChangedPrefix), null);
-        PatchOne(harmony, report, "boost.GameModeManager.AllowMPInput", AccessTools.DeclaredMethod(typeof(GameModeManager), "AllowMPInput"), null, nameof(AllowInputPostfix));
-        PatchOne(harmony, report, "strategy.GameModeManager.AllowMPInput", AccessTools.DeclaredMethod(typeof(GameModeManager), "AllowMPInput"), null, nameof(StrategyAllowInputPostfix));
-        PatchOne(harmony, report, "strategy.GameSaveHandler.TrySaveAsAsync", AccessTools.DeclaredMethod(typeof(Cosmoteer.Game.GameSaveHandler), "TrySaveAsAsync"), nameof(SavePreparePrefix), null);
+        // H6-4: explicit Harmony priorities (larger = earlier in 0Harmony 2).
+        // Save 750 -> Limits 700 -> Boost tick/GUI/Map 600 -> MP input (boost 590, strategy 580)
+        // -> Boost systems 500. See docs/Tech_Base.md "Порядок патчей".
+        PatchOne(harmony, report, "boost.SimRoot.FixedUpdate", AccessTools.DeclaredMethod(typeof(SimRoot), "FixedUpdate", Type.EmptyTypes), null, nameof(SimTickPostfix), 600);
+        PatchOne(harmony, report, "boost.Thruster.Force", AccessTools.PropertyGetter(typeof(Thruster), "Force"), null, nameof(ThrusterForcePostfix), 500);
+        PatchOne(harmony, report, "boost.Thruster.MinActivation", AccessTools.PropertyGetter(typeof(Thruster), "MinActivation"), null, nameof(ThrusterMinActivationPostfix), 500);
+        PatchOne(harmony, report, "boost.Thruster.MaxActivation", AccessTools.PropertyGetter(typeof(Thruster), "MaxActivation"), null, nameof(ThrusterMaxActivationPostfix), 500);
+        PatchOne(harmony, report, "boost.Thruster.ApplyForce", AccessTools.DeclaredMethod(typeof(Thruster), "ApplyForce", new[] { typeof(Halfling.Geometry.Vector2).MakeByRefType() }), nameof(ThrusterApplyForcePrefix), null, 500);
+        PatchOne(harmony, report, "boost.Weapon.HasPermissionToFire", AccessTools.DeclaredMethod(typeof(Weapon), "HasPermissionToFire"), null, nameof(WeaponPermissionPostfix), 500);
+        PatchOne(harmony, report, "boost.ArcShield.ValidateShieldHit", AccessTools.DeclaredMethod(typeof(ArcShield), "ValidateShieldHit"), nameof(ShieldValidatePrefix), null, 500);
+        PatchOne(harmony, report, "boost.Part.OnHealthChanged", AccessTools.DeclaredMethod(typeof(Part), "OnHealthChanged"), nameof(PartHealthChangedPrefix), null, 500);
+        PatchOne(harmony, report, "boost.GameModeManager.AllowMPInput", AccessTools.DeclaredMethod(typeof(GameModeManager), "AllowMPInput"), null, nameof(AllowInputPostfix), 590);
+        PatchOne(harmony, report, "strategy.GameModeManager.AllowMPInput", AccessTools.DeclaredMethod(typeof(GameModeManager), "AllowMPInput"), null, nameof(StrategyAllowInputPostfix), 580);
+        PatchOne(harmony, report, "strategy.GameSaveHandler.TrySaveAsAsync", AccessTools.DeclaredMethod(typeof(Cosmoteer.Game.GameSaveHandler), "TrySaveAsAsync"), nameof(SavePreparePrefix), null, 750);
     }
 
-    private static void PatchOne(Harmony harmony, PatchReport report, string name, MethodBase? target, string? prefix, string? postfix)
+    private static void PatchOne(Harmony harmony, PatchReport report, string name, MethodBase? target, string? prefix, string? postfix, int priority)
     {
         try
         {
@@ -40,8 +45,8 @@ internal static class BoostPatches
                 throw new MissingMethodException("Patch target not found: " + name);
             }
             harmony.Patch(target,
-                prefix: prefix == null ? null : new HarmonyMethod(typeof(BoostPatches), prefix),
-                postfix: postfix == null ? null : new HarmonyMethod(typeof(BoostPatches), postfix));
+                prefix: prefix == null ? null : new HarmonyMethod(typeof(BoostPatches), prefix) { priority = priority },
+                postfix: postfix == null ? null : new HarmonyMethod(typeof(BoostPatches), postfix) { priority = priority });
             report.Ok(name);
         }
         catch (Exception ex)
@@ -58,9 +63,20 @@ internal static class BoostPatches
         }
         catch (Exception ex)
         {
-            if (_tickErrors++ < 5)
+            _tickErrors++;
+            if (_tickErrors <= 5)
             {
+                _tickErrorsLogged++;
                 ModEntry.Log("BOOST tick error #" + _tickErrors + ": " + ex);
+            }
+            else if (_tickErrors % 100 == 0)
+            {
+                _tickErrorsLogged++;
+                ModEntry.Log("BOOST tick errors total=" + _tickErrors + " suppressed=" + _tickErrorsSuppressed + ": " + ex);
+            }
+            else
+            {
+                _tickErrorsSuppressed++;
             }
         }
     }
@@ -175,7 +191,21 @@ internal static class BoostPatches
 
     private static void PartHealthChangedPrefix(Part __instance, int oldHealth, int newHealth)
     {
-        BoostManager.OnPartDamaged(__instance, newHealth < oldHealth);
+        bool damaged = newHealth < oldHealth;
+        BoostManager.OnPartDamaged(__instance, damaged);
+        // H4-M2: damage/destruction AND repair invalidate the radar part scan cache for this ship
+        // (a repaired radar block must restore RadarBlocks before the 5 s fallback TTL).
+        if (newHealth != oldHealth)
+        {
+            try
+            {
+                RadarRuntime.InvalidateScan(__instance.Ship);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("RADAR scan invalidate error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
     }
 
     private static void StrategyAllowInputPostfix(GameModeManager __instance, MPInput mpInput, ref bool __result)

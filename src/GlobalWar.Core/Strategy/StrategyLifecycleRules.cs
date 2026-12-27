@@ -55,6 +55,15 @@ public static class StrategyLifecycleRules
     }
 
     /// <summary>
+    /// H2-m2: when AdoptExisting strips our tag from junk that still maps to a ship record, the
+    /// record must be notified lost before the tag is removed so it cannot "resurrect" from save data.
+    /// </summary>
+    public static bool ShouldNotifyLostOnStrip(bool recordFound)
+    {
+        return recordFound;
+    }
+
+    /// <summary>
     /// Classify a ship that carries our strategic tag during load.
     /// Junk is never adopted and keeps its debris tag stripped; a ship that is already the registered
     /// instance is left alone (not treated as stale duplicate); a live different ship mapped to the

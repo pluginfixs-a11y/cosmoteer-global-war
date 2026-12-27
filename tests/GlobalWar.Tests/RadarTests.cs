@@ -1475,6 +1475,204 @@ public class RadarTests
             Assert.Equal(RadarTargetKind.Ship, fresh.Kind);
         }
     }
+
+    [Fact]
+    public void Step_MaxSignal4_DetectsLongRange_AndNebulaQueriedOncePerEntity()
+    {
+        // H4-M1: grid search radius must cover RangeMeters * MaxSignal (configurable 1..4).
+        var t = new RadarTuning { MaxSignal = 4f };
+        Assert.Empty(t.Validate());
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 2, RadarMode.Cone, 0f, 0.57f, own: true);
+        var hugeFar = Ship("huge", 1, 170_000f, 0f, 0, signal: 4f);
+        var smallFar = Ship("small", 1, 100_000f, 0f, 0, signal: 1f);
+        var nearby = Ship("near", 1, 20_000f, 0f, 0, signal: 1f);
+        RadarProfile sp = RadarGeometry.Profile(own, t);
+        Assert.Equal(45_000f, sp.RangeMeters, 1);
+        Assert.Equal(180_000f, RadarGeometry.DetectionRange(own, hugeFar, sp, false, t), 1);
+        Assert.Equal(45_000f, RadarGeometry.DetectionRange(own, smallFar, sp, false, t), 1);
+        var entities = new List<RadarEntity> { own, hugeFar, smallFar, nearby };
+        int nebulaCalls = 0;
+        double time = 0.0;
+        for (int i = 0; i < 30; i++)
+        {
+            time += 0.1;
+            int before = nebulaCalls;
+            sys.Step(obs, new RadarStepContext
+            {
+                Time = time,
+                Dt = 0.1f,
+                Entities = entities,
+                InNebula = p => { nebulaCalls++; return false; },
+                Tuning = t
+            });
+            Assert.Equal(entities.Count, nebulaCalls - before);
+        }
+        Assert.True(obs.Contacts.ContainsKey("huge"));
+        Assert.True(obs.Contacts.ContainsKey("near"));
+        Assert.False(obs.Contacts.ContainsKey("small"));
+    }
+
+    [Fact]
+    public void Step_SpatialGrid_MultiCell_ContactsRwr_AndDynamicHostilityEquivalence()
+    {
+        var t = new RadarTuning { MaxSignal = 4f };
+
+        List<RadarEntity> Build(float ox, float oy) => new List<RadarEntity>
+        {
+            Ship("own", 0, ox, oy, 2, RadarMode.Sphere, 0f, 0.57f, own: true),
+            // Enemy emitter (2 blocks, sphere 31.5 km; vs own signal 0.57 = 17.955 km) in a cell to the upper-left.
+            Ship("er", 1, ox - 12_000f, oy - 8_000f, 2, RadarMode.Sphere, MathF.PI, 0.8f),
+            // Quiet hostile in a negative-coordinate cell, 21.2 km from own (inside 31.5 * 0.8 = 25.2 km).
+            Ship("neg", 1, ox - 15_000f, oy - 15_000f, 0, RadarMode.Sphere, 0f, 0.8f),
+            // Signal 4 target at 67 km: only detected because MaxSignal = 4 (31.5 * 4 = 126 km).
+            Ship("huge", 1, ox + 50_000f, oy + 45_000f, 0, signal: 4f),
+            // Signal 0.8 target at 100 km: inside the grid query radius but outside 25.2 km detection.
+            Ship("far", 1, ox + 100_000f, oy, 0, signal: 0.8f)
+        };
+
+        const float Ox = -250_000f;
+        const float Oy = -250_000f;
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var entities = Build(Ox, Oy);
+        double time = 0.0;
+        for (int i = 0; i < 220; i++)
+        {
+            time += 0.1;
+            sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = t });
+        }
+        Assert.True(obs.Contacts.ContainsKey("er"));
+        Assert.True(obs.Contacts.ContainsKey("neg"));
+        Assert.True(obs.Contacts.ContainsKey("huge"));
+        Assert.False(obs.Contacts.ContainsKey("far"));
+        Assert.Equal(RadarIdentity.Enemy, obs.Contacts["er"].Identity);
+        Assert.Contains(obs.Rwr, b => b.SourceKey == "er" && (b.State == RwrState.Illuminated || b.State == RwrState.Detected || b.State == RwrState.Locking || b.State == RwrState.Locked));
+        Assert.DoesNotContain(obs.Rwr, b => b.SourceKey == "neg");
+        Assert.True(obs.EnemyTracks.ContainsKey("er|own"));
+
+        // Dynamic hostility (capitulation): the same grid/geometry stays silent in RWR and classifies as Neutral.
+        var sysPeace = new RadarSystem(t);
+        var peace = new RadarObserver { Key = "p2", FactionId = 0, BestShipKey = "own" };
+        var peaceEntities = Build(Ox, Oy);
+        double peaceTime = 0.0;
+        for (int i = 0; i < 220; i++)
+        {
+            peaceTime += 0.1;
+            sysPeace.Step(peace, new RadarStepContext
+            {
+                Time = peaceTime,
+                Dt = 0.1f,
+                Entities = peaceEntities,
+                IsHostile = (a, b) => false,
+                Tuning = t
+            });
+        }
+        Assert.True(peace.Contacts.TryGetValue("er", out RadarContact? erPeace));
+        Assert.Equal(RadarIdentity.Neutral, erPeace!.Identity);
+        Assert.Empty(peace.EnemyTracks);
+        Assert.Empty(peace.Rwr);
+    }
+
+    [Fact]
+    public void Step_RwrTrackKeys_FollowBestShipKeyChange()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own2" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
+        var own2 = Ship("own2", 0, 20_000f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
+        var enemy = Ship("er", 1, 20_000f, 5_000f, 1, RadarMode.Sphere, MathF.PI, 0.8f);
+        var entities = new List<RadarEntity> { own, own2, enemy };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 5.0);
+        Assert.True(obs.EnemyTracks.ContainsKey("er|own2"));
+        // Best ship switches (e.g. the closer ship is destroyed): track keys follow the new best key.
+        obs.BestShipKey = "own";
+        Run(sys, obs, entities, ref time, 0.1f, 0.2);
+        Assert.False(obs.EnemyTracks.ContainsKey("er|own2"));
+        Assert.True(obs.EnemyTracks.ContainsKey("er|own"));
+    }
+
+    [Fact]
+    public void ScanBudget_PriorityImmediate_AndRoundRobinBudget()
+    {
+        // New key (no cache) scans immediately.
+        var fresh = new RadarScanBudget.Request(0, isOwn: false, isBest: false, cachedEmitter: false, hasCache: false, invalidated: false, partChanged: false, ageSeconds: 0f);
+        Assert.True(RadarScanBudget.IsPriority(fresh));
+        Assert.True(RadarScanBudget.ShouldScanImmediate(fresh));
+        Assert.False(RadarScanBudget.IsFallbackDue(fresh));
+
+        // Cached non-emitter of another faction: not due before the 5 s fallback TTL.
+        var cachedQuiet = new RadarScanBudget.Request(1, false, false, false, true, false, false, 1f);
+        Assert.False(RadarScanBudget.IsPriority(cachedQuiet));
+        Assert.False(RadarScanBudget.ShouldScanImmediate(cachedQuiet));
+        Assert.False(RadarScanBudget.IsFallbackDue(cachedQuiet));
+        var longQuiet = new RadarScanBudget.Request(1, false, false, false, true, false, false, 5.5f);
+        Assert.True(RadarScanBudget.IsFallbackDue(longQuiet));
+        Assert.False(RadarScanBudget.ShouldScanImmediate(longQuiet));
+
+        // Own, best, emitter, damage-invalidated and part-changed ships bypass the budget.
+        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(2, true, false, false, true, false, false, 0.6f)));
+        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(3, false, true, false, true, false, false, 0.6f)));
+        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(4, false, false, true, true, false, false, 0.6f)));
+        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(5, false, false, false, true, true, false, 0.01f)));
+        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(6, false, false, false, true, false, true, 0.01f)));
+        Assert.False(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(2, true, false, false, true, false, false, 0.3f)));
+
+        // Round-robin: 10 due ships, at most 4 scans per step, every ship refreshed within 3 steps.
+        var seen = new HashSet<int>();
+        var selected = new List<int>();
+        int cursor = 0;
+        var counts = new List<int>();
+        for (int step = 0; step < 3; step++)
+        {
+            var requests = new List<RadarScanBudget.Request>();
+            for (int i = 0; i < 10; i++)
+            {
+                requests.Add(new RadarScanBudget.Request(i, false, false, false, true, false, false, seen.Contains(i) ? 0.1f : 6f));
+            }
+            int count = RadarScanBudget.SelectFallback(requests, ref cursor, RadarScanBudget.MaxFallbackScansPerStep, selected);
+            counts.Add(count);
+            Assert.True(count <= RadarScanBudget.MaxFallbackScansPerStep);
+            foreach (int index in selected)
+            {
+                Assert.True(seen.Add(index), "ship scanned twice in 3 steps: " + index);
+            }
+        }
+        Assert.Equal(new[] { 4, 4, 2 }, counts);
+        Assert.Equal(10, seen.Count);
+
+        // Priority and not-yet-due requests are never taken by the fallback selector.
+        var mixed = new List<RadarScanBudget.Request>
+        {
+            new RadarScanBudget.Request(0, false, false, false, true, false, false, 1f),
+            new RadarScanBudget.Request(1, true, false, false, true, false, false, 9f),
+            new RadarScanBudget.Request(2, false, false, false, true, false, false, 9f)
+        };
+        cursor = 0;
+        Assert.Equal(1, RadarScanBudget.SelectFallback(mixed, ref cursor, 4, selected));
+        Assert.Single(selected);
+        Assert.Equal(2, selected[0]);
+    }
+
+    [Fact]
+    public void FactionMapping_LocalShipUsesObserverFaction_AndPlayerIndexesMapToFactions()
+    {
+        // I3-minor: local player ship follows the observer faction (world.PlayerFactionId, 0 or 1).
+        Assert.Equal(StrategyFactions.CoalitionA, RadarFactionMapping.FactionForShip(isWreck: false, isLocalPlayerShip: true, playerIndex: 0, observerFactionId: StrategyFactions.CoalitionA));
+        Assert.Equal(StrategyFactions.CoalitionB, RadarFactionMapping.FactionForShip(isWreck: false, isLocalPlayerShip: true, playerIndex: 0, observerFactionId: StrategyFactions.CoalitionB));
+        Assert.Equal(StrategyFactions.Neutral, RadarFactionMapping.FactionForShip(isWreck: true, isLocalPlayerShip: true, playerIndex: 0, observerFactionId: StrategyFactions.CoalitionB));
+        Assert.Equal(StrategyFactions.CoalitionA, RadarFactionMapping.FactionForShip(false, false, StrategyFactions.ImperiumCivilian, StrategyFactions.CoalitionA));
+        Assert.Equal(StrategyFactions.CoalitionB, RadarFactionMapping.ForPlayerIndex(StrategyFactions.CabalMilitary));
+        Assert.Equal(StrategyFactions.Pirates, RadarFactionMapping.ForPlayerIndex(StrategyFactions.Barbarian));
+        Assert.Equal(StrategyFactions.Traders, RadarFactionMapping.ForPlayerIndex(StrategyFactions.MonolithCivilian));
+        Assert.Equal(StrategyFactions.Traders, RadarFactionMapping.ForPlayerIndex(GlobalWar.Core.Factions.FactionModel.MonolithMilitary));
+        Assert.Equal(StrategyFactions.MiningCompanies, RadarFactionMapping.ForPlayerIndex(StrategyFactions.IoCivilian));
+        Assert.Equal(StrategyFactions.Mercenaries, RadarFactionMapping.ForPlayerIndex(StrategyFactions.FringeCivilian));
+        Assert.Equal(StrategyFactions.Neutral, RadarFactionMapping.ForPlayerIndex(999));
+    }
 }
 
 internal static class RadarTestExtensions

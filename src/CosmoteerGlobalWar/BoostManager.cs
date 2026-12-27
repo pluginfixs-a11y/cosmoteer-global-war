@@ -133,9 +133,16 @@ internal static class BoostManager
         target.RecoverySmallScale = src.RecoverySmallScale;
         target.RecoveryHugeScale = src.RecoveryHugeScale;
         target.Hotkey = src.Hotkey;
+        bool aiWasEnabled = target.AiBoostEnabled;
+        target.AiBoostEnabled = src.AiBoostEnabled;
+        if (aiWasEnabled && !target.AiBoostEnabled)
+        {
+            // h6: turning AI boost off live must also stop already running AI boosts.
+            CancelAllAiBoosts();
+        }
         ModEntry.Log("BOOST config: charge=" + Cfg.ChargeSeconds + " base=" + Cfg.BaseMultiplier + " perEngine=" + Cfg.BonusPerSuperEngine + " max=" + Cfg.MaxMultiplier +
             " chargeSpeed=" + Cfg.ChargeMaxSpeedFactor + " recovery=" + Cfg.RecoverySeconds +
-            " activeTurn=" + Cfg.ActiveTurnRateFactor + " hotkey=" + Cfg.Hotkey);
+            " activeTurn=" + Cfg.ActiveTurnRateFactor + " hotkey=" + Cfg.Hotkey + " aiBoost=" + Cfg.AiBoostEnabled);
     }
 
     public static bool IsSuperEngine(Part? part)
@@ -280,16 +287,35 @@ internal static class BoostManager
 
     public static void Tick(SimRoot sim)
     {
+        if (sim == null)
+        {
+            return;
+        }
         double now = (double)sim.LogicalTime;
         double fixedInterval = (double)sim.FixedUpdater.Interval;
-        foreach (Ship ship in sim.Ships)
+        List<Ship>? disposed = null;
+        // Iterate only ships that actually have a boost state: never create states for the whole
+        // fleet (perf gate G2), and drop states of disposed ships.
+        foreach (KeyValuePair<Ship, ShipBoostState> entry in States)
         {
-            if (ship == null || ship.Physics == null || ship.Physics.Body == null)
+            Ship ship = entry.Key;
+            ShipBoostState state = entry.Value;
+            if (ship == null || ship.IsDisposed)
+            {
+                if (ship != null)
+                {
+                    (disposed ??= new List<Ship>()).Add(ship);
+                }
+                continue;
+            }
+            if (ship.Physics == null || ship.Physics.Body == null || !ship.ExistsInSim(sim))
             {
                 continue;
             }
-            ShipBoostState state = GetOrCreate(ship);
-            BindDrag(ship, state);
+            if (!state.DragBound)
+            {
+                BindDrag(ship, state);
+            }
             if (!double.IsNaN(state.LastNow) && now < state.LastNow)
             {
                 // Logical time rewound (rollback/load onto an existing ship): never feed a negative
@@ -311,6 +337,13 @@ internal static class BoostManager
             TryAutoCancelOnArrival(ship, state, now);
             Telemetry(ship, state, now);
         }
+        if (disposed != null)
+        {
+            foreach (Ship ship in disposed)
+            {
+                States.Remove(ship);
+            }
+        }
     }
 
     private static void TryAutoCancelOnArrival(Ship ship, ShipBoostState state, double now)
@@ -331,23 +364,50 @@ internal static class BoostManager
         double dist = 0.0;
         double arriveDist = 1.0;
         double leadDist = 0.0;
-        if (ship.Commands != null && ship.Commands.CurConfirmedCommand is MoveCommand move && move.Location.HasValue)
+        Command? command = ship.Commands?.CurConfirmedCommand;
+        BoostCommandStatus commandStatus;
+        if (command is MoveCommand move)
         {
-            hasDestination = true;
-            var dest = move.Location.Value;
-            var pos = body.WorldCenter;
-            double dx = (double)dest.X - pos.X;
-            double dy = (double)dest.Y - pos.Y;
-            dist = Math.Sqrt(dx * dx + dy * dy);
-            arriveDist = Math.Max(1.0, (double)ship.WorldBoundingRadius * 2.0 * ship.Rules.TargetReachedDistanceSizeRatio);
-            leadDist = Math.Max(arriveDist, BoostMath.BrakeDistance(speed, state.Timers.RecoveryDuration));
+            if (move.Location.HasValue)
+            {
+                commandStatus = BoostCommandStatus.MoveWithLocation;
+                hasDestination = true;
+                var dest = move.Location.Value;
+                var pos = body.WorldCenter;
+                double dx = (double)dest.X - pos.X;
+                double dy = (double)dest.Y - pos.Y;
+                dist = Math.Sqrt(dx * dx + dy * dy);
+                arriveDist = Math.Max(1.0, (double)ship.WorldBoundingRadius * 2.0 * ship.Rules.TargetReachedDistanceSizeRatio);
+                leadDist = Math.Max(arriveDist, BoostMath.BrakeDistance(speed, state.Timers.RecoveryDuration));
+            }
+            else
+            {
+                commandStatus = BoostCommandStatus.MoveWithoutLocation;
+            }
         }
-        AutoCancelAction action = BoostAutoCancel.Decide(phase, hasDestination, dist, arriveDist, speed, state.Timers.RecoveryDuration);
+        else if (command is AttackCommand)
+        {
+            commandStatus = BoostCommandStatus.Attack;
+        }
+        else
+        {
+            commandStatus = command == null ? BoostCommandStatus.None : BoostCommandStatus.OtherCommand;
+        }
+        AutoCancelAction action = BoostAutoCancel.DecideForCommand(phase, commandStatus, dist, arriveDist, speed, state.Timers.RecoveryDuration);
         if (action == AutoCancelAction.CancelToIdle)
         {
-            if (state.Timers.CancelToIdle(now))
+            bool changed = phase == BoostPhase.Active ? state.Timers.CancelToIdle(now) : state.Timers.ForceIdle(now);
+            if (changed)
             {
-                ModEntry.Log("BOOST auto-cancel: parked without active destination ship=" + ShipId(ship) + " phase=" + phase + " dist=" + dist.ToString("0") + " speed=" + speed.ToString("0") + " at=" + now.ToString("0.###"));
+                if (commandStatus == BoostCommandStatus.Attack || commandStatus == BoostCommandStatus.MoveWithoutLocation)
+                {
+                    ModEntry.Log("BOOST auto-cancel: command without destination ship=" + ShipId(ship) + " command=" + (commandStatus == BoostCommandStatus.Attack ? "Attack" : "MoveWithoutLocation") +
+                        " phase=" + phase + " at=" + now.ToString("0.###"));
+                }
+                else
+                {
+                    ModEntry.Log("BOOST auto-cancel: parked without active destination ship=" + ShipId(ship) + " phase=" + phase + " dist=" + dist.ToString("0") + " speed=" + speed.ToString("0") + " at=" + now.ToString("0.###"));
+                }
                 SyncPhase(ship, state, now);
             }
             return;
@@ -449,6 +509,9 @@ internal static class BoostManager
     {
         if (next == BoostPhase.Charging)
         {
+            // H6-3: remember shield charge before the boost drains it, so forced cancels
+            // (save snapshot / dematerialization / AI combat) can restore it.
+            CaptureShieldSnapshot(ship, state);
             ZeroShields(ship);
         }
         if (next == BoostPhase.Active)
@@ -468,6 +531,7 @@ internal static class BoostManager
         {
             state.BrakeVelocity = default;
             ZeroShields(ship);
+            state.ShieldSnapshots.Clear();
         }
         ClearThrusterCaches(ship);
         ModEntry.Log("BOOST ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" " + prev + "->" + next +
@@ -503,6 +567,180 @@ internal static class BoostManager
         catch (Exception ex)
         {
             ModEntry.Log("BOOST zero shields error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private static void CaptureShieldSnapshot(Ship ship, ShipBoostState state)
+    {
+        state.ShieldSnapshots.Clear();
+        try
+        {
+            foreach (ArcShield shield in ArcShield.GetAllOnShip(ship))
+            {
+                var storage = shield.ResourceStorage;
+                if (storage != null)
+                {
+                    state.ShieldSnapshots.Add(new ShieldResourceSnapshot(shield, storage.Resources));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("BOOST shield snapshot error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private static void RestoreShieldSnapshot(Ship ship, List<ShieldResourceSnapshot> saved)
+    {
+        if (saved.Count == 0)
+        {
+            return;
+        }
+        try
+        {
+            foreach (ShieldResourceSnapshot snapshot in saved)
+            {
+                var storage = snapshot.Shield.ResourceStorage;
+                if (storage == null)
+                {
+                    continue;
+                }
+                int target = Math.Min(snapshot.Resources, storage.MaxResources);
+                if (target < 0)
+                {
+                    target = 0;
+                }
+                if (storage.Resources != target)
+                {
+                    storage.Resources = target;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("BOOST shield restore error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Forced cancel to Idle with shield restore: ForceIdle -> SyncPhase (fires the Idle transition,
+    /// including the standard ZeroShields and turn cap restore) -> restore the Charging snapshot.
+    /// Used by snapshot/dematerialization (PrepareForSnapshot) and AI cancels.
+    /// </summary>
+    private static bool ForceCancelToIdle(Ship ship, ShipBoostState state, double now, string logPrefix, string reason)
+    {
+        BoostPhase phase = state.Timers.Phase;
+        if (phase == BoostPhase.Idle)
+        {
+            return false;
+        }
+        var saved = new List<ShieldResourceSnapshot>(state.ShieldSnapshots);
+        if (state.Timers.ForceIdle(now))
+        {
+            SyncPhase(ship, state, now);
+        }
+        RestoreShieldSnapshot(ship, saved);
+        state.AiStarted = false;
+        state.LastNow = now;
+        ModEntry.Log(logPrefix + " ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" phase=" + phase + " reason=" + reason + " at=" + now.ToString("0.###"));
+        return true;
+    }
+
+    /// <summary>
+    /// H6-3: called before EncodeShipState/dematerialization and before a save snapshot for every
+    /// live boost ship. Boost itself is never serialized: a non-Idle boost is cancelled to Idle
+    /// (turn cap restored) and its shields are restored from the Charging snapshot, so StateBytes/save
+    /// never receive zeroed shields. Normal boost end still goes through Recovery and ZeroShields.
+    /// </summary>
+    public static void PrepareForSnapshot(Ship ship, double now)
+    {
+        if (ship == null || !TryGetState(ship, out ShipBoostState state))
+        {
+            return;
+        }
+        ForceCancelToIdle(ship, state, now, "BOOST snapshot cancel", "snapshot");
+    }
+
+    /// <summary>
+    /// H6-1 (Q113): AI may start boost only outside combat and only with a MoveCommand.Location.
+    /// Gated by Boost.AiBoostEnabled, requires an eligible ship in Idle phase.
+    /// </summary>
+    public static bool TryStartAiBoost(Ship ship, bool inCombat, double now)
+    {
+        if (ship == null)
+        {
+            return false;
+        }
+        BoostPhase phase = TryGetState(ship, out ShipBoostState existing) ? existing.Timers.Phase : BoostPhase.Idle;
+        bool hasMoveLocation = ship.Commands != null && ship.Commands.CurConfirmedCommand is MoveCommand move && move.Location.HasValue;
+        if (!BoostAiPolicy.CanStart(Cfg.AiBoostEnabled, inCombat, phase, hasMoveLocation))
+        {
+            return false;
+        }
+        if (!IsEligible(ship))
+        {
+            return false;
+        }
+        ShipBoostState state = GetOrCreate(ship);
+        BindDrag(ship, state);
+        double mass = MassOf(ship);
+        int super = CountSuperEngines(ship);
+        double multiplier = BoostMath.ComputeMultiplier(super, mass, Cfg);
+        double recovery = BoostMath.ComputeRecoveryDuration(mass, Cfg);
+        state.LastMultiplier = multiplier;
+        state.LastSuperEngineCount = super;
+        if (!state.Timers.Toggle(now, multiplier, recovery))
+        {
+            return false;
+        }
+        state.LastNow = now;
+        state.AiStarted = true;
+        ModEntry.Log("BOOST ai start ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" -> " + state.Timers.Phase +
+            " plannedM=" + multiplier.ToString("0.###") + " super=" + super + " mass=" + mass.ToString("0.#") +
+            " recovery=" + state.Timers.RecoveryDuration.ToString("0.##") + " at=" + now.ToString("0.###"));
+        SyncPhase(ship, state, now);
+        return true;
+    }
+
+    /// <summary>H6-1: combat contact cancels an AI boost immediately (same restore order as snapshot cancel).</summary>
+    public static bool NotifyAiCombat(Ship ship, double now)
+    {
+        if (ship == null || !TryGetState(ship, out ShipBoostState state))
+        {
+            return false;
+        }
+        if (!BoostAiPolicy.ShouldCancelOnCombat(inCombat: true, state.Timers.Phase))
+        {
+            return false;
+        }
+        return ForceCancelToIdle(ship, state, now, "BOOST ai cancel", "combat");
+    }
+
+    /// <summary>H6-1: explicit AI cancel of the current boost (Idle shutdown, controls and shields restored).</summary>
+    public static bool CancelAiBoost(Ship ship, double now)
+    {
+        if (ship == null || !TryGetState(ship, out ShipBoostState state))
+        {
+            return false;
+        }
+        return ForceCancelToIdle(ship, state, now, "BOOST ai cancel", "cancel");
+    }
+
+    private static void CancelAllAiBoosts()
+    {
+        var ships = new List<Ship>();
+        foreach (KeyValuePair<Ship, ShipBoostState> kv in States)
+        {
+            if (kv.Value.AiStarted && kv.Value.Timers.Phase != BoostPhase.Idle)
+            {
+                ships.Add(kv.Key);
+            }
+        }
+        for (int i = 0; i < ships.Count; i++)
+        {
+            Ship ship = ships[i];
+            double now = ship.Sim != null ? (double)ship.Sim.LogicalTime : 0.0;
+            CancelAiBoost(ship, now);
         }
     }
 
@@ -564,6 +802,7 @@ internal static class BoostManager
             ModEntry.Log("BOOST toggle ignored ship=" + ShipId(ship) + " phase=" + state.Timers.Phase);
             return;
         }
+        state.AiStarted = false;
         ModEntry.Log("BOOST toggle ship=" + ShipId(ship) + " -> " + state.Timers.Phase + " plannedM=" + multiplier.ToString("0.###") + " super=" + super + " mass=" + mass.ToString("0.#") + " recovery=" + state.Timers.RecoveryDuration.ToString("0.##"));
         SyncPhase(ship, state, now);
     }
@@ -579,12 +818,19 @@ internal static class BoostManager
         {
             return;
         }
+        SimRoot? sim = ship.Sim;
+        double now = sim != null ? (double)sim.LogicalTime : 0.0;
+        // h6 major: an AI boost under real fire (not only a pending pair) must stop at once, in
+        // Charging, Active or Recovery, restoring shields instead of leaving weapons/shields off.
+        if (state.AiStarted && state.Timers.Phase != BoostPhase.Idle)
+        {
+            ForceCancelToIdle(ship, state, now, "BOOST ai cancel", "damaged");
+            return;
+        }
         if (state.Timers.Phase != BoostPhase.Charging)
         {
             return;
         }
-        SimRoot? sim = ship.Sim;
-        double now = sim != null ? (double)sim.LogicalTime : 0.0;
         if (state.Timers.ForceRecovery(now))
         {
             ModEntry.Log("BOOST charge cancelled by damage ship=" + ShipId(ship) + " part=" + part.Rules.ID + " oldPhase=Charging newPhase=" + state.Timers.Phase + " at=" + now.ToString("0.###"));

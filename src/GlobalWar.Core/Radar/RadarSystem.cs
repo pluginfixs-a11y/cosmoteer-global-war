@@ -7,6 +7,8 @@ namespace GlobalWar.Core.Radar;
 /// <summary>Deterministic radar/RWR simulation (Core, game-free).</summary>
 public sealed class RadarSystem
 {
+    private const float GridCellSize = 5000f;
+
     private readonly struct Illumination
     {
         public Illumination(float clarity, RadarEntity source, bool inNebula, float detectionRange)
@@ -23,6 +25,126 @@ public sealed class RadarSystem
         public float DetectionRange { get; }
     }
 
+    /// <summary>Target grid (H4-M1): 5 km cells, reused across steps; query returns entity indices ascending.</summary>
+    private sealed class SpatialGrid
+    {
+        private sealed class Cell
+        {
+            public Cell(int cx, int cy)
+            {
+                Cx = cx;
+                Cy = cy;
+            }
+
+            public readonly int Cx;
+            public readonly int Cy;
+            public readonly List<int> Indices = new List<int>(4);
+            public int Stamp;
+        }
+
+        private readonly float _cellSize;
+        private readonly Dictionary<long, Cell> _cells = new Dictionary<long, Cell>();
+        private readonly List<Cell> _used = new List<Cell>();
+        private readonly List<long> _pruneKeys = new List<long>();
+        private int _stamp;
+
+        public SpatialGrid(float cellSize)
+        {
+            _cellSize = cellSize > 0f ? cellSize : 5000f;
+        }
+
+        public void Begin()
+        {
+            _stamp++;
+            if (_cells.Count > _used.Count + 256)
+            {
+                int previous = _stamp - 1;
+                _pruneKeys.Clear();
+                foreach (KeyValuePair<long, Cell> kv in _cells)
+                {
+                    if (kv.Value.Stamp < previous) _pruneKeys.Add(kv.Key);
+                }
+                for (int i = 0; i < _pruneKeys.Count; i++) _cells.Remove(_pruneKeys[i]);
+            }
+            _used.Clear();
+        }
+
+        private int CellCoord(float value)
+        {
+            return (int)MathF.Floor(value / _cellSize);
+        }
+
+        private static long CellKey(int cx, int cy)
+        {
+            return ((long)cx << 32) ^ (uint)cy;
+        }
+
+        public void Add(int index, WorldVector2 position)
+        {
+            if (!float.IsFinite(position.X) || !float.IsFinite(position.Y)) return;
+            int cx = CellCoord(position.X);
+            int cy = CellCoord(position.Y);
+            long key = CellKey(cx, cy);
+            if (!_cells.TryGetValue(key, out Cell? cell))
+            {
+                cell = new Cell(cx, cy);
+                _cells[key] = cell;
+            }
+            if (cell.Stamp != _stamp)
+            {
+                cell.Stamp = _stamp;
+                cell.Indices.Clear();
+                _used.Add(cell);
+            }
+            cell.Indices.Add(index);
+        }
+
+        /// <summary>
+        /// Collects indices of entities in cells overlapping [center - radius, center + radius],
+        /// sorted ascending so per-source target order matches the entity list order.
+        /// Iterates whichever is smaller: the bounding-box cells or the occupied cells.
+        /// </summary>
+        public void Query(WorldVector2 center, float radius, List<int> results)
+        {
+            results.Clear();
+            if (!(radius >= 0f) || !float.IsFinite(radius) || !float.IsFinite(center.X) || !float.IsFinite(center.Y)) return;
+            float minX = center.X - radius;
+            float maxX = center.X + radius;
+            float minY = center.Y - radius;
+            float maxY = center.Y + radius;
+            int minCx = CellCoord(minX);
+            int maxCx = CellCoord(maxX);
+            int minCy = CellCoord(minY);
+            int maxCy = CellCoord(maxY);
+            long boxCells = (long)(maxCx - minCx + 1) * (maxCy - minCy + 1);
+            if (boxCells <= _used.Count)
+            {
+                for (int cy = minCy; cy <= maxCy; cy++)
+                {
+                    for (int cx = minCx; cx <= maxCx; cx++)
+                    {
+                        if (_cells.TryGetValue(CellKey(cx, cy), out Cell? cell) && cell.Stamp == _stamp)
+                        {
+                            List<int> list = cell.Indices;
+                            for (int i = 0; i < list.Count; i++) results.Add(list[i]);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                for (int c = 0; c < _used.Count; c++)
+                {
+                    Cell cell = _used[c];
+                    if (cell.Cx < minCx || cell.Cx > maxCx || cell.Cy < minCy || cell.Cy > maxCy) continue;
+                    List<int> list = cell.Indices;
+                    for (int i = 0; i < list.Count; i++) results.Add(list[i]);
+                }
+            }
+            if (results.Count > 1) results.Sort();
+        }
+    }
+
     public RadarTuning Tuning { get; }
 
     // Reused per-step buffers (Core step runs 10 Hz; avoid allocations on the hot path).
@@ -32,6 +154,19 @@ public sealed class RadarSystem
     private readonly HashSet<string> _activeRwrKeys = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<RadarRwrBurst> _bursts = new List<RadarRwrBurst>();
     private readonly List<string> _staleTracks = new List<string>();
+    private readonly List<RadarLock> _lockRemove = new List<RadarLock>();
+
+    // H4-M1: O(1) entity lookup, one InNebula call per entity per step and a 5 km target grid.
+    private readonly Dictionary<string, RadarEntity> _entityByKey = new Dictionary<string, RadarEntity>(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _indexByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+    private bool[] _nebula = Array.Empty<bool>();
+    private readonly SpatialGrid _grid = new SpatialGrid(GridCellSize);
+    private readonly List<int> _candidates = new List<int>();
+
+    // H4-M1: RWR track keys ("enemy|best") are cached for the current best key instead of concatenated per step.
+    private readonly Dictionary<string, string> _trackKeys = new Dictionary<string, string>(StringComparer.Ordinal);
+    private string _trackKeyBest = "";
+    private readonly List<string> _pruneTrackKeys = new List<string>();
 
     public RadarSystem(RadarTuning? tuning = null)
     {
@@ -140,17 +275,41 @@ public sealed class RadarSystem
         // A backward time jump (load/rewind) must not sweep a huge fake arc and reveal contacts.
         bool timeRewind = !double.IsNaN(observer.LastStepTime) && ctx.Time < observer.LastStepTime - 1e-9;
 
-        RadarEntity? best = null;
         List<RadarEntity> entities = ctx.Entities;
+        Dictionary<string, RadarEntity> byKey = _entityByKey;
+        Dictionary<string, int> indexByKey = _indexByKey;
+        byKey.Clear();
+        indexByKey.Clear();
+        if (_nebula.Length < entities.Count)
+        {
+            _nebula = new bool[entities.Count];
+        }
+        bool[] nebula = _nebula;
+        Func<WorldVector2, bool>? inNebula = ctx.InNebula;
+        _grid.Begin();
         for (int i = 0; i < entities.Count; i++)
         {
-            RadarEntity e = entities[i];
-            if (e != null && e.Key == observer.BestShipKey)
+            RadarEntity? e = entities[i];
+            if (e == null) continue;
+            string key = e.Key;
+            if (!byKey.ContainsKey(key))
             {
-                best = e;
-                break;
+                byKey[key] = e;
+                indexByKey[key] = i;
+            }
+            if (e.IsAlive)
+            {
+                nebula[i] = inNebula != null && inNebula(e.Position);
+                _grid.Add(i, e.Position);
+            }
+            else
+            {
+                nebula[i] = false;
             }
         }
+
+        RadarEntity? best = null;
+        if (observer.BestShipKey != null) byKey.TryGetValue(observer.BestShipKey, out best);
         if (best == null || !best.IsAlive || best.Kind == RadarTargetKind.Wreck)
         {
             float idleSweep = SweepDegreesAt(ctx.Time, t);
@@ -187,27 +346,44 @@ public sealed class RadarSystem
         observer.BestClarity = bestProfile.Clarity;
         observer.BestActive = best.Active;
 
-        Func<WorldVector2, bool> inNebula = ctx.InNebula != null ? ctx.InNebula : AlwaysFalse;
+        bool bestInNebula = false;
+        if (indexByKey.TryGetValue(best.Key, out int bestIndex)) bestInNebula = nebula[bestIndex];
+
+        float radiusFactor = MathF.Max(1f, t.MaxSignal);
+        float maxEmitterRange = 0f;
+        for (int i = 0; i < entities.Count; i++)
+        {
+            RadarEntity? emitter = entities[i];
+            if (emitter == null || !emitter.IsAlive || emitter.Kind == RadarTargetKind.Wreck || emitter.IsAbstract) continue;
+            if (!emitter.IsStation && !emitter.Active) continue;
+            RadarProfile ep = RadarGeometry.Profile(emitter, t);
+            if (ep.RangeMeters > maxEmitterRange) maxEmitterRange = ep.RangeMeters;
+        }
+
         Dictionary<string, Illumination> lit = _lit;
         lit.Clear();
+        List<int> candidates = _candidates;
 
-        // Own sources illuminate targets.
+        // Own sources illuminate targets. H4-M1: the target grid limits candidates to the maximum
+        // possible detection radius (RangeMeters * max(1, MaxSignal)); exact checks below are unchanged.
         for (int s = 0; s < entities.Count; s++)
         {
-            RadarEntity source = entities[s];
+            RadarEntity? source = entities[s];
             if (source == null || !source.IsAlive || !source.IsObserverOwn) continue;
             if (source.Kind == RadarTargetKind.Wreck) continue;
             if (!source.IsStation && !source.Active) continue;
             if (!source.IsStation && source.RadarBlocks <= 0 && source.Key != best.Key) continue;
             RadarProfile sp = RadarGeometry.Profile(source, t);
-            bool sourceInNebula = inNebula(source.Position);
-            for (int i = 0; i < entities.Count; i++)
+            bool sourceInNebula = nebula[s];
+            _grid.Query(source.Position, sp.RangeMeters * radiusFactor, candidates);
+            for (int ci = 0; ci < candidates.Count; ci++)
             {
-                RadarEntity target = entities[i];
+                int i = candidates[ci];
+                RadarEntity? target = entities[i];
                 if (target == null || !target.IsAlive || target.Key == source.Key) continue;
                 if (target.FactionId == observer.FactionId) continue;
                 if (!RadarGeometry.InSector(source.Position, source.HeadingRadians, sp.Mode, target.Position)) continue;
-                bool neb = sourceInNebula || inNebula(target.Position);
+                bool neb = sourceInNebula || nebula[i];
                 float rDet = RadarGeometry.DetectionRange(source, target, sp, neb, t);
                 float dist = source.Position.DistanceTo(target.Position);
                 if (dist > rDet) continue;
@@ -230,7 +406,7 @@ public sealed class RadarSystem
             // Only far strategic-record contacts (fleet/convoy markers) turn into real ships. A contact
             // that was already a real ship (Kind=Ship) must not inherit a sibling's contact when it dies.
             if (c.Kind != RadarTargetKind.Fleet && c.Kind != RadarTargetKind.Convoy) continue;
-            if (FindEntity(entities, c.TargetKey) != null) continue;
+            if (byKey.ContainsKey(c.TargetKey)) continue;
             for (int i = 0; i < entities.Count; i++)
             {
                 RadarEntity e = entities[i];
@@ -283,7 +459,7 @@ public sealed class RadarSystem
         foreach (KeyValuePair<string, RadarContact> kv in observer.Contacts)
         {
             RadarContact c = kv.Value;
-            RadarEntity? target = FindEntity(entities, c.TargetKey);
+            byKey.TryGetValue(c.TargetKey, out RadarEntity? target);
             // Destroyed/removed targets disappear from radar immediately instead of lingering as
             // threats for DecaySeconds. (Record->ship migration above already moved such contacts.)
             if (target == null || !target.IsAlive)
@@ -336,8 +512,7 @@ public sealed class RadarSystem
             if (dt <= 0f) continue;
             string key = kv.Key;
             if (observer.Contacts.ContainsKey(key)) continue;
-            RadarEntity? target = FindEntity(entities, key);
-            if (target == null) continue;
+            if (!byKey.TryGetValue(key, out RadarEntity? target)) continue;
             RadarContact c = CreateContact(observer, target, t);
             c.FactionId = target.FactionId;
             c.Progress = Math.Min(t.TrackSeconds * 0.5f, dt * kv.Value.Clarity);
@@ -352,7 +527,7 @@ public sealed class RadarSystem
         foreach (KeyValuePair<string, RadarContact> kv in observer.Contacts)
         {
             RadarContact c = kv.Value;
-            RadarEntity? target = FindEntity(entities, c.TargetKey);
+            byKey.TryGetValue(c.TargetKey, out RadarEntity? target);
             if (target == null || !target.IsAlive) continue;
             float bearing = RadarGeometry.AngleDegrees(best.Position, target.Position);
             // A zero-dt step (pause or a paused mode/passive toggle) must not count as a beam crossing:
@@ -387,10 +562,10 @@ public sealed class RadarSystem
         observer.LastStepTime = ctx.Time;
 
         // Player locks (Core API; UI lock is stage 007b).
-        UpdatePlayerLocks(observer, entities, best, bestProfile, t, dt, inNebula);
+        UpdatePlayerLocks(observer, byKey, indexByKey, best, bestProfile, t, dt, nebula, bestInNebula);
 
         // RWR + enemy tracking/locks.
-        UpdateRwr(observer, entities, best, t, dt, inNebula, hostile);
+        UpdateRwr(observer, entities, best, t, dt, nebula, bestInNebula, hostile, maxEmitterRange, byKey);
     }
 
     /// <summary>Keep an existing contact in sync with the live entity (kind/faction/identity/labels).</summary>
@@ -415,16 +590,6 @@ public sealed class RadarSystem
             c.PartCountEstimate = target.PartCount;
             c.ClassLabel = target.ClassName;
         }
-    }
-
-    private static RadarEntity? FindEntity(List<RadarEntity> entities, string key)
-    {
-        for (int i = 0; i < entities.Count; i++)
-        {
-            RadarEntity e = entities[i];
-            if (e != null && e.Key == key) return e;
-        }
-        return null;
     }
 
     private static RadarContact CreateContact(RadarObserver observer, RadarEntity target, RadarTuning t)
@@ -543,22 +708,33 @@ public sealed class RadarSystem
         }
     }
 
-    private static void UpdatePlayerLocks(RadarObserver observer, List<RadarEntity> entities, RadarEntity best, RadarProfile bestProfile, RadarTuning t, float dt, Func<WorldVector2, bool> inNebula)
+    private void UpdatePlayerLocks(
+        RadarObserver observer,
+        Dictionary<string, RadarEntity> byKey,
+        Dictionary<string, int> indexByKey,
+        RadarEntity best,
+        RadarProfile bestProfile,
+        RadarTuning t,
+        float dt,
+        bool[] nebula,
+        bool bestInNebula)
     {
         if (observer.Locks.Count == 0) return;
-        var remove = new List<RadarLock>();
+        List<RadarLock> remove = _lockRemove;
+        remove.Clear();
         for (int i = 0; i < observer.Locks.Count; i++)
         {
             RadarLock l = observer.Locks[i];
             bool valid = false;
             RadarEntity? target = null;
             RadarContact? c = null;
+            bool neb = bestInNebula;
             if (observer.BestActive && observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out c) && c.Kind != RadarTargetKind.Wreck && c.State == ContactState.Tracked && c.Classified && c.Identity == RadarIdentity.Enemy)
             {
-                target = FindEntity(entities, l.TargetKey);
+                byKey.TryGetValue(l.TargetKey, out target);
                 if (target != null && target.IsAlive)
                 {
-                    bool neb = inNebula(best.Position) || inNebula(target.Position);
+                    neb = bestInNebula || (indexByKey.TryGetValue(l.TargetKey, out int targetIndex) && nebula[targetIndex]);
                     float rDet = RadarGeometry.DetectionRange(best, target, bestProfile, neb, t);
                     if (target.Position.DistanceTo(best.Position) <= rDet &&
                         RadarGeometry.InSector(best.Position, best.HeadingRadians, bestProfile.Mode, target.Position))
@@ -575,7 +751,7 @@ public sealed class RadarSystem
                 // lock engaged right at TrackSeconds is not lost during the start delay.
                 if (c.Progress >= t.TrackSeconds + t.LockStartDelaySeconds)
                 {
-                    float nebClarity = RadarGeometry.EffectiveClarity(bestProfile, inNebula(target.Position) || inNebula(best.Position), t);
+                    float nebClarity = RadarGeometry.EffectiveClarity(bestProfile, neb, t);
                     l.Progress = MathF.Min(1f, l.Progress + dt * nebClarity / t.LockSeconds);
                 }
             }
@@ -629,7 +805,17 @@ public sealed class RadarSystem
         return true;
     }
 
-    private void UpdateRwr(RadarObserver observer, List<RadarEntity> entities, RadarEntity best, RadarTuning t, float dt, Func<WorldVector2, bool> inNebula, Func<int, int, bool>? hostile)
+    private void UpdateRwr(
+        RadarObserver observer,
+        List<RadarEntity> entities,
+        RadarEntity best,
+        RadarTuning t,
+        float dt,
+        bool[] nebula,
+        bool bestInNebula,
+        Func<int, int, bool>? hostile,
+        float maxEmitterRange,
+        Dictionary<string, RadarEntity> byKey)
     {
         observer.Rwr.Clear();
         if (best.IsStation)
@@ -644,9 +830,19 @@ public sealed class RadarSystem
         activeKeys.Clear();
         List<RadarRwrBurst> bursts = _bursts;
         bursts.Clear();
-        for (int i = 0; i < entities.Count; i++)
+        Dictionary<string, string> trackKeys = _trackKeys;
+        if (!string.Equals(_trackKeyBest, best.Key, StringComparison.Ordinal))
         {
-            RadarEntity enemy = entities[i];
+            trackKeys.Clear();
+            _trackKeyBest = best.Key;
+        }
+        float radiusFactor = MathF.Max(1f, t.MaxSignal);
+        List<int> candidates = _candidates;
+        _grid.Query(best.Position, maxEmitterRange * radiusFactor, candidates);
+        for (int ci = 0; ci < candidates.Count; ci++)
+        {
+            int i = candidates[ci];
+            RadarEntity? enemy = entities[i];
             if (enemy == null || !enemy.IsAlive) continue;
             if (enemy.Kind == RadarTargetKind.Wreck) continue;
             if (enemy.IsAbstract) continue;
@@ -656,12 +852,16 @@ public sealed class RadarSystem
             if (!enemy.IsStation && !enemy.Active) continue;
             if (enemy.Key == best.Key) continue;
             RadarProfile ep = RadarGeometry.Profile(enemy, t);
-            bool neb = inNebula(best.Position) || inNebula(enemy.Position);
+            bool neb = bestInNebula || nebula[i];
             float rDet = RadarGeometry.DetectionRange(enemy, best, ep, neb, t);
             float dist = enemy.Position.DistanceTo(best.Position);
             bool illuminates = dist <= rDet && RadarGeometry.InSector(enemy.Position, enemy.HeadingRadians, ep.Mode, best.Position);
             float clarity = RadarGeometry.EffectiveClarity(ep, neb, t);
-            string trackKey = enemy.Key + "|" + best.Key;
+            if (!trackKeys.TryGetValue(enemy.Key, out string? trackKey))
+            {
+                trackKey = enemy.Key + "|" + best.Key;
+                trackKeys[enemy.Key] = trackKey;
+            }
             activeKeys.Add(trackKey);
             if (!observer.EnemyTracks.TryGetValue(trackKey, out EnemyTrackEntry? entry))
             {
@@ -711,6 +911,15 @@ public sealed class RadarSystem
                 });
             }
         }
+        if (trackKeys.Count > byKey.Count + 64)
+        {
+            _pruneTrackKeys.Clear();
+            foreach (string enemyKey in trackKeys.Keys)
+            {
+                if (!byKey.ContainsKey(enemyKey)) _pruneTrackKeys.Add(enemyKey);
+            }
+            for (int i = 0; i < _pruneTrackKeys.Count; i++) trackKeys.Remove(_pruneTrackKeys[i]);
+        }
         // Prune stale enemy tracks unconditionally (equal key counts used to keep dead-enemy tracks).
         {
             List<string> stale = _staleTracks;
@@ -748,8 +957,6 @@ public sealed class RadarSystem
             }
         }
     }
-
-    private static bool AlwaysFalse(WorldVector2 _) => false;
 
     internal static float Noise01(string key, int salt)
     {

@@ -58,10 +58,21 @@ public static class ModEntry
         {
             throw new InvalidDataException("Boost.Hotkey is not a valid key name: " + config.Boost.Hotkey);
         }
+        if (!RadarHotkey.IsValid(config.Radar.ModeHotkey))
+        {
+            throw new InvalidDataException("Radar.ModeHotkey is not a valid key: " + config.Radar.ModeHotkey);
+        }
+        if (!RadarHotkey.IsValid(config.Radar.PassiveHotkey))
+        {
+            throw new InvalidDataException("Radar.PassiveHotkey is not a valid key: " + config.Radar.PassiveHotkey);
+        }
         BoostManager.Configure(config);
         RadarRuntime.Configure(config);
+        Limits.Configure(config);
         BoostGui.RefreshHotkey();
-        Log("CONFIG live applied: base=" + config.Boost.BaseMultiplier.ToString(CultureInfo.InvariantCulture) + " hotkey=" + config.Boost.Hotkey);
+        Log("CONFIG live applied: base=" + config.Boost.BaseMultiplier.ToString(CultureInfo.InvariantCulture) + " hotkey=" + config.Boost.Hotkey
+            + " aiBoost=" + config.Boost.AiBoostEnabled + " rwrMinAlpha=" + config.Radar.RwrMinAlpha.ToString(CultureInfo.InvariantCulture)
+            + " radarMode=" + config.Radar.ModeHotkey + " radarPassive=" + config.Radar.PassiveHotkey);
     }
 
     public static void AssemblyLoadInitializer()

@@ -4,10 +4,13 @@ using System.Globalization;
 using Cosmoteer;
 using Cosmoteer.Data;
 using Cosmoteer.Game;
+using Cosmoteer.Generators.Simulation;
+using Cosmoteer.Ships;
 using Cosmoteer.Simulation;
 using Cosmoteer.Simulation.Doodads;
 using GlobalWar.Core.World;
 using Halfling.Geometry;
+using Halfling.Random;
 
 namespace GlobalWar;
 
@@ -39,13 +42,12 @@ internal sealed class SpawnReport
 
 internal static class WorldSpawner
 {
-    // Multiplayer fallback until stage 13: LOD is single-player only, so new MP games keep the
-    // vanilla 3 rocks per field instead of leaving fields empty. Single-player relies on LOD.
+    // Multiplayer fallback until stage 13: LOD is single-player only, so new MP games spawn the
+    // first 3 regular rocks of each AsteroidFieldLayout (same ore/rule/rotation/scale and tags as
+    // the SP LOD). Giants are single-player LOD / stage 13 in multiplayer.
     public const int MpFallbackRocksPerField = 3;
     public const int MpFallbackMaxRocksTotal = 150;
     public const string AsteroidFieldRuleId = "cosmoteer.poi_asteroid_field";
-    public const string AsteroidSmallRuleId = "cosmoteer.asteroid_s";
-    public const string AsteroidMediumRuleId = "cosmoteer.asteroid_m";
 
     public static SpawnReport Spawn(GameRoot game, GlobalWarSaveState state)
     {
@@ -61,6 +63,7 @@ internal static class WorldSpawner
         }
         SimRoot sim = game.Sim ?? throw new InvalidOperationException("Game.Sim is null; cannot spawn world");
         WorldModel world = state.World;
+        bool multiplayer = game.NetManager != null && game.NetManager.IsMultiplayer;
 
         // Validate all rule ids before adding anything (all-or-nothing rules check).
         var rules = new Dictionary<string, DoodadRules>(StringComparer.Ordinal);
@@ -75,10 +78,30 @@ internal static class WorldSpawner
         }
         DoodadRules fieldRule = ResolveRule(AsteroidFieldRuleId, typeof(RingedPOIDoodadRules));
         rules[AsteroidFieldRuleId] = fieldRule;
-        DoodadRules asteroidSmall = ResolveRule(AsteroidSmallRuleId, typeof(GeneratedShipDoodadRules));
-        DoodadRules asteroidMedium = ResolveRule(AsteroidMediumRuleId, typeof(GeneratedShipDoodadRules));
-        rules[AsteroidSmallRuleId] = asteroidSmall;
-        rules[AsteroidMediumRuleId] = asteroidMedium;
+
+        Dictionary<int, List<AsteroidRockSpec>>? mpRocksByField = null;
+        if (multiplayer)
+        {
+            // Preflight every rock rule referenced by the MP fallback plan before spawning anything.
+            mpRocksByField = new Dictionary<int, List<AsteroidRockSpec>>();
+            List<(int FieldId, AsteroidRockSpec Spec)> plan = AsteroidLodRules.PlanFallbackRocks(
+                state.Seed, world.AsteroidFields, MpFallbackRocksPerField, MpFallbackMaxRocksTotal);
+            for (int i = 0; i < plan.Count; i++)
+            {
+                int fieldId = plan[i].FieldId;
+                AsteroidRockSpec spec = plan[i].Spec;
+                if (!mpRocksByField.TryGetValue(fieldId, out List<AsteroidRockSpec>? list))
+                {
+                    list = new List<AsteroidRockSpec>();
+                    mpRocksByField[fieldId] = list;
+                }
+                list.Add(spec);
+                if (!rules.ContainsKey(spec.RuleId))
+                {
+                    rules[spec.RuleId] = ResolveRule(spec.RuleId, typeof(GeneratedShipDoodadRules));
+                }
+            }
+        }
 
         var report = new SpawnReport
         {
@@ -87,79 +110,158 @@ internal static class WorldSpawner
             Sectors = world.Sectors.Count,
             RadarSources = GlobalWar.Core.Radar.WorldRadarSources.Build(world, state.Strategy).Count
         };
-
-        for (int i = 0; i < world.CelestialBodies.Count; i++)
+        var spawnedDoodads = new List<Doodad>();
+        var spawnedShips = new List<Ship>();
+        try
         {
-            CelestialBody body = world.CelestialBodies[i];
-            var doodadRules = (PlanetDoodadRules)rules[body.RuleId];
-            Vector2 loc = new Vector2(body.Position.X, body.Position.Y);
-            SimObject? spawned = doodadRules.SpawnAt(
-                sim, loc, Direction.Zero, sim.Rand, null, null, null, loadInstantly: true, default, body.ScaleFactor, null);
-            if (spawned == null)
+            for (int i = 0; i < world.CelestialBodies.Count; i++)
             {
-                throw new InvalidOperationException("Failed to spawn celestial " + body.Id + " rule=" + body.RuleId);
-            }
-            if (body.Kind == CelestialKind.Star) report.Star++;
-            else if (body.Kind == CelestialKind.Moon) report.Moons++;
-            else report.Planets++;
-        }
-
-        bool multiplayer = game.NetManager != null && game.NetManager.IsMultiplayer;
-        int rocksLeft = MpFallbackMaxRocksTotal;
-        for (int i = 0; i < world.AsteroidFields.Count; i++)
-        {
-            AsteroidFieldRecord field = world.AsteroidFields[i];
-            var poiRules = (RingedPOIDoodadRules)rules[AsteroidFieldRuleId];
-            Vector2 loc = new Vector2(field.Position.X, field.Position.Y);
-            SimObject? ring = poiRules.SpawnAt(
-                sim, loc, Direction.Zero, sim.Rand, null, null, null, loadInstantly: true, default, field.RadiusMeters, null);
-            if (ring == null)
-            {
-                throw new InvalidOperationException("Failed to spawn asteroid field POI " + field.Id);
-            }
-            report.AsteroidFields++;
-
-            if (!multiplayer)
-            {
-                // Single-player: rocks are materialized on demand by AsteroidFieldLod.
-                continue;
-            }
-            int rocksHere = Math.Min(MpFallbackRocksPerField, rocksLeft);
-            if (rocksHere <= 0)
-            {
-                continue;
-            }
-            var fieldRng = new SplitMix64(state.Seed ^ ((ulong)field.Id * 0x9E3779B97F4A7C15UL) ^ 0xD1B54A32D192ED03UL);
-            for (int r = 0; r < rocksHere; r++)
-            {
-                float angle = fieldRng.NextAngle();
-                float dist = field.RadiusMeters * fieldRng.NextFloat(0.15f, 0.8f);
-                Vector2 rockLoc = new Vector2(
-                    field.Position.X + MathF.Cos(angle) * dist,
-                    field.Position.Y + MathF.Sin(angle) * dist);
-                var rockRules = (GeneratedShipDoodadRules)(r % 2 == 0 ? asteroidSmall : asteroidMedium);
-                SimObject? rock = rockRules.SpawnAt(
-                    sim, rockLoc, Direction.Zero, sim.Rand, null, null, null, loadInstantly: true, default, 1f, null);
-                if (rock == null)
+                CelestialBody body = world.CelestialBodies[i];
+                var doodadRules = (PlanetDoodadRules)rules[body.RuleId];
+                Vector2 loc = new Vector2(body.Position.X, body.Position.Y);
+                SimObject? spawned = doodadRules.SpawnAt(
+                    sim, loc, Direction.Zero, sim.Rand, null, null, null, loadInstantly: true, default, body.ScaleFactor, null);
+                if (spawned == null)
                 {
-                    throw new InvalidOperationException("Failed to spawn asteroid for field " + field.Id);
+                    throw new InvalidOperationException("Failed to spawn celestial " + body.Id + " rule=" + body.RuleId);
                 }
-                rocksLeft--;
-                report.FieldRocks++;
+                TrackSpawned(spawned, spawnedDoodads, spawnedShips);
+                if (body.Kind == CelestialKind.Star) report.Star++;
+                else if (body.Kind == CelestialKind.Moon) report.Moons++;
+                else report.Planets++;
+            }
+
+            for (int i = 0; i < world.AsteroidFields.Count; i++)
+            {
+                AsteroidFieldRecord field = world.AsteroidFields[i];
+                var poiRules = (RingedPOIDoodadRules)rules[AsteroidFieldRuleId];
+                Vector2 loc = new Vector2(field.Position.X, field.Position.Y);
+                SimObject? ring = poiRules.SpawnAt(
+                    sim, loc, Direction.Zero, sim.Rand, null, null, null, loadInstantly: true, default, field.RadiusMeters, null);
+                if (ring == null)
+                {
+                    throw new InvalidOperationException("Failed to spawn asteroid field POI " + field.Id);
+                }
+                TrackSpawned(ring, spawnedDoodads, spawnedShips);
+                report.AsteroidFields++;
+
+                if (!multiplayer)
+                {
+                    // Single-player: rocks are materialized on demand by AsteroidFieldLod.
+                    continue;
+                }
+                if (mpRocksByField == null || !mpRocksByField.TryGetValue(field.Id, out List<AsteroidRockSpec>? fieldRocks))
+                {
+                    continue;
+                }
+                for (int r = 0; r < fieldRocks.Count; r++)
+                {
+                    AsteroidRockSpec spec = fieldRocks[r];
+                    var rockRules = (GeneratedShipDoodadRules)rules[spec.RuleId];
+                    Vector2 rockLoc = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
+                    var tags = new HashSet<ID<SimObjectSpawner>>();
+                    if (rockRules.Tags != null)
+                    {
+                        foreach (ID<SimObjectSpawner> tag in rockRules.Tags)
+                        {
+                            tags.Add(tag);
+                        }
+                    }
+                    var ourTag = new ID<SimObjectSpawner>(AsteroidFieldLayout.TagFor(field.Id, spec.Index));
+                    tags.Add(ourTag);
+                    ulong rockSeed = AsteroidLodRules.RockSeed(state.Seed, field.Id, spec.Index);
+                    SimObject? rock = rockRules.SpawnAt(
+                        sim, rockLoc, new Direction(spec.RotationRadians), new FastRand(rockSeed),
+                        null, null, null, loadInstantly: true, default, 1f, tags);
+                    if (rock == null)
+                    {
+                        throw new InvalidOperationException("Failed to spawn asteroid for field " + field.Id + " rock=" + spec.Index);
+                    }
+                    TrackSpawned(rock, spawnedDoodads, spawnedShips);
+                    if (!(rock is Ship rockShip) || rockShip.Tags == null || !rockShip.Tags.Contains(ourTag))
+                    {
+                        throw new InvalidOperationException("Failed to spawn asteroid for field " + field.Id + " rock=" + spec.Index);
+                    }
+                    // Snap to the exact layout position, same as the SP LOD.
+                    rockShip.WorldCenter = rockLoc;
+                    sim.Ships.RefreshShipPosition(rockShip);
+                    report.FieldRocks++;
+                }
+            }
+            if (multiplayer)
+            {
+                ModEntry.Log("WORLD asteroids mp-fallback rocks=" + MpFallbackRocksPerField.ToString(CultureInfo.InvariantCulture)
+                    + " total=" + report.FieldRocks.ToString(CultureInfo.InvariantCulture));
+            }
+
+            ModEntry.Log(report.Summary()
+                + " seed=" + state.Seed
+                + " radius=" + state.WorldRadiusMeters.ToString("0", CultureInfo.InvariantCulture)
+                + " doodads=" + sim.Doodads.Count
+                + " ships=" + sim.Ships.Count);
+            return report;
+        }
+        catch
+        {
+            RollbackSpawned(sim, spawnedDoodads, spawnedShips);
+            throw;
+        }
+    }
+
+    private static void TrackSpawned(SimObject spawned, List<Doodad> doodads, List<Ship> ships)
+    {
+        if (spawned is Doodad doodad)
+        {
+            doodads.Add(doodad);
+        }
+        else if (spawned is Ship ship)
+        {
+            ships.Add(ship);
+        }
+    }
+
+    private static void RollbackSpawned(SimRoot sim, List<Doodad> doodads, List<Ship> ships)
+    {
+        int removedDoodads = 0;
+        int removedShips = 0;
+        int errors = 0;
+        for (int i = ships.Count - 1; i >= 0; i--)
+        {
+            Ship ship = ships[i];
+            try
+            {
+                if (ship != null && ship.ExistsInSim(sim))
+                {
+                    sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+                    removedShips++;
+                }
+            }
+            catch (Exception ex)
+            {
+                errors++;
+                ModEntry.LogOnce("WORLD spawn rollback ship error: " + ex.GetType().Name + ": " + ex.Message);
             }
         }
-        if (multiplayer)
+        for (int i = doodads.Count - 1; i >= 0; i--)
         {
-            ModEntry.Log("WORLD asteroids mp-fallback rocks=" + MpFallbackRocksPerField.ToString(CultureInfo.InvariantCulture)
-                + " total=" + report.FieldRocks.ToString(CultureInfo.InvariantCulture));
+            Doodad doodad = doodads[i];
+            try
+            {
+                if (doodad != null && ReferenceEquals(doodad.Sim, sim))
+                {
+                    sim.Doodads.Remove(doodad, dispose: true);
+                    removedDoodads++;
+                }
+            }
+            catch (Exception ex)
+            {
+                errors++;
+                ModEntry.LogOnce("WORLD spawn rollback doodad error: " + ex.GetType().Name + ": " + ex.Message);
+            }
         }
-
-        ModEntry.Log(report.Summary()
-            + " seed=" + state.Seed
-            + " radius=" + state.WorldRadiusMeters.ToString("0", CultureInfo.InvariantCulture)
-            + " doodads=" + sim.Doodads.Count
-            + " ships=" + sim.Ships.Count);
-        return report;
+        ModEntry.Log("WORLD spawn rollback doodads=" + removedDoodads.ToString(CultureInfo.InvariantCulture)
+            + " ships=" + removedShips.ToString(CultureInfo.InvariantCulture)
+            + " errors=" + errors.ToString(CultureInfo.InvariantCulture));
     }
 
     private static DoodadRules ResolveRule(string ruleId, Type expectedType)

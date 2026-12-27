@@ -117,6 +117,16 @@ public static class RadarScouting
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
         List<StaticRadarSource> sources = WorldRadarSources.Build(world, strategy, tuning);
+        return IsCovered(sources, point, factionId, extra);
+    }
+
+    /// <summary>
+    /// H3-m4: overload for callers that already built the static source list once per pass
+    /// (avoids rebuilding station/tower sources for every sector).
+    /// </summary>
+    public static bool IsCovered(IReadOnlyList<StaticRadarSource> sources, WorldVector2 point, int factionId, IReadOnlyList<RadarCoverageCircle>? extra = null)
+    {
+        if (sources == null) throw new ArgumentNullException(nameof(sources));
         for (int i = 0; i < sources.Count; i++)
         {
             StaticRadarSource s = sources[i];
@@ -143,12 +153,13 @@ public static class RadarScouting
     public static List<HexSectorState> GetCoveredSectors(WorldModel world, StrategyState? strategy, int factionId, IReadOnlyList<RadarCoverageCircle>? extra = null, RadarTuning? tuning = null)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
+        List<StaticRadarSource> sources = WorldRadarSources.Build(world, strategy, tuning);
         var result = new List<HexSectorState>();
         for (int i = 0; i < world.Sectors.Count; i++)
         {
             HexSectorState sector = world.Sectors[i];
             var center = new WorldVector2(sector.CenterX, sector.CenterY);
-            if (IsCovered(world, strategy, center, factionId, extra, tuning))
+            if (IsCovered(sources, center, factionId, extra))
             {
                 result.Add(sector);
             }

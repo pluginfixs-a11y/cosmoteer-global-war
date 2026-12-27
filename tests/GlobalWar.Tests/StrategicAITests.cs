@@ -10,6 +10,7 @@ namespace GlobalWar.Tests;
 
 public class StrategicAITests
 {
+    // Balance contract (stage 7 may update deliberately): exact expected numbers below depend on current tuning.
     private const ulong Seed = 20261227UL;
     private const float Radius = 425_000f;
 
@@ -111,13 +112,15 @@ public class StrategicAITests
         AddStation(state, 2, 1, new WorldVector2(200_000f, 0f));
         FleetRecord defender = AddFleet(state, 1, 0, FleetKind.Medium, new WorldVector2(30_000f, 0f), 1);
         FleetRecord enemy = AddFleet(state, 2, 1, FleetKind.Medium, new WorldVector2(5_000f, 0f), 2, ships: 2, cls: ShipClass.Medium);
+        WorldVector2 enemyStart = enemy.Position;
 
         StrategySim.Tick(state, Context());
 
         Assert.Equal(FleetState.EnRoute, defender.State);
         Assert.True(defender.TargetPosition.HasValue);
-        Assert.Equal(0f, defender.TargetPosition!.Value.X, 2);
-        Assert.Equal(0f, defender.TargetPosition.Value.Y, 2);
+        // I1-minor: defense intercepts the approaching attacker instead of parking on the station.
+        Assert.Equal(enemyStart.X, defender.TargetPosition!.Value.X, 2);
+        Assert.Equal(enemyStart.Y, defender.TargetPosition.Value.Y, 2);
         Assert.Equal(0, defender.TargetStationId);
         Assert.False(defender.HuntPlayer);
         Assert.Equal(FleetState.Attack, enemy.State);
@@ -205,12 +208,13 @@ public class StrategicAITests
     }
 
     [Fact]
-    public void AI_PinnedFleetNearStation_IsNotAThreat()
+    public void AI_PinnedFleetSiegingStation_IsAThreat()
     {
         StrategyState state = NewState();
         AddStation(state, 1, 0, new WorldVector2(0f, 0f));
         AddStation(state, 2, 1, new WorldVector2(200_000f, 0f));
-        // Medium fleet with odd Id is not an attacker (Id % 2 != 0); it stays Patrol unless assigned to defend.
+        // H2-M6: a pinned (materialized) fleet sieging the station still threatens it; the free
+        // defender is sent to intercept the attacker's position.
         FleetRecord own = AddFleet(state, 1, 0, FleetKind.Medium, new WorldVector2(30_000f, 0f), 1);
         FleetRecord pinnedEnemy = AddFleet(state, 2, 1, FleetKind.Medium, new WorldVector2(10_000f, 0f), 2, pinned: true);
         pinnedEnemy.State = FleetState.Attack;
@@ -219,8 +223,9 @@ public class StrategicAITests
 
         StrategySim.Tick(state, Context());
 
-        Assert.Equal(FleetState.Patrol, own.State);
-        Assert.Equal(0, own.TargetStationId);
+        Assert.Equal(FleetState.EnRoute, own.State);
+        Assert.True(own.TargetPosition.HasValue);
+        Assert.Equal(pinnedEnemy.Position.X, own.TargetPosition!.Value.X, 2);
     }
 
     [Fact]
@@ -282,13 +287,14 @@ public class StrategicAITests
         FleetRecord raider = AddFleet(state, 2, 1, FleetKind.Small, new WorldVector2(5_000f, 0f), 2);
         raider.State = FleetState.Attack;
         raider.TargetStationId = 1;
+        WorldVector2 raiderStart = raider.Position;
 
         StrategySim.Tick(state, Context());
 
         Assert.Equal(FleetState.Attack, sieging.State);
         Assert.Equal(2, sieging.TargetStationId);
         Assert.Equal(FleetState.EnRoute, free.State);
-        Assert.Equal(0f, free.TargetPosition!.Value.X, 2);
+        Assert.Equal(raiderStart.X, free.TargetPosition!.Value.X, 2);
     }
 
     [Fact]

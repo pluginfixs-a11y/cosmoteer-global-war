@@ -1,0 +1,97 @@
+using System;
+using System.Collections.Generic;
+
+namespace GlobalWar.Core.Strategy;
+
+/// <summary>
+/// Pure runtime-side decisions (iteration 015): frame budgets, blueprint-fallback scaling,
+/// roundtrip tolerance and StateBytes prune policy. Kept in Core so xUnit covers them without game types.
+/// </summary>
+public static class StrategyRuntimeRules
+{
+    public const double MaterializationFrameBudgetMs = 8.0;
+    public const double DematerializationFrameBudgetMs = 6.0;
+    public const float RoundtripHealthTolerance = 0.02f;
+    public const float PendingPairDamageEpsilon = 0.001f;
+
+    /// <summary>H1-B1: scaled part health when a materialized record falls back to its blueprint.</summary>
+    public static int ScalePartHealth(int partMaxHealth, float healthFraction)
+    {
+        if (partMaxHealth <= 0)
+        {
+            return 0;
+        }
+        if (float.IsNaN(healthFraction) || float.IsInfinity(healthFraction))
+        {
+            return partMaxHealth;
+        }
+        float clamped = Math.Clamp(healthFraction, 0f, 1f);
+        if (clamped >= 1f)
+        {
+            return partMaxHealth;
+        }
+        int scaled = (int)MathF.Round(partMaxHealth * clamped, MidpointRounding.AwayFromZero);
+        return Math.Clamp(scaled, 1, partMaxHealth);
+    }
+
+    /// <summary>H1-B1: how many crew members to remove when falling back to a blueprint.</summary>
+    public static int CrewToRemove(int currentCrew, int targetCrew)
+    {
+        if (targetCrew < 0) targetCrew = 0;
+        return Math.Max(0, currentCrew - targetCrew);
+    }
+
+    /// <summary>H1-n3: roundtrip check compares restored hp/crew with the saved summary.</summary>
+    public static bool RoundtripMatches(float actualHealth, int actualCrew, float expectedHealth, int expectedCrew)
+    {
+        return MathF.Abs(actualHealth - expectedHealth) <= RoundtripHealthTolerance && actualCrew == expectedCrew;
+    }
+
+    /// <summary>H1-M1/H4-B1: should a frame budget stop processing more ships/records?</summary>
+    public static bool FrameBudgetExceeded(double elapsedMs, double budgetMs, int processedCount)
+    {
+        if (processedCount <= 0)
+        {
+            return false; // always make progress: at least one ship/record per frame
+        }
+        return elapsedMs >= budgetMs;
+    }
+
+    /// <summary>H1-B1: StateBytes candidates that must never be pruned (pinned, pending pair or critical).</summary>
+    public static bool IsProtectedFromPrune(bool pinned, bool pendingPair, bool critical)
+    {
+        return pinned || pendingPair || critical;
+    }
+
+    /// <summary>H1-B2/RealBattle: deterministic winner when both sides of a battle are wiped in one frame.</summary>
+    public static int DecideWinnerOnDoubleWipe(int factionA, int factionB, float strengthA, float strengthB, int lostA, int lostB, string keyA, string keyB)
+    {
+        float a = float.IsFinite(strengthA) ? strengthA : 0f;
+        float b = float.IsFinite(strengthB) ? strengthB : 0f;
+        if (a > b) return factionA;
+        if (b > a) return factionB;
+        if (lostA != lostB) return lostA < lostB ? factionA : factionB;
+        return string.CompareOrdinal(keyA, keyB) <= 0 ? factionA : factionB;
+    }
+
+    /// <summary>H1-B2: winner when one side of a pending pair is wiped while the other still has live ships.</summary>
+    public static int DecideWinnerOnWipe(int factionA, int factionB, bool wipedA, bool wipedB, float strengthA, float strengthB, int lostA, int lostB, string keyA, string keyB)
+    {
+        if (wipedA && !wipedB) return factionB;
+        if (wipedB && !wipedA) return factionA;
+        if (wipedA && wipedB) return DecideWinnerOnDoubleWipe(factionA, factionB, strengthA, strengthB, lostA, lostB, keyA, keyB);
+        // Neither wiped (pair separated after losses/damage): remaining strength decides.
+        float a = float.IsFinite(strengthA) ? strengthA : 0f;
+        float b = float.IsFinite(strengthB) ? strengthB : 0f;
+        if (a > b) return factionA;
+        if (b > a) return factionB;
+        return DecideWinnerOnDoubleWipe(factionA, factionB, a, b, lostA, lostB, keyA, keyB);
+    }
+
+    /// <summary>H2-M6: pinned log/command target key for a position (stable text for change detection).</summary>
+    public static string TargetKey(World.WorldVector2 target)
+    {
+        return ((int)MathF.Round(target.X)).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            + "," + ((int)MathF.Round(target.Y)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+}

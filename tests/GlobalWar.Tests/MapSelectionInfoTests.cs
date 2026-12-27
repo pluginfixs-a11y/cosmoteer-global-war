@@ -380,6 +380,32 @@ public class MapSelectionInfoTests
         MapSelectionInfo? info = MapSelectionInfo.BuildSectorInfo(world, sector, strategy);
         Assert.NotNull(info);
         Assert.Equal(MapSelectionInfo.KeyPrefix + "DescSectorControlled", info!.Description.Key);
+        MapInfoControlShare share = Assert.Single(info.Control);
+        Assert.Equal(2, share.FactionId);
+        Assert.Equal(100, share.Percent);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void ControlShares_NonCoalitionOwner(int owner)
+    {
+        WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
+        HexSectorState sector = world.Sectors.First(s => s.StrategicPointIds.Count > 0);
+        sector.PlayerVisibility = SectorVisibility.Visible;
+        var strategy = new StrategyState { Version = 1, Seed = Seed };
+        strategy.Sectors.Add(new SectorState { Q = sector.Q, R = sector.R, OwnerFactionId = owner, ControlA = 60f, ControlB = 40f });
+        MapSelectionInfo? info = MapSelectionInfo.BuildSectorInfo(world, sector, strategy);
+        Assert.NotNull(info);
+        MapInfoControlShare share = Assert.Single(info!.Control);
+        Assert.Equal(owner, share.FactionId);
+        Assert.Equal(1f, share.Fraction);
+        Assert.Equal(100, share.Percent);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "Faction" + owner, share.FactionKey);
+        Assert.Equal(100, info.Control.Sum(c => c.Percent));
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescSectorControlled", info.Description.Key);
     }
 
     [Fact]

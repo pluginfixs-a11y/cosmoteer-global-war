@@ -27,6 +27,15 @@ internal static class Limits
 
     public static float WorldRadius => GlobalWarWorld.WorldRadius;
     public static bool ForceUnlimitedLinearVelocity { get; private set; } = true;
+
+    /// <summary>
+    /// Value applied at process startup. ShipPhysics reads the flag only in its constructor, so an
+    /// already created ship keeps the old cap until restart; the settings dialog reports RequiresRestart
+    /// for ForceUnlimitedLinearVelocity by comparing against this startup value (H6-8).
+    /// </summary>
+    public static bool StartupForceUnlimitedLinearVelocity { get; private set; } = true;
+    private static bool _startupCaptured;
+
     public static int ReplacedWallConstants { get; private set; }
     private static bool _velocityLogged;
     private static readonly FieldInfo WorldRadiusField = AccessTools.Field(typeof(GlobalWarWorld), nameof(GlobalWarWorld.WorldRadius))
@@ -35,7 +44,12 @@ internal static class Limits
     public static void Configure(GlobalWarConfig config)
     {
         ForceUnlimitedLinearVelocity = config.Limits.ForceUnlimitedLinearVelocity;
-        ModEntry.Log("LIMIT config forceUnlimitedLinearVelocity=" + ForceUnlimitedLinearVelocity + " defaultWorldRadius=" + WorldRadius);
+        if (!_startupCaptured)
+        {
+            _startupCaptured = true;
+            StartupForceUnlimitedLinearVelocity = ForceUnlimitedLinearVelocity;
+        }
+        ModEntry.Log("LIMIT config forceUnlimitedLinearVelocity=" + ForceUnlimitedLinearVelocity + " startup=" + StartupForceUnlimitedLinearVelocity + " defaultWorldRadius=" + WorldRadius);
     }
 
     public static void SetWorldRadius(float radius, string reason)
@@ -82,7 +96,7 @@ internal static class Limits
             {
                 throw new MissingMethodException("SimRoot.IViewControllerScene.ClampWorldViewLoc not found");
             }
-            harmony.Patch(clampCamera, prefix: new HarmonyMethod(typeof(Limits), nameof(ClampCameraPrefix)));
+            harmony.Patch(clampCamera, prefix: new HarmonyMethod(typeof(Limits), nameof(ClampCameraPrefix)) { priority = 700 });
             report.Ok("wall.SimRoot.ClampWorldViewLoc (prefix)");
         }
         catch (Exception ex)
@@ -97,7 +111,7 @@ internal static class Limits
             {
                 throw new MissingMethodException("ShipPhysics(Ship) constructor not found");
             }
-            harmony.Patch(ctor, postfix: new HarmonyMethod(typeof(Limits), nameof(ShipPhysicsCtorPostfix)));
+            harmony.Patch(ctor, postfix: new HarmonyMethod(typeof(Limits), nameof(ShipPhysicsCtorPostfix)) { priority = 700 });
             report.Ok("speed.ShipPhysics.ctor");
         }
         catch (Exception ex)
@@ -112,7 +126,7 @@ internal static class Limits
             {
                 throw new MissingMethodException("GameModeManager.OnGameStarting not found");
             }
-            harmony.Patch(onStarting, postfix: new HarmonyMethod(typeof(Limits), nameof(GameModeOnGameStartingPostfix)));
+            harmony.Patch(onStarting, postfix: new HarmonyMethod(typeof(Limits), nameof(GameModeOnGameStartingPostfix)) { priority = 700 });
             report.Ok("wall.GameModeManager.OnGameStarting (postfix)");
         }
         catch (Exception ex)
@@ -129,7 +143,7 @@ internal static class Limits
             {
                 throw new MissingMethodException("Patch target not found: " + name);
             }
-            var transpiler = new HarmonyMethod(typeof(Limits), transpilerName);
+            var transpiler = new HarmonyMethod(typeof(Limits), transpilerName) { priority = 700 };
             harmony.Patch(target, transpiler: transpiler);
             report.Ok(name, "expected " + expected + " replacements");
         }

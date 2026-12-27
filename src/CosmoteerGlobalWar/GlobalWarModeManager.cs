@@ -122,9 +122,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public override void WriteTo(GenericSerialWriter writer)
     {
-        // Save runs on a background thread (GameSaveHandler Task.Run): only use main-thread caches,
-        // never touch Game/Sim/State here.
-        StateJson = _strategy.CachedStateJson;
+        // Save runs on a background thread (GameSaveHandler Task.Run): only use main-thread caches
+        // and wait for the background serialization started by PrepareStrategySaveCache.
+        StateJson = _strategy.EnsureSaveJson();
         base.WriteTo(writer);
     }
 
@@ -135,7 +135,8 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         // state fails validation/serialization; the save must abort instead.
         try
         {
-            _strategy.RebuildCache(State);
+            _hashCacheValid = false;
+            _strategy.PrepareSaveAsync(Game, State);
         }
         catch (Exception ex)
         {
@@ -278,6 +279,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public override void OnGameStarting(bool loaded)
     {
+        _hashCacheValid = false;
         WorldPatches.ApplyRuntimeRules(globalWarActive: true);
         RepairLegacySimMode();
         base.OnGameStarting(loaded);
@@ -438,14 +440,40 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         saveHeaderInfo.Fame = _cachedReputation;
     }
 
+    private bool _hashCacheValid;
+    private string _hashCacheKey = "";
+    private int _hashCacheValue;
+
     public override void GetIntegrityHash(IntegrityHash iHash)
     {
         base.GetIntegrityHash(iHash);
-        iHash.AddHash(GlobalWarStateCodec.IntegrityHash(State));
+        // H4-M4: avoid recomputing the 2 MB StrategyHash JSON on every call when nothing changed.
+        string key = (State.WorldSpawned ? "1" : "0") + "|" + State.Seed.ToString(CultureInfo.InvariantCulture)
+            + "|" + (int)State.Difficulty + "|" + (int)State.PlayMode + "|" + State.WorldRadiusMeters.ToString("R", CultureInfo.InvariantCulture)
+            + "|" + (State.World == null ? 0 : GlobalWar.Core.World.WorldGenerator.StaticHash(State.World))
+            + "|" + (State.Strategy == null ? -1 : State.Strategy.Tick) + "|" + (State.Strategy == null ? -1 : State.Strategy.LastEventId)
+            + "|" + _strategy.LiveRevision;
+        if (!_hashCacheValid || !string.Equals(key, _hashCacheKey, StringComparison.Ordinal))
+        {
+            _hashCacheValue = GlobalWarStateCodec.IntegrityHash(State);
+            _hashCacheKey = key;
+            _hashCacheValid = true;
+        }
+        iHash.AddHash(_hashCacheValue);
     }
 
     public override SettingsTab? GetCurrentGameSettingsTab()
     {
         return new GlobalWarSettingsTab();
+    }
+
+    public override void Dispose()
+    {
+        // H6-5: never keep a stale strategy pointer from a previous session/mode.
+        if (ReferenceEquals(Active, this))
+        {
+            Active = null;
+        }
+        base.Dispose();
     }
 }

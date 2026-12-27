@@ -8,32 +8,38 @@ using Cosmoteer.Generators.Simulation;
 using Cosmoteer.Ships;
 using Cosmoteer.Simulation;
 using Cosmoteer.Simulation.Doodads;
+using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Halfling.Geometry;
+using Halfling.Random;
 
 namespace GlobalWar;
 
 /// <summary>
 /// Single-player LOD for asteroid fields (plan 005): rocks exist as physical Ships only near
 /// the player (or the camera in Observer/DevShow); everywhere else they are pure layout data
-/// from AsteroidFieldLayout. Disabled in multiplayer until stage 13 (WorldSpawner keeps the
-/// vanilla 3-rocks-per-field fallback there).
+/// from AsteroidFieldLayout. Giant megaroid slots take four slots of the active budget.
+/// Disabled in multiplayer until stage 13 (WorldSpawner keeps the layout-based 3-rocks-per-field
+/// fallback there).
 /// </summary>
 internal sealed class AsteroidFieldLod
 {
     public const float ActiveRadiusMeters = 2500f;
     public const float HysteresisMeters = 300f;
-    public const int MaxActiveRocks = 80;
+    public const int ActiveRockSlots = AsteroidLodRules.ActiveRockSlots;
+    public const int MaxActiveRocks = ActiveRockSlots;
     public const int SpawnBatchPerTick = 4;
     public const double TickIntervalSeconds = 0.25;
     public const float AdoptToleranceMeters = 500f;
     public const float ShipSafetyMarginMeters = 300f;
 
-    private readonly Dictionary<(int FieldId, int RockIndex), Ship> _active = new Dictionary<(int, int), Ship>();
-    private readonly Dictionary<int, List<AsteroidRockSpec>> _layouts = new Dictionary<int, List<AsteroidRockSpec>>();
+    private readonly Dictionary<(int FieldId, int RockIndex), ActiveRock> _active = new Dictionary<(int, int), ActiveRock>();
+    private readonly Dictionary<(ulong Seed, int FieldId), List<AsteroidRockSpec>> _layouts = new Dictionary<(ulong, int), List<AsteroidRockSpec>>();
     private readonly Dictionary<string, GeneratedShipDoodadRules> _rules = new Dictionary<string, GeneratedShipDoodadRules>(StringComparer.Ordinal);
     private readonly List<Vector2> _anchors = new List<Vector2>(4);
     private readonly List<Vector2> _humanShips = new List<Vector2>(4);
+    private readonly List<Vector2> _rawAnchors = new List<Vector2>(4);
+    private readonly List<Vector2> _prevAnchors = new List<Vector2>(4);
     private readonly List<Candidate> _candidates = new List<Candidate>(32);
     private readonly List<(int FieldId, int RockIndex)> _toRemove = new List<(int, int)>();
     private readonly HashSet<(int FieldId, int RockIndex)> _destroyedRocks = new HashSet<(int, int)>();
@@ -43,7 +49,12 @@ internal sealed class AsteroidFieldLod
     private float _worldRadius;
     private bool _disabledLogged;
     private bool _settledLogged;
+    private Vector2 _observerAnchor;
+    private bool _hasObserverAnchor;
+    private int _insideFieldId;
+    private int _activeSlots;
     private double _lastTickSeconds = -1000.0;
+    private double _lastUpdateSeconds = -1000.0;
     private double _lastLogSeconds = -1000.0;
     private int _spawnedSinceLog;
     private int _removedSinceLog;
@@ -51,19 +62,26 @@ internal sealed class AsteroidFieldLod
     private int _totalRemoved;
 
     public int ActiveCount => _active.Count;
+    public int ActiveSlots => _activeSlots;
 
     /// <summary>Called when a game starts/loads: destroyed rocks of a previous visit are back in the loaded world.</summary>
     public void OnGameStarting()
     {
         _destroyedRocks.Clear();
         _active.Clear();
+        _activeSlots = 0;
         _layouts.Clear();
         _candidates.Clear();
         _toRemove.Clear();
+        _prevAnchors.Clear();
+        _rawAnchors.Clear();
+        _hasObserverAnchor = false;
+        _insideFieldId = 0;
         _worldBound = false;
         _initialized = false;
         _settledLogged = false;
         _lastTickSeconds = -1000.0;
+        _lastUpdateSeconds = -1000.0;
         _lastLogSeconds = -1000.0;
         _spawnedSinceLog = 0;
         _removedSinceLog = 0;
@@ -103,9 +121,9 @@ internal sealed class AsteroidFieldLod
             _worldBound = true;
             _worldSeed = state.Seed;
             _worldRadius = state.WorldRadiusMeters;
-            foreach (KeyValuePair<(int FieldId, int RockIndex), Ship> pair in _active)
+            foreach (KeyValuePair<(int FieldId, int RockIndex), ActiveRock> pair in _active)
             {
-                Ship old = pair.Value;
+                Ship old = pair.Value.Ship;
                 try
                 {
                     if (old != null && old.ExistsInSim(sim))
@@ -119,14 +137,20 @@ internal sealed class AsteroidFieldLod
                 }
             }
             _active.Clear();
+            _activeSlots = 0;
             _destroyedRocks.Clear();
             _layouts.Clear();
             _rules.Clear();
             _candidates.Clear();
             _toRemove.Clear();
+            _prevAnchors.Clear();
+            _rawAnchors.Clear();
+            _hasObserverAnchor = false;
+            _insideFieldId = 0;
             _initialized = false;
             _settledLogged = false;
             _lastTickSeconds = -1000.0;
+            _lastUpdateSeconds = -1000.0;
             _lastLogSeconds = -1000.0;
             _spawnedSinceLog = 0;
             _removedSinceLog = 0;
@@ -169,14 +193,72 @@ internal sealed class AsteroidFieldLod
         List<Vector2> humanShips = _humanShips;
         WorldAnchors.Collect(game, state.PlayMode, anchors, humanShips);
 
+        // Anchor speed is measured from the raw anchors (camera in Observer, local ships otherwise).
+        // Observer deband is applied only here in the consumer, not in WorldAnchors.Collect, so
+        // visibility/strategy anchors are not delayed.
+        List<Vector2> rawAnchors = _rawAnchors;
+        rawAnchors.Clear();
+        for (int i = 0; i < anchors.Count; i++)
+        {
+            rawAnchors.Add(anchors[i]);
+        }
+        float dt = _lastUpdateSeconds > -500.0 ? (float)(now - _lastUpdateSeconds) : 0f;
+        float speed = ComputeAnchorSpeed(rawAnchors, _prevAnchors, dt);
+        _lastUpdateSeconds = now;
+        if (state.PlayMode == GlobalWarPlayMode.Observer)
+        {
+            Vector2 raw = rawAnchors.Count > 0 ? rawAnchors[0] : Vector2.Zero;
+            if (!_hasObserverAnchor)
+            {
+                _observerAnchor = raw;
+                _hasObserverAnchor = true;
+            }
+            else if ((raw - _observerAnchor).Length > AsteroidLodRules.ObserverDebandMeters)
+            {
+                _observerAnchor = raw;
+            }
+            anchors.Clear();
+            anchors.Add(_observerAnchor);
+        }
+        else
+        {
+            _hasObserverAnchor = false;
+        }
+        _prevAnchors.Clear();
+        for (int i = 0; i < rawAnchors.Count; i++)
+        {
+            _prevAnchors.Add(rawAnchors[i]);
+        }
+
+        float leadRadius = AsteroidLodRules.LeadRadiusMeters(speed, ActiveRadiusMeters);
+
+        // Additional perf probes (H3-m6): traversal at speed, entering a field, combat at a field.
+        if (speed > AsteroidLodRules.FastSpeedThresholdMetersPerSecond
+            && HasFieldNear(world, anchors, leadRadius)
+            && !WorldPerfProbe.IsActive("field-traverse"))
+        {
+            WorldPerfProbe.Begin("field-traverse", state.WorldRadiusMeters);
+        }
+        int insideFieldId = FindInsideField(world, anchors);
+        if (insideFieldId != 0 && insideFieldId != _insideFieldId
+            && !WorldPerfProbe.IsActive("field-edge"))
+        {
+            WorldPerfProbe.Begin("field-edge", state.WorldRadiusMeters);
+        }
+        _insideFieldId = insideFieldId;
+        if (!WorldPerfProbe.IsActive("field-combat") && HasFieldCombatNear(state, world, anchors, leadRadius))
+        {
+            WorldPerfProbe.Begin("field-combat", state.WorldRadiusMeters);
+        }
+
         // Dematerialize rocks that left the active radius (or were destroyed).
         if (_active.Count > 0)
         {
             List<(int FieldId, int RockIndex)> toRemove = _toRemove;
             toRemove.Clear();
-            foreach (KeyValuePair<(int FieldId, int RockIndex), Ship> pair in _active)
+            foreach (KeyValuePair<(int FieldId, int RockIndex), ActiveRock> pair in _active)
             {
-                Ship ship = pair.Value;
+                Ship ship = pair.Value.Ship;
                 if (!ship.ExistsInSim(sim))
                 {
                     // Destroyed in a battle/mined: remember the slot so the rock does not respawn
@@ -185,7 +267,7 @@ internal sealed class AsteroidFieldLod
                     toRemove.Add(pair.Key);
                     continue;
                 }
-                if (MinDistance(ship.WorldCenter, anchors) > ActiveRadiusMeters + HysteresisMeters)
+                if (MinDistance(ship.WorldCenter, anchors) > leadRadius + HysteresisMeters)
                 {
                     toRemove.Add(pair.Key);
                 }
@@ -193,11 +275,14 @@ internal sealed class AsteroidFieldLod
             for (int i = 0; i < toRemove.Count; i++)
             {
                 (int FieldId, int RockIndex) key = toRemove[i];
-                if (!_active.TryGetValue(key, out Ship? ship))
+                if (!_active.TryGetValue(key, out ActiveRock active))
                 {
                     continue;
                 }
                 _active.Remove(key);
+                _activeSlots -= active.Weight;
+                if (_activeSlots < 0) _activeSlots = 0;
+                Ship ship = active.Ship;
                 if (ship.ExistsInSim(sim))
                 {
                     sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
@@ -207,16 +292,16 @@ internal sealed class AsteroidFieldLod
             }
         }
 
-        // Materialize the nearest missing rocks, in small batches.
-        int room = MaxActiveRocks - _active.Count;
-        if (room > 0)
+        // Materialize the nearest missing rocks, in small slot-budgeted batches.
+        int roomSlots = AsteroidLodRules.RemainingSlots(_activeSlots);
+        if (roomSlots > 0)
         {
             List<Candidate> candidates = _candidates;
             candidates.Clear();
             for (int i = 0; i < world.AsteroidFields.Count; i++)
             {
                 AsteroidFieldRecord field = world.AsteroidFields[i];
-                if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) > field.RadiusMeters + ActiveRadiusMeters)
+                if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) > field.RadiusMeters + leadRadius)
                 {
                     continue;
                 }
@@ -224,17 +309,13 @@ internal sealed class AsteroidFieldLod
                 for (int j = 0; j < layout.Count; j++)
                 {
                     AsteroidRockSpec spec = layout[j];
-                    if (spec.IsGiant)
-                    {
-                        continue;
-                    }
                     if (_active.ContainsKey((field.Id, spec.Index)) || _destroyedRocks.Contains((field.Id, spec.Index)))
                     {
                         continue;
                     }
                     var pos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
                     float dist = MinDistance(pos, anchors);
-                    if (dist > ActiveRadiusMeters)
+                    if (dist > leadRadius)
                     {
                         continue;
                     }
@@ -242,7 +323,7 @@ internal sealed class AsteroidFieldLod
                     {
                         continue;
                     }
-                    candidates.Add(new Candidate(dist, field, spec, pos));
+                    candidates.Add(new Candidate(dist, field, spec, pos, AsteroidLodRules.SlotWeight(spec)));
                 }
             }
             candidates.Sort((a, b) =>
@@ -252,22 +333,38 @@ internal sealed class AsteroidFieldLod
                 c = a.Field.Id.CompareTo(b.Field.Id);
                 return c != 0 ? c : a.Spec.Index.CompareTo(b.Spec.Index);
             });
-            int batch = Math.Min(SpawnBatchPerTick, room);
-            for (int i = 0; i < candidates.Count && batch > 0; i++)
+            int batchSlots = AsteroidLodRules.SpawnBatchSlots(speed, SpawnBatchPerTick, roomSlots);
+            // h3/reviewer major: giants are spawned FIRST so closer regular rocks can never fill the
+            // 80-slot budget (or a small per-tick batch) and starve megaroids forever.
+            for (int pass = 0; pass < 2; pass++)
             {
-                Candidate candidate = candidates[i];
-                if (SpawnRock(sim, candidate))
+                bool giantPass = pass == 0;
+                for (int i = 0; i < candidates.Count && batchSlots > 0; i++)
                 {
-                    batch--;
+                    Candidate candidate = candidates[i];
+                    bool isGiant = candidate.SlotWeight > 1;
+                    if (isGiant != giantPass)
+                    {
+                        continue;
+                    }
+                    if (!AsteroidLodRules.CanFit(_activeSlots, candidate.Spec))
+                    {
+                        continue;
+                    }
+                    if (SpawnRock(sim, state.Seed, candidate))
+                    {
+                        batchSlots -= candidate.SlotWeight;
+                    }
                 }
             }
             candidates.Clear();
         }
 
-        if (!_settledLogged && _active.Count >= MaxActiveRocks)
+        if (!_settledLogged && _activeSlots >= ActiveRockSlots)
         {
             _settledLogged = true;
-            ModEntry.Log("WORLD asteroids settled active=" + _active.Count.ToString(CultureInfo.InvariantCulture));
+            ModEntry.Log("WORLD asteroids settled active=" + _active.Count.ToString(CultureInfo.InvariantCulture)
+                + " slots=" + _activeSlots.ToString(CultureInfo.InvariantCulture) + "/" + ActiveRockSlots.ToString(CultureInfo.InvariantCulture));
             WorldPerfProbe.Begin("asteroid-field", state.WorldRadiusMeters);
         }
 
@@ -276,6 +373,7 @@ internal sealed class AsteroidFieldLod
         {
             _lastLogSeconds = now;
             ModEntry.Log("WORLD asteroids active=" + _active.Count.ToString(CultureInfo.InvariantCulture)
+                + " slots=" + _activeSlots.ToString(CultureInfo.InvariantCulture) + "/" + ActiveRockSlots.ToString(CultureInfo.InvariantCulture)
                 + " spawned=+" + _spawnedSinceLog.ToString(CultureInfo.InvariantCulture)
                 + " -" + _removedSinceLog.ToString(CultureInfo.InvariantCulture)
                 + " totalSpawned=" + _totalSpawned.ToString(CultureInfo.InvariantCulture)
@@ -285,7 +383,7 @@ internal sealed class AsteroidFieldLod
         }
     }
 
-    private bool SpawnRock(SimRoot sim, Candidate candidate)
+    private bool SpawnRock(SimRoot sim, ulong worldSeed, Candidate candidate)
     {
         // Re-check occupancy right before spawning: another ship/rock of this batch may have
         // appeared after candidate collection, and force-snapping onto a ship is not allowed.
@@ -308,8 +406,11 @@ internal sealed class AsteroidFieldLod
         }
         var ourTag = new ID<SimObjectSpawner>(AsteroidFieldLayout.TagFor(candidate.Field.Id, candidate.Spec.Index));
         tags.Add(ourTag);
+        // Dedicated deterministic RNG per rock: shape does not depend on and does not consume the
+        // game's sim.Rand stream from the LOD side (seed = world seed, field id, rock index).
+        ulong rockSeed = AsteroidLodRules.RockSeed(worldSeed, candidate.Field.Id, candidate.Spec.Index);
         SimObject? spawned = rule.SpawnAt(
-            sim, candidate.Position, new Direction(candidate.Spec.RotationRadians), sim.Rand,
+            sim, candidate.Position, new Direction(candidate.Spec.RotationRadians), new FastRand(rockSeed),
             null, null, null, loadInstantly: false, default, 1f, tags);
         if (!(spawned is Ship ship) || !ship.Rules.IsAsteroid)
         {
@@ -331,7 +432,8 @@ internal sealed class AsteroidFieldLod
         // rock matches the deterministic layout (layout itself guarantees rock-rock spacing).
         ship.WorldCenter = candidate.Position;
         sim.Ships.RefreshShipPosition(ship);
-        _active[(candidate.Field.Id, candidate.Spec.Index)] = ship;
+        _active[(candidate.Field.Id, candidate.Spec.Index)] = new ActiveRock(ship, candidate.SlotWeight);
+        _activeSlots += candidate.SlotWeight;
         _spawnedSinceLog++;
         _totalSpawned++;
         return true;
@@ -420,10 +522,11 @@ internal sealed class AsteroidFieldLod
 
     private List<AsteroidRockSpec> GetLayout(ulong seed, AsteroidFieldRecord field)
     {
-        if (!_layouts.TryGetValue(field.Id, out List<AsteroidRockSpec>? layout))
+        (ulong Seed, int FieldId) key = (seed, field.Id);
+        if (!_layouts.TryGetValue(key, out List<AsteroidRockSpec>? layout))
         {
             layout = AsteroidFieldLayout.Generate(seed, field);
-            _layouts[field.Id] = layout;
+            _layouts[key] = layout;
         }
         return layout;
     }
@@ -449,20 +552,21 @@ internal sealed class AsteroidFieldLod
                     continue;
                 }
                 hasOurTag = true;
-                var pos = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y);
-                if (!AsteroidFieldLayout.TryMatchTaggedRock(state.Seed, world.AsteroidFields, fieldId, rockIndex, pos, AdoptToleranceMeters, out AsteroidRockSpec? spec) || spec == null)
-                {
-                    continue;
-                }
                 AsteroidFieldRecord? field = FindField(world, fieldId);
                 if (field == null)
                 {
                     continue;
                 }
-                var key = (fieldId, rockIndex);
-                if (_active.TryGetValue(key, out Ship? activeShip))
+                var pos = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y);
+                List<AsteroidRockSpec> layout = GetLayout(state.Seed, field);
+                if (!AsteroidFieldLayout.TryMatchTaggedRock(layout, field, rockIndex, pos, AdoptToleranceMeters, out AsteroidRockSpec? spec) || spec == null)
                 {
-                    if (ReferenceEquals(activeShip, ship))
+                    continue;
+                }
+                var key = (fieldId, rockIndex);
+                if (_active.TryGetValue(key, out ActiveRock active))
+                {
+                    if (ReferenceEquals(active.Ship, ship))
                     {
                         // Retry after an exception mid-adopt: this rock was already adopted by
                         // this same ship, so keep it instead of treating it as stale.
@@ -481,7 +585,9 @@ internal sealed class AsteroidFieldLod
                     sim.Ships.RefreshShipPosition(ship);
                     snapped++;
                 }
-                _active[key] = ship;
+                int weight = AsteroidLodRules.SlotWeight(spec);
+                _active[key] = new ActiveRock(ship, weight);
+                _activeSlots += weight;
                 adopted++;
                 adoptedThisShip = true;
                 break;
@@ -507,8 +613,99 @@ internal sealed class AsteroidFieldLod
         {
             ModEntry.Log("WORLD asteroids adopt tagged=" + adopted.ToString(CultureInfo.InvariantCulture)
                 + " snapped=" + snapped.ToString(CultureInfo.InvariantCulture)
-                + " stale=" + cleanup.Count.ToString(CultureInfo.InvariantCulture));
+                + " stale=" + cleanup.Count.ToString(CultureInfo.InvariantCulture)
+                + " slots=" + _activeSlots.ToString(CultureInfo.InvariantCulture) + "/" + ActiveRockSlots.ToString(CultureInfo.InvariantCulture));
         }
+    }
+
+    private static float ComputeAnchorSpeed(List<Vector2> current, List<Vector2> previous, float dt)
+    {
+        if (current.Count == 0 || previous.Count == 0 || dt <= 0.0001f)
+        {
+            return 0f;
+        }
+        float maxDistSq = 0f;
+        for (int i = 0; i < current.Count; i++)
+        {
+            Vector2 c = current[i];
+            float best = float.PositiveInfinity;
+            for (int j = 0; j < previous.Count; j++)
+            {
+                float dx = c.X - previous[j].X;
+                float dy = c.Y - previous[j].Y;
+                float d = dx * dx + dy * dy;
+                if (d < best) best = d;
+            }
+            if (best > maxDistSq) maxDistSq = best;
+        }
+        return MathF.Sqrt(maxDistSq) / dt;
+    }
+
+    private static bool HasFieldNear(WorldModel world, List<Vector2> anchors, float leadRadius)
+    {
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            AsteroidFieldRecord field = world.AsteroidFields[i];
+            if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) <= field.RadiusMeters + leadRadius)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int FindInsideField(WorldModel world, List<Vector2> anchors)
+    {
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            AsteroidFieldRecord field = world.AsteroidFields[i];
+            if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) <= field.RadiusMeters)
+            {
+                return field.Id;
+            }
+        }
+        return 0;
+    }
+
+    private static bool HasFieldCombatNear(GlobalWarSaveState state, WorldModel world, List<Vector2> anchors, float leadRadius)
+    {
+        StrategyState? strategy = state.Strategy;
+        if (strategy == null || (strategy.Fleets.Count == 0 && strategy.Convoys.Count == 0))
+        {
+            return false;
+        }
+        float maxDistBase = AsteroidLodRules.FieldCombatRadiusMeters;
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            AsteroidFieldRecord field = world.AsteroidFields[i];
+            if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) > field.RadiusMeters + maxDistBase + leadRadius)
+            {
+                continue;
+            }
+            float maxDist = field.RadiusMeters + maxDistBase;
+            float maxDistSq = maxDist * maxDist;
+            for (int j = 0; j < strategy.Fleets.Count; j++)
+            {
+                FleetRecord fleet = strategy.Fleets[j];
+                float dx = fleet.Position.X - field.Position.X;
+                float dy = fleet.Position.Y - field.Position.Y;
+                if (dx * dx + dy * dy <= maxDistSq)
+                {
+                    return true;
+                }
+            }
+            for (int j = 0; j < strategy.Convoys.Count; j++)
+            {
+                ConvoyRecord convoy = strategy.Convoys[j];
+                float dx = convoy.Position.X - field.Position.X;
+                float dy = convoy.Position.Y - field.Position.Y;
+                if (dx * dx + dy * dy <= maxDistSq)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static AsteroidFieldRecord? FindField(WorldModel world, int fieldId)
@@ -539,19 +736,33 @@ internal sealed class AsteroidFieldLod
         return MathF.Sqrt(best);
     }
 
+    private readonly struct ActiveRock
+    {
+        public readonly Ship Ship;
+        public readonly int Weight;
+
+        public ActiveRock(Ship ship, int weight)
+        {
+            Ship = ship;
+            Weight = weight;
+        }
+    }
+
     private readonly struct Candidate
     {
         public readonly float Distance;
         public readonly AsteroidFieldRecord Field;
         public readonly AsteroidRockSpec Spec;
         public readonly Vector2 Position;
+        public readonly int SlotWeight;
 
-        public Candidate(float distance, AsteroidFieldRecord field, AsteroidRockSpec spec, Vector2 position)
+        public Candidate(float distance, AsteroidFieldRecord field, AsteroidRockSpec spec, Vector2 position, int slotWeight)
         {
             Distance = distance;
             Field = field;
             Spec = spec;
             Position = position;
+            SlotWeight = slotWeight;
         }
     }
 }

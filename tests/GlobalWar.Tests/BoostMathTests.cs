@@ -254,6 +254,77 @@ public class BoostMathTests
     }
 
     [Fact]
+    public void BoostAiPolicy_NoStartInCombat_RequiresMoveDestination_CancelsActiveInCombat()
+    {
+        // Can start only: enabled, not in combat, Idle, MoveCommand.Location present.
+        Assert.True(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Idle, hasMoveLocation: true));
+        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: false, inCombat: false, BoostPhase.Idle, hasMoveLocation: true));
+        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: true, BoostPhase.Idle, hasMoveLocation: true));
+        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Idle, hasMoveLocation: false));
+        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Charging, hasMoveLocation: true));
+        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Active, hasMoveLocation: true));
+        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Recovery, hasMoveLocation: true));
+
+        // Combat cancels any non-Idle AI boost phase.
+        Assert.True(BoostAiPolicy.ShouldCancelOnCombat(inCombat: true, BoostPhase.Charging));
+        Assert.True(BoostAiPolicy.ShouldCancelOnCombat(inCombat: true, BoostPhase.Active));
+        Assert.True(BoostAiPolicy.ShouldCancelOnCombat(inCombat: true, BoostPhase.Recovery));
+        Assert.False(BoostAiPolicy.ShouldCancelOnCombat(inCombat: true, BoostPhase.Idle));
+        Assert.False(BoostAiPolicy.ShouldCancelOnCombat(inCombat: false, BoostPhase.Charging));
+        Assert.False(BoostAiPolicy.ShouldCancelOnCombat(inCombat: false, BoostPhase.Active));
+    }
+
+    [Fact]
+    public void AutoCancel_ForCommand_StalledAttackAndMoveWithoutLocation_CancelToIdle()
+    {
+        const double t = 7.5;
+        // AttackCommand and MoveCommand without Location: force Idle in Charging and Active.
+        foreach (BoostPhase phase in new[] { BoostPhase.Charging, BoostPhase.Active })
+        {
+            Assert.Equal(AutoCancelAction.CancelToIdle, BoostAutoCancel.DecideForCommand(phase, BoostCommandStatus.Attack, 0, 30, 50, t));
+            Assert.Equal(AutoCancelAction.CancelToIdle, BoostAutoCancel.DecideForCommand(phase, BoostCommandStatus.MoveWithoutLocation, 0, 30, 0, t));
+            // Manual boost with no command / other command keeps the old behaviour (stays active).
+            Assert.Equal(AutoCancelAction.None, BoostAutoCancel.DecideForCommand(phase, BoostCommandStatus.None, 0, 30, 0, t));
+            Assert.Equal(AutoCancelAction.None, BoostAutoCancel.DecideForCommand(phase, BoostCommandStatus.OtherCommand, 0, 30, 0, t));
+        }
+        // Idle/Recovery never react.
+        Assert.Equal(AutoCancelAction.None, BoostAutoCancel.DecideForCommand(BoostPhase.Idle, BoostCommandStatus.Attack, 0, 30, 50, t));
+        Assert.Equal(AutoCancelAction.None, BoostAutoCancel.DecideForCommand(BoostPhase.Recovery, BoostCommandStatus.MoveWithoutLocation, 0, 30, 50, t));
+
+        // MoveCommand with Location delegates to the normal destination table.
+        Assert.Equal(AutoCancelAction.Recovery, BoostAutoCancel.DecideForCommand(BoostPhase.Active, BoostCommandStatus.MoveWithLocation, 90, 30, 60, t));
+        Assert.Equal(AutoCancelAction.None, BoostAutoCancel.DecideForCommand(BoostPhase.Active, BoostCommandStatus.MoveWithLocation, 2000, 30, 60, t));
+        Assert.Equal(AutoCancelAction.CancelToIdle, BoostAutoCancel.DecideForCommand(BoostPhase.Active, BoostCommandStatus.MoveWithLocation, 10, 30, 0.5, t));
+        Assert.Equal(AutoCancelAction.None, BoostAutoCancel.DecideForCommand(BoostPhase.Charging, BoostCommandStatus.MoveWithLocation, 10, 30, 0.5, t));
+    }
+
+    [Fact]
+    public void ForceIdle_ResetsAnyNonIdlePhase()
+    {
+        var cfg = Cfg();
+        var t = new BoostTimers(cfg);
+        Assert.False(t.ForceIdle(1.0));
+        foreach (BoostPhase target in new[] { BoostPhase.Charging, BoostPhase.Active, BoostPhase.Recovery })
+        {
+            var timers = new BoostTimers(cfg);
+            Assert.True(timers.Toggle(0.0, 5.0, 10.0));
+            if (target == BoostPhase.Active)
+            {
+                Assert.True(timers.Update(10.0));
+            }
+            else if (target == BoostPhase.Recovery)
+            {
+                Assert.True(timers.ForceRecovery(1.0));
+            }
+            Assert.Equal(target, timers.Phase);
+            Assert.True(timers.ForceIdle(2.0));
+            Assert.Equal(BoostPhase.Idle, timers.Phase);
+            Assert.True(timers.SystemsEnabled);
+            Assert.Equal(1.0, timers.Multiplier, 6);
+        }
+    }
+
+    [Fact]
     public void Old_Config_With_Removed_AutoBrakeLead_Still_Loads()
     {
         string dir = Path.Combine(Path.GetTempPath(), "gw-tests-" + Guid.NewGuid().ToString("N"));
@@ -265,6 +336,8 @@ public class BoostMathTests
             var cfg = GlobalWarConfigIO.LoadOrCreate(path, _ => { });
             Assert.Equal("K", cfg.Boost.Hotkey);
             Assert.Equal(10.0, cfg.Boost.ChargeSeconds, 6);
+            Assert.True(cfg.Boost.AiBoostEnabled);
+            Assert.Equal(2, cfg.ConfigVersion);
         }
         finally
         {

@@ -87,6 +87,12 @@ internal static class StrategyAdapter
 
     public static Ship? DecodeShipState(string base64, int version)
     {
+        // H5-7: one shared max version (StrategyConstants.MaxStateBytesVersion); older v1 raw
+        // snapshots still decode, anything newer than the current format is rejected as decode failed.
+        if (version <= 0 || version > StrategyConstants.MaxStateBytesVersion)
+        {
+            throw new InvalidDataException("unsupported stateBytesVersion " + version.ToString(CultureInfo.InvariantCulture));
+        }
         byte[] bytes = Convert.FromBase64String(base64);
         if (version < 2)
         {
@@ -250,6 +256,9 @@ internal static class StrategyAdapter
                     return null;
                 }
                 ship.Metadata.PlayerIndex = playerIndex;
+                // H1-B1: a blueprint fallback must not spawn a pristine full ship when the record
+                // summary says it was damaged/lost crew; scale health/crew from the summary.
+                ApplySummaryFallback(ship, record);
             }
             // The record faction may have changed after the snapshot was taken (capitulation converts
             // remnants to pirates): a restored ship must carry the record's current faction.
@@ -280,6 +289,75 @@ internal static class StrategyAdapter
                 }
             }
             return null;
+        }
+    }
+
+    /// <summary>
+    /// H1-B1: applies the record summary (health fraction, crew count) to a blueprint-spawned ship,
+    /// so losing StateBytes (cap/far prune or decode failure) does not resurrect a full-health ship.
+    /// </summary>
+    public static void ApplySummaryFallback(Ship ship, ShipRecord record)
+    {
+        if (ship == null || record == null)
+        {
+            return;
+        }
+        float fraction = float.IsNaN(record.HealthFraction) || float.IsInfinity(record.HealthFraction)
+            ? 1f
+            : Math.Clamp(record.HealthFraction, 0f, 1f);
+        if (fraction < 0.999f)
+        {
+            foreach (Part part in ship.Parts)
+            {
+                int max = part.Rules.MaxHealth;
+                if (max <= 0 || part.Health <= 0)
+                {
+                    continue;
+                }
+                part.Health = StrategyRuntimeRules.ScalePartHealth(max, fraction);
+            }
+        }
+        if (record.Crew >= 0)
+        {
+            try
+            {
+                int remove = StrategyRuntimeRules.CrewToRemove(ship.Crew.Assigned.Count, record.Crew);
+                if (remove > 0)
+                {
+                    ship.Crew.DeleteRandomAssigned(remove);
+                }
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT fallback crew error ship=" + record.Id.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+    }
+
+    /// <summary>H1-M5: keep ship.Metadata.PlayerIndex in sync with the record's current faction.</summary>
+    public static void SyncOwner(Ship ship, ShipRecord record, StrategyRecordKind kind, int recordId)
+    {
+        if (ship == null || ship.Metadata == null || record == null)
+        {
+            return;
+        }
+        int expected = StrategyFactions.PlayerIndexFor(record.FactionId, record.Class == ShipClass.Civilian);
+        int from = ship.Metadata.PlayerIndex;
+        if (from == expected)
+        {
+            return;
+        }
+        try
+        {
+            ship.Metadata.PlayerIndex = expected;
+            ModEntry.Log("STRAT owner sync ship=" + record.Id.ToString(CultureInfo.InvariantCulture)
+                + " record=" + (kind == StrategyRecordKind.Fleet ? "F" : kind == StrategyRecordKind.Convoy ? "C" : "S") + recordId.ToString(CultureInfo.InvariantCulture)
+                + " from=" + from.ToString(CultureInfo.InvariantCulture)
+                + " to=" + expected.ToString(CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT owner sync error ship=" + record.Id.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
         }
     }
 

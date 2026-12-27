@@ -498,10 +498,12 @@ public class GlobalWarStateTests
         int a = state.Strategy!.Fleets[0].Id;
         int b = state.Strategy.Fleets[1].Id;
         JsonObject root = ToNode(state);
-        // Old saves could contain pairs referencing removed units: load drops only those.
+        // H5-10: only pre-v4 saves may carry pending pairs referencing removed units; load drops only those.
+        root["schemaVersion"] = 3;
         string valid = "F" + a.ToString() + ":F" + b.ToString();
         root["strategy"]!["pendingPairs"] = new JsonArray("F" + a.ToString() + ":F999999", "F" + a.ToString() + ":C888888", valid);
-        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(root.ToJsonString());
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(root.ToJsonString(), out int legacyVersion);
+        Assert.Equal(3, legacyVersion);
         Assert.Equal(new[] { valid }, loaded.Strategy!.PendingPairs.ToArray());
 
         // Malformed pairs are still rejected (only unknown units are pruned).

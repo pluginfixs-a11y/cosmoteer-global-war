@@ -7,7 +7,7 @@ namespace GlobalWar;
 
 public sealed class GlobalWarConfig
 {
-    /// <summary>Config schema version. 0/absent = legacy (before 007e); current = 1. Written by Save/LoadOrCreate.</summary>
+    /// <summary>Config schema version. 0/absent = legacy (before 007e), 1 = 007e..014, current = 2. Written by Save/LoadOrCreate.</summary>
     public int ConfigVersion { get; set; }
     public LimitsConfig Limits { get; set; } = new LimitsConfig();
     public BoostTuning Boost { get; set; } = new BoostTuning();
@@ -36,6 +36,9 @@ public sealed class BoostTuning
     public double RecoveryHugeScale { get; set; } = 1.5;
     public string Hotkey { get; set; } = "K";
 
+    /// <summary>Stage 7 Q113: allow AI fleets to use super-boost outside combat (config v2).</summary>
+    public bool AiBoostEnabled { get; set; } = true;
+
     public List<string> Validate()
     {
         var errors = new List<string>();
@@ -57,7 +60,7 @@ public sealed class BoostTuning
 
 public static class GlobalWarConfigIO
 {
-    public const int CurrentConfigVersion = 1;
+    public const int CurrentConfigVersion = 2;
 
     private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
     {
@@ -104,6 +107,15 @@ public static class GlobalWarConfigIO
             {
                 config.Radar.RwrMinAlpha = 0.2f;
             }
+        }
+        // Migration 0/1 -> 2 (stage 7 Q113): existing values are kept, AI boost defaults to on
+        // for old configs. Negative/unknown versions are left for ValidateAll to reject.
+        if (config.ConfigVersion >= 0 && config.ConfigVersion < CurrentConfigVersion)
+        {
+            if (config.Boost != null)
+            {
+                config.Boost.AiBoostEnabled = true;
+            }
             config.ConfigVersion = CurrentConfigVersion;
         }
         var errors = ValidateAll(config);
@@ -124,7 +136,8 @@ public static class GlobalWarConfigIO
         else
         {
             config = new GlobalWarConfig { ConfigVersion = CurrentConfigVersion };
-            File.WriteAllText(path, Serialize(config));
+            // i4: use the atomic tmp+move path for the first write as well.
+            Save(path, config);
             log("CONFIG created defaults at " + path);
         }
         return config;

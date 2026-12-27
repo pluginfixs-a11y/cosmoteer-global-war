@@ -26,6 +26,9 @@ internal sealed class RadarRuntime
 {
     public static RadarTuning Cfg { get; private set; } = new RadarTuning();
 
+    // H4-M2: weak hook to the active runtime for the damage invalidation (BoostPatches -> InvalidateScan).
+    private static WeakReference<RadarRuntime>? _activeRuntime;
+
     private RadarSystem _system = new RadarSystem(Cfg);
     private readonly RadarObserver _observer = new RadarObserver { Key = "player:0", FactionId = 0 };
     private readonly List<RadarEntity> _entities = new List<RadarEntity>();
@@ -43,21 +46,59 @@ internal sealed class RadarRuntime
     private StrategyState? _recordInfoStrategy;
     private long _recordInfoTick = -1;
     private Dictionary<string, ShipRecordInfo>? _recordInfoCache;
+    private readonly HashSet<string> _seenRecordInfoKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<string> _pruneRecordInfoKeys = new List<string>();
+    private readonly Dictionary<int, string> _shipRecordTagCache = new Dictionary<int, string>();
+    private readonly Dictionary<string, ShipRecordInfo> _shipRecordInfoCache = new Dictionary<string, ShipRecordInfo>(StringComparer.Ordinal);
     private WorldModel? _staticWorldRef;
     private StrategyState? _staticStrategyRef;
     private long _staticTick = -1;
     private readonly List<StaticRadarSource> _staticSources = new List<StaticRadarSource>();
     private readonly List<RadarEntity> _staticEntities = new List<RadarEntity>();
+    private readonly Dictionary<string, RadarEntity> _staticByKey = new Dictionary<string, RadarEntity>(StringComparer.Ordinal);
+    private readonly HashSet<string> _seenStaticKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<string> _pruneStaticKeys = new List<string>();
     private readonly Dictionary<string, RadarEntity> _shipEntities = new Dictionary<string, RadarEntity>(StringComparer.Ordinal);
+    private readonly Dictionary<Ship, string> _shipKeyCache = new Dictionary<Ship, string>(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Ship> _seenShips = new HashSet<Ship>(ReferenceEqualityComparer.Instance);
+    private readonly List<Ship> _pruneShips = new List<Ship>();
     private readonly HashSet<string> _seenShipKeys = new HashSet<string>(StringComparer.Ordinal);
     private readonly HashSet<string> _liveRecordKeys = new HashSet<string>(StringComparer.Ordinal);
     private readonly HashSet<string> _seenRecordKeys = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> _pruneShipKeys = new List<string>();
     private readonly List<string> _pruneRecordKeys = new List<string>();
-    private readonly List<(RadarEntity Entity, int[] ShipIds)> _farRecords = new List<(RadarEntity, int[])>();
+
+    // H4-m2: far strategic records are updated in place by key (RadarEntity + int[] reused, 014 pruning kept).
+    private sealed class FarRecord
+    {
+        public readonly RadarEntity Entity = new RadarEntity();
+        public int[] ShipIds = Array.Empty<int>();
+        public int ShipIdCount;
+    }
+
+    private readonly List<FarRecord> _farRecords = new List<FarRecord>();
+    private readonly Dictionary<string, FarRecord> _farByKey = new Dictionary<string, FarRecord>(StringComparer.Ordinal);
+    private readonly List<string> _farPruneKeys = new List<string>();
     private StrategyState? _farStrategy;
     private long _farTick = -1;
     private double _farLastTime = -1.0;
+
+    // H4-M2: per-step scan priority/budget buffers (reused; pure rules live in Core RadarScanBudget).
+    private readonly List<Ship> _stepShips = new List<Ship>();
+    private readonly List<string> _stepKeys = new List<string>();
+    private readonly List<bool> _stepWrecks = new List<bool>();
+    private readonly List<bool> _stepOwn = new List<bool>();
+    private readonly List<RadarScanBudget.Request> _scanRequests = new List<RadarScanBudget.Request>();
+    private readonly List<int> _fallbackIndices = new List<int>();
+    private int _scanCursor;
+    private int _scansThisWindow;
+
+    // Cached step context/delegates (no per-step closures or RadarStepContext allocation).
+    private readonly RadarStepContext _stepContext = new RadarStepContext();
+    private readonly Func<WorldVector2, bool> _inNebulaDelegate;
+    private readonly Func<int, int, bool> _isHostileDelegate;
+    private SimRoot? _delegateSim;
+    private StrategyState? _delegateStrategy;
 
     private CustomInput? _modeInput;
     private CustomInput? _passiveInput;
@@ -109,6 +150,53 @@ internal sealed class RadarRuntime
         public RadarIdentity Identity;
     }
 
+    public RadarRuntime()
+    {
+        _inNebulaDelegate = InNebulaForStep;
+        _isHostileDelegate = IsHostileForStep;
+        _activeRuntime = new WeakReference<RadarRuntime>(this);
+    }
+
+    /// <summary>
+    /// H4-M2 damage hook: BoostPatches.PartHealthChangedPrefix calls this when a part's health changes.
+    /// Drops the cached part scan of the ship so the next radar step rescans it immediately instead of
+    /// waiting for the 5 s fallback TTL. Static weak hook: targets the active runtime only.
+    /// </summary>
+    public static void InvalidateScan(Ship? ship)
+    {
+        if (ship == null) return;
+        if (_activeRuntime == null || !_activeRuntime.TryGetTarget(out RadarRuntime? runtime) || runtime == null) return;
+        runtime.InvalidateScanCore(ship);
+    }
+
+    private void InvalidateScanCore(Ship ship)
+    {
+        // Only ships already known to the radar have a cache entry; never grow _shipKeyCache from the hook
+        // (damage events also fire for ships of other modes / saves).
+        if (_shipKeyCache.TryGetValue(ship, out string? key))
+        {
+            _scanCache.Remove(key);
+        }
+    }
+
+    private bool InNebulaForStep(WorldVector2 p)
+    {
+        return RadarEnvironment.InNebula(_delegateSim, new Vector2(p.X, p.Y));
+    }
+
+    private bool IsHostileForStep(int a, int b)
+    {
+        return _delegateStrategy != null && WarSystem.IsHostile(_delegateStrategy, a, b);
+    }
+
+    private void EnsureActiveRuntime()
+    {
+        if (_activeRuntime == null || !_activeRuntime.TryGetTarget(out RadarRuntime? current) || !ReferenceEquals(current, this))
+        {
+            _activeRuntime = new WeakReference<RadarRuntime>(this);
+        }
+    }
+
     public static void Configure(GlobalWarConfig config)
     {
         if (config?.Radar == null) return;
@@ -117,6 +205,8 @@ internal sealed class RadarRuntime
 
     public void OnGameStarting(GameRoot? game, GlobalWarSaveState state, bool loaded)
     {
+        EnsureActiveRuntime();
+        _observer.FactionId = state != null && state.World != null ? state.World.PlayerFactionId : 0;
         _entities.Clear();
         _scanCache.Clear();
         _recordPositions.Clear();
@@ -126,6 +216,10 @@ internal sealed class RadarRuntime
         _recordInfoStrategy = null;
         _recordInfoTick = -1;
         _recordInfoCache = null;
+        _seenRecordInfoKeys.Clear();
+        _pruneRecordInfoKeys.Clear();
+        _shipRecordTagCache.Clear();
+        _shipRecordInfoCache.Clear();
         _contactSeen.Clear();
         _rwrSeen.Clear();
         _staleLogKeys.Clear();
@@ -137,14 +231,29 @@ internal sealed class RadarRuntime
         _staticTick = -1;
         _staticSources.Clear();
         _staticEntities.Clear();
+        _staticByKey.Clear();
+        _seenStaticKeys.Clear();
+        _pruneStaticKeys.Clear();
         _shipEntities.Clear();
+        _shipKeyCache.Clear();
+        _seenShips.Clear();
         _seenShipKeys.Clear();
         _liveRecordKeys.Clear();
         _pruneShipKeys.Clear();
         _farRecords.Clear();
+        _farByKey.Clear();
+        _farPruneKeys.Clear();
         _farStrategy = null;
         _farTick = -1;
         _farLastTime = -1.0;
+        _stepShips.Clear();
+        _stepKeys.Clear();
+        _stepWrecks.Clear();
+        _stepOwn.Clear();
+        _scanRequests.Clear();
+        _fallbackIndices.Clear();
+        _scanCursor = 0;
+        _scansThisWindow = 0;
         _modes.Clear();
         _passive.Clear();
         _observer.Contacts.Clear();
@@ -185,6 +294,8 @@ internal sealed class RadarRuntime
         {
             return;
         }
+        EnsureActiveRuntime();
+        _observer.FactionId = state.World != null ? state.World.PlayerFactionId : 0;
         if (game.NetManager != null && game.NetManager.IsMultiplayer)
         {
             _enabled = false;
@@ -209,6 +320,9 @@ internal sealed class RadarRuntime
             _farStrategy = null;
             _farTick = -1;
             _recordPositions.Clear();
+            // Scan cache entries carry old logical timestamps; drop them and restart the round-robin cursor.
+            _scanCache.Clear();
+            _scanCursor = 0;
         }
         double dtLogical = time - _lastLogicalTime;
         _lastLogicalTime = time;
@@ -370,11 +484,17 @@ internal sealed class RadarRuntime
         {
             _system = new RadarSystem(Cfg);
         }
+        if (world != null)
+        {
+            // I3-minor: the observer faction follows the world's player faction (0/1), not a hard-coded A.
+            _observer.FactionId = world.PlayerFactionId;
+        }
         Vector2 camera = sim.Camera != null ? sim.Camera.WorldLocation : Vector2.Zero;
 
         _entities.Clear();
         // Caches keyed by the 1 Hz strategy tick: avoids rebuilding ~800 record infos and 40+ static
-        // sources 10 times per second (radar tick budget, docs/Tech_Radar.md).
+        // sources 10 times per second (radar tick budget, docs/Tech_Radar.md). H4-m2: the ShipRecordInfo
+        // map and its objects are updated in place by tag instead of being recreated every tick.
         Dictionary<string, ShipRecordInfo> recordInfo;
         if (strategy != null && ReferenceEquals(_recordInfoStrategy, strategy) && _recordInfoTick == strategy.Tick && _recordInfoCache != null)
         {
@@ -382,10 +502,11 @@ internal sealed class RadarRuntime
         }
         else
         {
-            recordInfo = BuildRecordInfo(strategy);
+            if (_recordInfoCache == null) _recordInfoCache = new Dictionary<string, ShipRecordInfo>(StringComparer.Ordinal);
+            UpdateRecordInfo(strategy, _recordInfoCache);
+            recordInfo = _recordInfoCache;
             _recordInfoStrategy = strategy;
             _recordInfoTick = strategy != null ? strategy.Tick : -1;
-            _recordInfoCache = recordInfo;
         }
         // Far strategic records (no materialized ships yet) as single contacts; rebuilt once per
         // 1 Hz strategy tick and reused between radar ticks (avoids ~300 entities/allocations at 10 Hz).
@@ -393,7 +514,8 @@ internal sealed class RadarRuntime
         // the far record (no duplicate source/contact/RWR during materialization desync).
         UpdateFarRecords(strategy, time, dt);
 
-        // Static stations/towers from strategy + neutral world points.
+        // Static stations/towers from strategy + neutral world points. H4-m2: RadarEntity objects are
+        // reused by source key (fields updated in place once per 1 Hz strategy tick).
         if (world != null)
         {
             long staticTick = strategy != null ? strategy.Tick : -1;
@@ -402,17 +524,51 @@ internal sealed class RadarRuntime
                 _staticSources.Clear();
                 _staticSources.AddRange(WorldRadarSources.Build(world, strategy, Cfg));
                 _staticEntities.Clear();
+                _seenStaticKeys.Clear();
                 for (int i = 0; i < _staticSources.Count; i++)
                 {
                     StaticRadarSource src = _staticSources[i];
-                    RadarEntity e = WorldRadarSources.ToEntity(src, Cfg);
+                    if (!_staticByKey.TryGetValue(src.Key, out RadarEntity? e) || e == null)
+                    {
+                        e = new RadarEntity { Key = src.Key };
+                        _staticByKey[src.Key] = e;
+                    }
+                    e.Key = src.Key;
+                    e.Kind = src.Kind;
+                    e.FactionId = src.FactionId;
+                    e.Position = src.Position;
+                    e.HeadingRadians = 0f;
+                    e.Velocity = new WorldVector2(0f, 0f);
+                    e.Signal = src.IsTower ? Cfg.SignalTower : Cfg.SignalStation;
+                    e.RecordKey = src.Key;
+                    e.Name = "";
+                    e.PartCount = 0;
+                    e.ShipCount = 1;
+                    e.Power = 0f;
+                    e.RadarBlocks = 1;
+                    e.Mode = RadarMode.Sphere;
+                    e.StaticRangeMeters = src.RangeMeters;
+                    e.Active = true;
+                    e.IsStation = true;
+                    e.IsAlive = src.IsAlive;
+                    e.IsObserverOwn = false;
+                    e.IsAbstract = false;
                     e.ClassName = src.IsTower ? "Tower" : "Station";
                     // Stage 007a deviation (documented in docs/Tech_Radar.md): static stations/towers feed
                     // fog coverage and enemy RWR but are not own contact sources yet. With 104 own stations
                     // the station network produced 178 contacts on the best ship's 5 km panel; sharing
                     // station pictures properly is deferred to 007c.
-                    e.IsObserverOwn = false;
                     _staticEntities.Add(e);
+                    _seenStaticKeys.Add(src.Key);
+                }
+                if (_staticByKey.Count > _seenStaticKeys.Count + 16)
+                {
+                    _pruneStaticKeys.Clear();
+                    foreach (string cachedKey in _staticByKey.Keys)
+                    {
+                        if (!_seenStaticKeys.Contains(cachedKey)) _pruneStaticKeys.Add(cachedKey);
+                    }
+                    for (int i = 0; i < _pruneStaticKeys.Count; i++) _staticByKey.Remove(_pruneStaticKeys[i]);
                 }
                 _staticWorldRef = world;
                 _staticStrategyRef = strategy;
@@ -435,6 +591,12 @@ internal sealed class RadarRuntime
         float bestCameraDistance = float.MaxValue;
         _seenShipKeys.Clear();
         _liveRecordKeys.Clear();
+        _seenShips.Clear();
+        _stepShips.Clear();
+        _stepKeys.Clear();
+        _stepWrecks.Clear();
+        _stepOwn.Clear();
+        _scanRequests.Clear();
         bool bestActive = false;
         foreach (Ship ship in sim.Ships)
         {
@@ -449,10 +611,54 @@ internal sealed class RadarRuntime
                 alive = false;
             }
             if (!alive) continue;
-            string key = EntityKey(ship);
-            ShipRadarScan scan = GetScan(ship, key, time);
+            string key = GetShipKey(ship);
             bool wreck = IsWreckShip(ship);
-            int faction = FactionForShip(ship, recordInfo);
+            bool own = !wreck && ship.IsLocalPlayerShip;
+            int partCount = ship.Parts != null ? ship.Parts.Count : 0;
+            bool hasCache = _scanCache.TryGetValue(key, out CachedScan cached);
+            bool cachedEmitter = hasCache && cached.Scan.RadarBlocks > 0;
+            bool partChanged = hasCache && cached.Scan.PartSignature != partCount;
+            float age = hasCache ? (float)(time - cached.Time) : 0f;
+            _scanRequests.Add(new RadarScanBudget.Request(
+                _stepShips.Count,
+                isOwn: own,
+                isBest: string.Equals(key, _observer.BestShipKey, StringComparison.Ordinal),
+                cachedEmitter: cachedEmitter,
+                hasCache: hasCache,
+                invalidated: false,
+                partChanged: partChanged,
+                ageSeconds: age));
+            _stepShips.Add(ship);
+            _stepKeys.Add(key);
+            _stepWrecks.Add(wreck);
+            _stepOwn.Add(own);
+            _seenShips.Add(ship);
+        }
+        // H4-M2 scan budget: own ships, best, emitters, new keys and damage-invalidated ships scan
+        // immediately (no limit); everything else refreshes round-robin (<=4 scans per step, 5 s TTL).
+        for (int i = 0; i < _scanRequests.Count; i++)
+        {
+            if (RadarScanBudget.ShouldScanImmediate(_scanRequests[i]))
+            {
+                ScanAndCache(_stepShips[i], _stepKeys[i], time);
+            }
+        }
+        int fallbackCount = RadarScanBudget.SelectFallback(_scanRequests, ref _scanCursor, RadarScanBudget.MaxFallbackScansPerStep, _fallbackIndices);
+        for (int i = 0; i < fallbackCount; i++)
+        {
+            int index = _fallbackIndices[i];
+            ScanAndCache(_stepShips[index], _stepKeys[index], time);
+        }
+        for (int index = 0; index < _stepShips.Count; index++)
+        {
+            Ship ship = _stepShips[index];
+            string key = _stepKeys[index];
+            bool wreck = _stepWrecks[index];
+            bool own = _stepOwn[index];
+            ShipRadarScan scan = _scanCache.TryGetValue(key, out CachedScan cachedScan)
+                ? cachedScan.Scan
+                : RadarShipScanner.Scan(ship);
+            int faction = FactionForShip(ship, wreck);
             Vector2 pos = ship.DetWorldCenter;
             // Nose direction in world radians (DetRotation alone misses the ship's FlightDirection,
             // which is 90 deg for a standard up-facing blueprint; owner correction 27.12.2026).
@@ -485,7 +691,7 @@ internal sealed class RadarRuntime
                 name = "";
                 signal = MathF.Max(0.15f, RadarShipScanner.SignalForNonStrategicShip(ship, Cfg) * 0.75f);
             }
-            else if (TryGetShipRecordInfo(ship, recordInfo, out ShipRecordInfo info))
+            else if (TryGetShipRecordInfo(ship, key, recordInfo, out ShipRecordInfo info))
             {
                 signal = info.RecordSignal;
                 recordKey = info.RecordKey;
@@ -500,7 +706,6 @@ internal sealed class RadarRuntime
             }
             // Best radar/observer: only ships commandable by the local player (plan 007, answer 22),
             // not allied faction ships (materialized fleets with PlayerIndex 300/301 etc.).
-            bool own = !wreck && ship.IsLocalPlayerShip;
             if (!_shipEntities.TryGetValue(key, out RadarEntity? entity) || entity == null)
             {
                 entity = new RadarEntity { Key = key };
@@ -569,16 +774,28 @@ internal sealed class RadarRuntime
                 _scanCache.Remove(gone);
                 _modes.Remove(gone);
                 _passive.Remove(gone);
+                _shipRecordInfoCache.Remove(gone);
             }
+        }
+        if (_shipKeyCache.Count > _seenShips.Count + 64)
+        {
+            _pruneShips.Clear();
+            foreach (Ship cachedShip in _shipKeyCache.Keys)
+            {
+                if (!_seenShips.Contains(cachedShip)) _pruneShips.Add(cachedShip);
+            }
+            for (int i = 0; i < _pruneShips.Count; i++) _shipKeyCache.Remove(_pruneShips[i]);
         }
 
         // Far strategic records not represented by a live ship entity in this tick.
         for (int i = 0; i < _farRecords.Count; i++)
         {
-            (RadarEntity far, int[] shipIds) = _farRecords[i];
+            FarRecord farRecord = _farRecords[i];
+            RadarEntity far = farRecord.Entity;
             if (_liveRecordKeys.Contains(far.Key)) continue;
             bool materialized = false;
-            for (int k = 0; k < shipIds.Length; k++)
+            int[] shipIds = farRecord.ShipIds;
+            for (int k = 0; k < farRecord.ShipIdCount; k++)
             {
                 if (_strategyMaterialized.ContainsKey(shipIds[k]))
                 {
@@ -612,18 +829,19 @@ internal sealed class RadarRuntime
         BestShip = bestShip;
         _enabled = true;
 
-        // Ensure best entity reflects current mode/passive state.
-        var ctx = new RadarStepContext
-        {
-            Time = time,
-            Dt = dt,
-            Entities = _entities,
-            InNebula = p => RadarEnvironment.InNebula(sim, new Vector2(p.X, p.Y)),
-            // Stage 6 (O-8): after capitulation the coalitions are no longer enemies; radar
-            // contacts/RWR/lock follow WarSystem.IsHostile instead of the static matrix.
-            IsHostile = strategy != null ? (a, b) => WarSystem.IsHostile(strategy, a, b) : null,
-            Tuning = Cfg
-        };
+        // Ensure best entity reflects current mode/passive state. H4-m1/H4-m2: the step context and its
+        // delegates are cached (no per-step closures or context allocation).
+        _delegateSim = sim;
+        _delegateStrategy = strategy;
+        RadarStepContext ctx = _stepContext;
+        ctx.Time = time;
+        ctx.Dt = dt;
+        ctx.Entities = _entities;
+        ctx.InNebula = _inNebulaDelegate;
+        // Stage 6 (O-8): after capitulation the coalitions are no longer enemies; radar
+        // contacts/RWR/lock follow WarSystem.IsHostile instead of the static matrix.
+        ctx.IsHostile = strategy != null ? _isHostileDelegate : null;
+        ctx.Tuning = Cfg;
         _system.Step(_observer, ctx);
         if (!string.IsNullOrEmpty(SelectedContactKey) && !_observer.Contacts.ContainsKey(SelectedContactKey))
         {
@@ -699,29 +917,27 @@ internal sealed class RadarRuntime
             + " n=" + _tickMsCount
             + " contacts=" + _observer.Contacts.Count
             + " rwr=" + _observer.Rwr.Count
-            + " entities=" + _entities.Count);
+            + " entities=" + _entities.Count
+            + " scans=" + _scansThisWindow);
         _tickMsSum = 0f;
         _tickMsCount = 0;
+        _scansThisWindow = 0;
         _tickMs.Clear();
     }
 
-    private ShipRadarScan GetScan(Ship ship, string key, double time)
+    private void ScanAndCache(Ship ship, string key, double time)
     {
-        int partCount = ship.Parts != null ? ship.Parts.Count : 0;
-        if (_scanCache.TryGetValue(key, out CachedScan cached)
-            && time - cached.Time < 0.5
-            && cached.Scan.PartSignature == partCount)
-        {
-            return cached.Scan;
-        }
         ShipRadarScan scan = RadarShipScanner.Scan(ship);
         _scanCache[key] = new CachedScan { Scan = scan, Time = time };
-        return scan;
+        _scansThisWindow++;
     }
 
-    private static string EntityKey(Ship ship)
+    private string GetShipKey(Ship ship)
     {
-        return "ship:" + ship.UniqueID.ToString();
+        if (_shipKeyCache.TryGetValue(ship, out string? key)) return key;
+        key = "ship:" + ship.UniqueID.ToString();
+        _shipKeyCache[ship] = key;
+        return key;
     }
 
     private static bool IsWreckShip(Ship ship)
@@ -745,30 +961,18 @@ internal sealed class RadarRuntime
         return "";
     }
 
-    private static int FactionForPlayerIndex(int playerIndex)
+    private int FactionForShip(Ship ship, bool wreck)
     {
-        if (playerIndex == 0 || playerIndex == StrategyFactions.ImperiumMilitary || playerIndex == StrategyFactions.ImperiumCivilian) return StrategyFactions.CoalitionA;
-        if (playerIndex == StrategyFactions.CabalMilitary || playerIndex == StrategyFactions.CabalCivilian) return StrategyFactions.CoalitionB;
-        if (playerIndex == StrategyFactions.Barbarian) return StrategyFactions.Pirates;
-        if (playerIndex == StrategyFactions.MonolithCivilian || playerIndex == GlobalWar.Core.Factions.FactionModel.MonolithMilitary) return StrategyFactions.Traders;
-        if (playerIndex == StrategyFactions.IoMilitary || playerIndex == StrategyFactions.IoCivilian) return StrategyFactions.MiningCompanies;
-        if (playerIndex == StrategyFactions.FringeMilitary || playerIndex == StrategyFactions.FringeCivilian) return StrategyFactions.Mercenaries;
-        return StrategyFactions.Neutral;
-    }
-
-    private static int FactionForShip(Ship ship, Dictionary<string, ShipRecordInfo> recordInfo)
-    {
-        if (IsWreckShip(ship)) return StrategyFactions.Neutral;
         int playerIndex = ship.Metadata != null ? ship.Metadata.PlayerIndex : 0;
-        if (ship.IsLocalPlayerShip) return StrategyFactions.CoalitionA;
-        int faction = FactionForPlayerIndex(playerIndex);
-        // Player faction 0 includes player index 0; materialized coalition A ships use 300/301.
-        return faction;
+        // I3-minor: a local player ship reports the observer faction (world.PlayerFactionId), not a
+        // hard-coded CoalitionA; materialized faction ships map by PlayerIndex in Core.
+        return RadarFactionMapping.FactionForShip(wreck, ship.IsLocalPlayerShip, playerIndex, _observer.FactionId);
     }
 
     private sealed class ShipRecordInfo
     {
         public int ShipRecordId;
+        public string Tag = "";
         public string RecordKey = "";
         public int FactionId;
         public float RecordSignal = 0.57f;
@@ -777,27 +981,37 @@ internal sealed class RadarRuntime
         public string Name = "";
     }
 
-    private Dictionary<string, ShipRecordInfo> BuildRecordInfo(StrategyState? strategy)
+    private void UpdateRecordInfo(StrategyState? strategy, Dictionary<string, ShipRecordInfo> map)
     {
-        var map = new Dictionary<string, ShipRecordInfo>(StringComparer.Ordinal);
-        if (strategy == null) return map;
+        _seenRecordInfoKeys.Clear();
+        if (strategy == null)
+        {
+            map.Clear();
+            return;
+        }
         foreach (FleetRecord fleet in strategy.Fleets)
         {
             if (fleet.Ships == null) continue;
             float power = AutoBattle.RawStrength(fleet.Ships);
             float signal = Cfg.RecordSignal(power);
-            foreach (ShipRecord ship in fleet.Ships)
+            string recordKey = "fleet:" + fleet.Id.ToString(CultureInfo.InvariantCulture);
+            for (int i = 0; i < fleet.Ships.Count; i++)
             {
-                map[ShipRecordTag(ship.Id)] = new ShipRecordInfo
+                ShipRecord ship = fleet.Ships[i];
+                string tag = ShipRecordTagCached(ship.Id);
+                if (!map.TryGetValue(tag, out ShipRecordInfo? info) || info == null)
                 {
-                    ShipRecordId = ship.Id,
-                    RecordKey = "fleet:" + fleet.Id.ToString(CultureInfo.InvariantCulture),
-                    FactionId = fleet.FactionId,
-                    RecordSignal = signal,
-                    RecordPower = power,
-                    ClassName = ship.Role.ToString() + "/" + ship.Class,
-                    Name = ship.BlueprintId
-                };
+                    info = new ShipRecordInfo { Tag = tag };
+                    map[tag] = info;
+                }
+                info.ShipRecordId = ship.Id;
+                info.RecordKey = recordKey;
+                info.FactionId = fleet.FactionId;
+                info.RecordSignal = signal;
+                info.RecordPower = power;
+                info.ClassName = ship.Role.ToString() + "/" + ship.Class;
+                info.Name = ship.BlueprintId;
+                _seenRecordInfoKeys.Add(tag);
             }
         }
         foreach (ConvoyRecord convoy in strategy.Convoys)
@@ -805,31 +1019,54 @@ internal sealed class RadarRuntime
             if (convoy.Ships == null) continue;
             float power = AutoBattle.RawStrength(convoy.Ships);
             float signal = Cfg.RecordSignal(power);
-            foreach (ShipRecord ship in convoy.Ships)
+            string recordKey = "convoy:" + convoy.Id.ToString(CultureInfo.InvariantCulture);
+            for (int i = 0; i < convoy.Ships.Count; i++)
             {
-                map[ShipRecordTag(ship.Id)] = new ShipRecordInfo
+                ShipRecord ship = convoy.Ships[i];
+                string tag = ShipRecordTagCached(ship.Id);
+                if (!map.TryGetValue(tag, out ShipRecordInfo? info) || info == null)
                 {
-                    ShipRecordId = ship.Id,
-                    RecordKey = "convoy:" + convoy.Id.ToString(CultureInfo.InvariantCulture),
-                    FactionId = convoy.FactionId,
-                    RecordSignal = signal,
-                    RecordPower = power,
-                    ClassName = ship.Role.ToString() + "/" + ship.Class,
-                    Name = ship.BlueprintId
-                };
+                    info = new ShipRecordInfo { Tag = tag };
+                    map[tag] = info;
+                }
+                info.ShipRecordId = ship.Id;
+                info.RecordKey = recordKey;
+                info.FactionId = convoy.FactionId;
+                info.RecordSignal = signal;
+                info.RecordPower = power;
+                info.ClassName = ship.Role.ToString() + "/" + ship.Class;
+                info.Name = ship.BlueprintId;
+                _seenRecordInfoKeys.Add(tag);
             }
         }
-        return map;
+        if (map.Count > _seenRecordInfoKeys.Count)
+        {
+            _pruneRecordInfoKeys.Clear();
+            foreach (string cachedKey in map.Keys)
+            {
+                if (!_seenRecordInfoKeys.Contains(cachedKey)) _pruneRecordInfoKeys.Add(cachedKey);
+            }
+            for (int i = 0; i < _pruneRecordInfoKeys.Count; i++) map.Remove(_pruneRecordInfoKeys[i]);
+        }
     }
 
-    private static string ShipRecordTag(int shipRecordId)
+    private string ShipRecordTagCached(int shipRecordId)
     {
-        return "globalwar.strat." + shipRecordId.ToString(CultureInfo.InvariantCulture);
+        if (_shipRecordTagCache.TryGetValue(shipRecordId, out string? tag)) return tag;
+        tag = "globalwar.strat." + shipRecordId.ToString(CultureInfo.InvariantCulture);
+        _shipRecordTagCache[shipRecordId] = tag;
+        return tag;
     }
 
-    private bool TryGetShipRecordInfo(Ship ship, Dictionary<string, ShipRecordInfo> map, out ShipRecordInfo info)
+    private bool TryGetShipRecordInfo(Ship ship, string shipKey, Dictionary<string, ShipRecordInfo> map, out ShipRecordInfo info)
     {
         info = null!;
+        if (_shipRecordInfoCache.TryGetValue(shipKey, out ShipRecordInfo? cached) && cached != null
+            && map.TryGetValue(cached.Tag, out ShipRecordInfo? current) && ReferenceEquals(current, cached))
+        {
+            info = cached;
+            return true;
+        }
         if (ship.Tags != null)
         {
             foreach (ID<SimObjectSpawner> tag in ship.Tags)
@@ -838,11 +1075,37 @@ internal sealed class RadarRuntime
                 if (map.TryGetValue(text, out ShipRecordInfo? found))
                 {
                     info = found;
+                    _shipRecordInfoCache[shipKey] = found;
                     return true;
                 }
             }
         }
+        _shipRecordInfoCache.Remove(shipKey);
         return false;
+    }
+
+    private FarRecord GetOrCreateFarRecord(string key)
+    {
+        if (!_farByKey.TryGetValue(key, out FarRecord? record) || record == null)
+        {
+            record = new FarRecord();
+            record.Entity.Key = key;
+            _farByKey[key] = record;
+        }
+        return record;
+    }
+
+    private static int CopyShipIds(FarRecord record, List<ShipRecord> ships)
+    {
+        int count = ships.Count;
+        if (record.ShipIds.Length < count)
+        {
+            int size = record.ShipIds.Length == 0 ? 4 : record.ShipIds.Length;
+            while (size < count) size *= 2;
+            record.ShipIds = new int[size];
+        }
+        for (int i = 0; i < count; i++) record.ShipIds[i] = ships[i].Id;
+        return count;
     }
 
     private void UpdateFarRecords(StrategyState? strategy, double time, float dt)
@@ -850,6 +1113,7 @@ internal sealed class RadarRuntime
         if (strategy == null)
         {
             _farRecords.Clear();
+            _farByKey.Clear();
             _farStrategy = null;
             _farTick = -1;
             return;
@@ -872,29 +1136,31 @@ internal sealed class RadarRuntime
             WorldVector2 pos = new WorldVector2(fleet.Position.X, fleet.Position.Y);
             WorldVector2 vel = EstimateRecordVelocity(key, pos, fleet.Ships, time, step);
             float heading = fleet.Ships[0].RotationRadians;
-            var ids = new int[fleet.Ships.Count];
-            for (int i = 0; i < ids.Length; i++) ids[i] = fleet.Ships[i].Id;
-            _farRecords.Add((new RadarEntity
-            {
-                Key = key,
-                Kind = RadarTargetKind.Fleet,
-                FactionId = fleet.FactionId,
-                Position = pos,
-                HeadingRadians = heading,
-                Velocity = vel,
-                Signal = signal,
-                RecordKey = key,
-                Name = "",
-                ClassName = fleet.Kind.ToString(),
-                ShipCount = fleet.Ships.Count,
-                Power = power,
-                RadarBlocks = 0,
-                Active = true,
-                IsStation = false,
-                IsAlive = true,
-                IsObserverOwn = false,
-                IsAbstract = true
-            }, ids));
+            FarRecord record = GetOrCreateFarRecord(key);
+            record.ShipIdCount = CopyShipIds(record, fleet.Ships);
+            RadarEntity e = record.Entity;
+            e.Key = key;
+            e.Kind = RadarTargetKind.Fleet;
+            e.FactionId = fleet.FactionId;
+            e.Position = pos;
+            e.HeadingRadians = heading;
+            e.Velocity = vel;
+            e.Signal = signal;
+            e.RecordKey = key;
+            e.Name = "";
+            e.ClassName = fleet.Kind.ToString();
+            e.PartCount = 0;
+            e.ShipCount = fleet.Ships.Count;
+            e.Power = power;
+            e.RadarBlocks = 0;
+            e.Mode = RadarMode.Cone;
+            e.StaticRangeMeters = 0f;
+            e.Active = true;
+            e.IsStation = false;
+            e.IsAlive = true;
+            e.IsObserverOwn = false;
+            e.IsAbstract = true;
+            _farRecords.Add(record);
         }
         foreach (ConvoyRecord convoy in strategy.Convoys)
         {
@@ -907,29 +1173,40 @@ internal sealed class RadarRuntime
             WorldVector2 pos = new WorldVector2(convoy.Position.X, convoy.Position.Y);
             WorldVector2 vel = EstimateRecordVelocity(key, pos, convoy.Ships, time, step);
             float heading = convoy.Ships[0].RotationRadians;
-            var ids = new int[convoy.Ships.Count];
-            for (int i = 0; i < ids.Length; i++) ids[i] = convoy.Ships[i].Id;
-            _farRecords.Add((new RadarEntity
+            FarRecord record = GetOrCreateFarRecord(key);
+            record.ShipIdCount = CopyShipIds(record, convoy.Ships);
+            RadarEntity e = record.Entity;
+            e.Key = key;
+            e.Kind = RadarTargetKind.Convoy;
+            e.FactionId = convoy.FactionId;
+            e.Position = pos;
+            e.HeadingRadians = heading;
+            e.Velocity = vel;
+            e.Signal = signal;
+            e.RecordKey = key;
+            e.Name = "";
+            e.ClassName = convoy.Kind.ToString();
+            e.PartCount = 0;
+            e.ShipCount = convoy.Ships.Count;
+            e.Power = power;
+            e.RadarBlocks = 0;
+            e.Mode = RadarMode.Cone;
+            e.StaticRangeMeters = 0f;
+            e.Active = true;
+            e.IsStation = false;
+            e.IsAlive = true;
+            e.IsObserverOwn = false;
+            e.IsAbstract = true;
+            _farRecords.Add(record);
+        }
+        if (_farByKey.Count > _seenRecordKeys.Count)
+        {
+            _farPruneKeys.Clear();
+            foreach (string cachedKey in _farByKey.Keys)
             {
-                Key = key,
-                Kind = RadarTargetKind.Convoy,
-                FactionId = convoy.FactionId,
-                Position = pos,
-                HeadingRadians = heading,
-                Velocity = vel,
-                Signal = signal,
-                RecordKey = key,
-                Name = "",
-                ClassName = convoy.Kind.ToString(),
-                ShipCount = convoy.Ships.Count,
-                Power = power,
-                RadarBlocks = 0,
-                Active = true,
-                IsStation = false,
-                IsAlive = true,
-                IsObserverOwn = false,
-                IsAbstract = true
-            }, ids));
+                if (!_seenRecordKeys.Contains(cachedKey)) _farPruneKeys.Add(cachedKey);
+            }
+            for (int i = 0; i < _farPruneKeys.Count; i++) _farByKey.Remove(_farPruneKeys[i]);
         }
         if (_recordPositions.Count > _seenRecordKeys.Count + 64)
         {

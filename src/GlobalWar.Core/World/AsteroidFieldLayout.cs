@@ -383,9 +383,26 @@ public static class AsteroidFieldLayout
             return false;
         }
         List<AsteroidRockSpec> rocks = Generate(worldSeed, field);
-        for (int i = 0; i < rocks.Count; i++)
+        return TryMatchTaggedRock(rocks, field, rockIndex, position, toleranceMeters, out rock);
+    }
+
+    /// <summary>
+    /// Same tagged-rock check as <see cref="TryMatchTaggedRock(ulong, IReadOnlyList{AsteroidFieldRecord}, int, int, WorldVector2, float, out AsteroidRockSpec?)"/>
+    /// but against an already generated layout, so LOD adoption does not regenerate the field.
+    /// </summary>
+    public static bool TryMatchTaggedRock(IReadOnlyList<AsteroidRockSpec> layout, AsteroidFieldRecord field, int rockIndex,
+        WorldVector2 position, float toleranceMeters, out AsteroidRockSpec? rock)
+    {
+        if (layout == null) throw new ArgumentNullException(nameof(layout));
+        if (field == null) throw new ArgumentNullException(nameof(field));
+        if (float.IsNaN(toleranceMeters) || float.IsInfinity(toleranceMeters) || toleranceMeters < 0f)
         {
-            AsteroidRockSpec spec = rocks[i];
+            throw new ArgumentOutOfRangeException(nameof(toleranceMeters), "Tolerance must be finite and non-negative.");
+        }
+        rock = null;
+        for (int i = 0; i < layout.Count; i++)
+        {
+            AsteroidRockSpec spec = layout[i];
             if (spec.Index != rockIndex)
             {
                 continue;
@@ -400,5 +417,110 @@ public static class AsteroidFieldLayout
             return false;
         }
         return false;
+    }
+}
+
+/// <summary>
+/// Pure LOD/spawn rules shared by the runtime LOD, the multiplayer fallback spawner and tests.
+/// Rocks are budgeted in slots: a regular rock takes 1 slot, a giant megaroid takes 4, and a
+/// giant is deferred to a later pass when the remaining slots cannot fit it.
+/// </summary>
+public static class AsteroidLodRules
+{
+    public const int ActiveRockSlots = 80;
+    public const int RegularSlotWeight = 1;
+    public const int GiantSlotWeight = 4;
+    public const float FastSpeedThresholdMetersPerSecond = 300f;
+    public const float VeryFastSpeedThresholdMetersPerSecond = 600f;
+    public const float LeadSeconds = 0.5f;
+    public const float MaxLeadMeters = 2500f;
+    public const float ObserverDebandMeters = 1000f;
+    public const float FieldCombatRadiusMeters = 8000f;
+
+    private const ulong RockSeedSalt = 0xD1B54A32D192ED03UL;
+    private const ulong RockIndexSalt = 0xBF58476D1CE4E5B9UL;
+
+    public static int SlotWeight(AsteroidRockSpec? spec)
+    {
+        return spec != null && spec.IsGiant ? GiantSlotWeight : RegularSlotWeight;
+    }
+
+    public static int RemainingSlots(int activeSlots)
+    {
+        int room = ActiveRockSlots - Math.Max(0, activeSlots);
+        return room > 0 ? room : 0;
+    }
+
+    public static bool CanFit(int activeSlots, AsteroidRockSpec? spec)
+    {
+        return Math.Max(0, activeSlots) + SlotWeight(spec) <= ActiveRockSlots;
+    }
+
+    public static int BatchMultiplier(float speedMetersPerSecond)
+    {
+        if (speedMetersPerSecond > VeryFastSpeedThresholdMetersPerSecond) return 4;
+        if (speedMetersPerSecond > FastSpeedThresholdMetersPerSecond) return 2;
+        return 1;
+    }
+
+    public static int SpawnBatchSlots(float speedMetersPerSecond, int baseBatch, int roomSlots)
+    {
+        if (baseBatch <= 0 || roomSlots <= 0) return 0;
+        int wanted = baseBatch * BatchMultiplier(speedMetersPerSecond);
+        return wanted < roomSlots ? wanted : roomSlots;
+    }
+
+    public static float LeadRadiusMeters(float speedMetersPerSecond, float activeRadiusMeters)
+    {
+        float speed = speedMetersPerSecond > 0f ? speedMetersPerSecond : 0f;
+        float lead = speed * LeadSeconds;
+        if (lead > MaxLeadMeters) lead = MaxLeadMeters;
+        if (lead < 0f || float.IsNaN(lead)) lead = 0f;
+        return activeRadiusMeters + lead;
+    }
+
+    /// <summary>Dedicated deterministic RNG seed per rock: independent of the game's sim.Rand stream.</summary>
+    public static ulong RockSeed(ulong worldSeed, int fieldId, int rockIndex)
+    {
+        ulong mixed = worldSeed
+            ^ ((ulong)(uint)fieldId * 0x9E3779B97F4A7C15UL)
+            ^ ((ulong)(uint)rockIndex * RockIndexSalt)
+            ^ RockSeedSalt;
+        return new SplitMix64(mixed).NextUInt64();
+    }
+
+    /// <summary>
+    /// Multiplayer fallback plan (stage 13 keeps LOD off): the first regular (non-giant) rocks of
+    /// each field layout, capped by rocksPerField and maxTotal. Giants are single-player LOD/stage 13
+    /// in multiplayer.
+    /// </summary>
+    public static List<(int FieldId, AsteroidRockSpec Spec)> PlanFallbackRocks(ulong worldSeed, IReadOnlyList<AsteroidFieldRecord> fields,
+        int rocksPerField, int maxTotal)
+    {
+        if (fields == null) throw new ArgumentNullException(nameof(fields));
+        if (rocksPerField < 0) throw new ArgumentOutOfRangeException(nameof(rocksPerField));
+        if (maxTotal < 0) throw new ArgumentOutOfRangeException(nameof(maxTotal));
+        var result = new List<(int FieldId, AsteroidRockSpec Spec)>();
+        int remaining = maxTotal;
+        for (int i = 0; i < fields.Count && remaining > 0; i++)
+        {
+            AsteroidFieldRecord field = fields[i];
+            if (rocksPerField <= 0) continue;
+            int take = Math.Min(rocksPerField, remaining);
+            List<AsteroidRockSpec> layout = AsteroidFieldLayout.Generate(worldSeed, field);
+            int taken = 0;
+            for (int j = 0; j < layout.Count && taken < take; j++)
+            {
+                AsteroidRockSpec spec = layout[j];
+                if (spec.IsGiant)
+                {
+                    continue;
+                }
+                result.Add((field.Id, spec));
+                taken++;
+                remaining--;
+            }
+        }
+        return result;
     }
 }

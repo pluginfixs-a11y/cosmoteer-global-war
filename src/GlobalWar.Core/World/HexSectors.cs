@@ -360,6 +360,8 @@ public static class HexSectors
         GlobalWar.Core.Strategy.StrategyState? strategy)
     {
         float sightSq = sightRadiusMeters * sightRadiusMeters;
+        // H3-m4: static radar sources do not change while one visibility pass runs over all sectors.
+        IReadOnlyList<GlobalWar.Core.Radar.StaticRadarSource> radarSources = GlobalWar.Core.Radar.WorldRadarSources.Build(world, strategy);
         for (int i = 0; i < world.Sectors.Count; i++)
         {
             HexSectorState sector = world.Sectors[i];
@@ -397,7 +399,7 @@ public static class HexSectors
                 sector.PlayerVisibility = SectorVisibility.Explored;
             }
             if (sector.PlayerVisibility == SectorVisibility.Unknown &&
-                GlobalWar.Core.Radar.RadarScouting.IsCovered(world, strategy, center, world.PlayerFactionId, friendlyRadarCoverage))
+                GlobalWar.Core.Radar.RadarScouting.IsCovered(radarSources, center, world.PlayerFactionId, friendlyRadarCoverage))
             {
                 sector.PlayerVisibility = SectorVisibility.Explored;
             }

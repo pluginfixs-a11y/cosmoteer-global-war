@@ -18,12 +18,41 @@ public sealed class StrategyTickContext
     public float DematerializeRadius { get; init; } = StrategyConstants.DematerializeRadiusMeters;
     /// <summary>Stage 6b (O-10): local player fleets/ships with strategic power; empty in SimHarness.</summary>
     public List<PlayerAssetInfo> PlayerAssets { get; init; } = new List<PlayerAssetInfo>();
+
+    // Reusable per-tick scratch buffers (H4-m1): cleared at the start of every pass so a runtime
+    // can keep one context instance without allocating lists/dictionaries on the strategic tick.
+    public List<StationRecord> OrderedStationsScratch { get; } = new List<StationRecord>();
+    public List<FleetRecord> OrderedFleetsScratch { get; } = new List<FleetRecord>();
+    public List<ConvoyRecord> OrderedConvoysScratch { get; } = new List<ConvoyRecord>();
+    public List<ShipRecord> OrderedShipsScratch { get; } = new List<ShipRecord>();
+    public Dictionary<long, List<int>> GridScratch { get; } = new Dictionary<long, List<int>>();
+    public HashSet<string> PendingScratch { get; } = new HashSet<string>(StringComparer.Ordinal);
+    public HashSet<string> NearPairsScratch { get; } = new HashSet<string>(StringComparer.Ordinal);
+    public List<(FleetRecord, ShipRecord)> FleetShipIndexScratch { get; } = new List<(FleetRecord, ShipRecord)>();
+    public void ResetScratch()
+    {
+        OrderedStationsScratch.Clear();
+        OrderedFleetsScratch.Clear();
+        OrderedConvoysScratch.Clear();
+        OrderedShipsScratch.Clear();
+        foreach (List<int> bucket in GridScratch.Values)
+        {
+            bucket.Clear();
+        }
+        GridScratch.Clear();
+        PendingScratch.Clear();
+        NearPairsScratch.Clear();
+        FleetShipIndexScratch.Clear();
+    }
 }
 
 public static class StrategyConstants
 {
     public const int TickSeconds = 1;
     public const float ContactMeters = 8000f;
+    /// <summary>H2-m3: a pending pair with both sides pinned survives up to this distance (real ships may be chasing each other).</summary>
+    public const float PinnedPendingKeepMeters = 30000f;
+    public const int MaxStateBytesVersion = 2;
     public const float PatrolRadiusMeters = 25000f;
     public const float ResupplyEventThreshold = 90f;
     public const long ResupplyEventCooldownTicks = 600;
@@ -54,9 +83,23 @@ public static class StrategyConstants
     public const int RealBattleCooldownTicks = 120;
 }
 
+/// <summary>One lost materialized ship (H2-m5/H4-M5 batch API).</summary>
+public readonly struct ShipLoss
+{
+    public ShipLoss(int shipId, WorldVector2 position)
+    {
+        ShipId = shipId;
+        Position = position;
+    }
+
+    public int ShipId { get; init; }
+    public WorldVector2 Position { get; init; }
+}
+
 public static class StrategySim
 {
     private const float MaxPositionFraction = 0.9f;
+    private const float PinnedArrivalMeters = 2500f;
 
     public static void Tick(StrategyState state, StrategyTickContext ctx)
     {
@@ -70,6 +113,7 @@ public static class StrategySim
         }
         WorldModel world = ctx.World;
         float maxR = world.RadiusMeters * MaxPositionFraction;
+        ctx.ResetScratch();
         state.Tick++;
         long tick = state.Tick;
         WarSystem.Initialize(state);
@@ -79,7 +123,7 @@ public static class StrategySim
         {
             stations[state.Stations[i].Id] = state.Stations[i];
         }
-        TickStations(state, stations, tick);
+        TickStations(state, ctx, stations, tick);
 
         var fields = new Dictionary<int, AsteroidFieldRecord>();
         for (int i = 0; i < world.AsteroidFields.Count; i++)
@@ -133,11 +177,13 @@ public static class StrategySim
         }
     }
 
-    private static void TickStations(StrategyState state, Dictionary<int, StationRecord> stations, long tick)
+    private static void TickStations(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, long tick)
     {
         StrategyTuning tuning = state.Tuning ?? new StrategyTuning();
         // Deterministic order by station id: rebuild events/news must not depend on list order.
-        var ordered = new List<StationRecord>(state.Stations);
+        List<StationRecord> ordered = ctx.OrderedStationsScratch;
+        ordered.Clear();
+        ordered.AddRange(state.Stations);
         ordered.Sort((a, b) => a.Id.CompareTo(b.Id));
         for (int i = 0; i < ordered.Count; i++)
         {
@@ -193,15 +239,20 @@ public static class StrategySim
     {
         float materializeRadius = ctx.MaterializeRadius;
         // Deterministic order by fleet id: same-tick resupply/battle events must not depend on list order.
-        var ordered = new List<FleetRecord>(state.Fleets);
+        List<FleetRecord> ordered = ctx.OrderedFleetsScratch;
+        ordered.Clear();
+        ordered.AddRange(state.Fleets);
         ordered.Sort((a, b) => a.Id.CompareTo(b.Id));
         for (int fi = 0; fi < ordered.Count; fi++)
         {
             FleetRecord fleet = ordered[fi];
-            if (fleet.Ships.Count == 0 || IsPinned(fleet.Ships))
+            if (fleet.Ships.Count == 0)
             {
                 continue;
             }
+            // H2-M6: pinned (materialized) records still run logistics, retreat, patrol and
+            // siege orders, but their abstract Position is owned by the live ship sync and never moved here.
+            bool pinned = IsPinned(fleet.Ships);
             stations.TryGetValue(fleet.HomeStationId, out StationRecord? home);
             if (home != null && (home.DestroyedAtTick > 0 || home.FactionId != fleet.FactionId))
             {
@@ -216,7 +267,7 @@ public static class StrategySim
                 fleet.TargetPosition = homePos;
                 fleet.TargetStationId = 0;
                 fleet.HuntPlayer = false;
-                bool arrivedHome = MoveToward(fleet.Position, homePos, speed, out WorldVector2 homeNext);
+                bool arrivedHome = MoveTowardPinned(pinned, fleet.Position, homePos, speed, out WorldVector2 homeNext);
                 fleet.Position = homeNext;
                 if (arrivedHome)
                 {
@@ -238,7 +289,7 @@ public static class StrategySim
                 {
                     WorldVector2 targetPos = StrategyInitializer.ClampToDisk(targetStation.Position, maxR);
                     fleet.TargetPosition = targetPos;
-                    MoveToward(fleet.Position, targetPos, speed, out WorldVector2 stationNext);
+                    MoveTowardPinned(pinned, fleet.Position, targetPos, speed, out WorldVector2 stationNext);
                     fleet.Position = stationNext;
                 }
             }
@@ -246,7 +297,7 @@ public static class StrategySim
             {
                 WorldVector2 huntTarget = StrategyInitializer.ClampToDisk(fleet.TargetPosition.Value, maxR);
                 fleet.TargetPosition = huntTarget;
-                bool huntArrived = MoveToward(fleet.Position, huntTarget, speed, out WorldVector2 huntNext);
+                bool huntArrived = MoveTowardPinned(pinned, fleet.Position, huntTarget, speed, out WorldVector2 huntNext);
                 fleet.Position = huntNext;
                 if (huntArrived)
                 {
@@ -275,7 +326,7 @@ public static class StrategySim
                 else if (fleet.TargetPosition.HasValue)
                 {
                     WorldVector2 target = StrategyInitializer.ClampToDisk(fleet.TargetPosition.Value, maxR);
-                    bool arrived = MoveToward(fleet.Position, target, speed, out WorldVector2 next);
+                    bool arrived = MoveTowardPinned(pinned, fleet.Position, target, speed, out WorldVector2 next);
                     fleet.Position = next;
                     if (arrived)
                     {
@@ -331,28 +382,31 @@ public static class StrategySim
 
     private static void TickConvoys(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR, long tick)
     {
-        var ordered = new List<ConvoyRecord>(state.Convoys);
+        List<ConvoyRecord> ordered = ctx.OrderedConvoysScratch;
+        ordered.Clear();
+        ordered.AddRange(state.Convoys);
         ordered.Sort((a, b) => a.Id.CompareTo(b.Id));
         for (int ci = 0; ci < ordered.Count; ci++)
         {
             ConvoyRecord convoy = ordered[ci];
-            if (convoy.Ships.Count == 0 || IsPinned(convoy.Ships))
+            if (convoy.Ships.Count == 0)
             {
                 continue;
             }
+            bool pinned = IsPinned(convoy.Ships);
             if (convoy.Kind == ConvoyKind.Trade)
             {
-                TickTradeConvoy(convoy, stations, maxR);
+                TickTradeConvoy(convoy, pinned, stations, maxR);
             }
             else
             {
-                TickMiningConvoy(convoy, stations, fields, maxR);
+                TickMiningConvoy(convoy, pinned, stations, fields, maxR);
             }
             convoy.Position = StrategyInitializer.ClampToDisk(convoy.Position, maxR);
         }
     }
 
-    private static void TickTradeConvoy(ConvoyRecord convoy, Dictionary<int, StationRecord> stations, float maxR)
+    private static void TickTradeConvoy(ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, float maxR)
     {
         if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? from) || !stations.TryGetValue(convoy.ToStationId, out StationRecord? to))
         {
@@ -362,7 +416,9 @@ public static class StrategySim
         {
             return;
         }
-        if (convoy.FactionId != FactionModel.Traders && (from.FactionId != convoy.FactionId || to.FactionId != convoy.FactionId))
+        // h2: a pinned convoy of a capitulated coalition keeps its faction (O-8) while its stations
+        // became pirates; allow it to finish its run instead of looping in Returning forever.
+        if (!pinned && convoy.FactionId != FactionModel.Traders && (from.FactionId != convoy.FactionId || to.FactionId != convoy.FactionId))
         {
             return;
         }
@@ -378,7 +434,7 @@ public static class StrategySim
                 }
                 break;
             case ConvoyState.EnRoute:
-                bool tradeArrived = MoveToward(convoy.Position, to.Position, StrategyConstants.ConvoySpeed, out WorldVector2 tradeNext);
+                bool tradeArrived = MoveTowardPinned(pinned, convoy.Position, to.Position, StrategyConstants.ConvoySpeed, out WorldVector2 tradeNext);
                 convoy.Position = tradeNext;
                 if (tradeArrived)
                 {
@@ -396,7 +452,7 @@ public static class StrategySim
                 }
                 break;
             case ConvoyState.Returning:
-                bool returnedArrived = MoveToward(convoy.Position, from.Position, StrategyConstants.ConvoySpeed, out WorldVector2 returnedNext);
+                bool returnedArrived = MoveTowardPinned(pinned, convoy.Position, from.Position, StrategyConstants.ConvoySpeed, out WorldVector2 returnedNext);
                 convoy.Position = returnedNext;
                 if (returnedArrived)
                 {
@@ -410,13 +466,13 @@ public static class StrategySim
         }
     }
 
-    private static void TickMiningConvoy(ConvoyRecord convoy, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR)
+    private static void TickMiningConvoy(ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR)
     {
         if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? home) || !fields.TryGetValue(convoy.FieldId, out AsteroidFieldRecord? field))
         {
             return;
         }
-        if (home.DestroyedAtTick > 0 || home.FactionId != convoy.FactionId)
+        if (home.DestroyedAtTick > 0 || (!pinned && home.FactionId != convoy.FactionId))
         {
             return;
         }
@@ -436,7 +492,7 @@ public static class StrategySim
         switch (convoy.State)
         {
             case ConvoyState.EnRoute:
-                bool toFieldArrived = MoveToward(convoy.Position, field.Position, StrategyConstants.MiningSpeed, out WorldVector2 toFieldNext);
+                bool toFieldArrived = MoveTowardPinned(pinned, convoy.Position, field.Position, StrategyConstants.MiningSpeed, out WorldVector2 toFieldNext);
                 convoy.Position = toFieldNext;
                 if (toFieldArrived)
                 {
@@ -459,7 +515,7 @@ public static class StrategySim
                 }
                 break;
             case ConvoyState.Returning:
-                bool toHomeArrived = MoveToward(convoy.Position, home.Position, StrategyConstants.MiningSpeed, out WorldVector2 toHomeNext);
+                bool toHomeArrived = MoveTowardPinned(pinned, convoy.Position, home.Position, StrategyConstants.MiningSpeed, out WorldVector2 toHomeNext);
                 convoy.Position = toHomeNext;
                 if (toHomeArrived)
                 {
@@ -588,7 +644,8 @@ public static class StrategySim
         }
 
         const float cell = StrategyConstants.ContactMeters;
-        var grid = new Dictionary<long, List<int>>();
+        Dictionary<long, List<int>> grid = ctx.GridScratch;
+        grid.Clear();
         for (int i = 0; i < units.Count; i++)
         {
             long key = CellKey(units[i].Position, cell);
@@ -600,8 +657,14 @@ public static class StrategySim
             bucket.Add(i);
         }
 
-        var pending = new HashSet<string>(state.PendingPairs, StringComparer.Ordinal);
-        var nearPairs = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> pending = ctx.PendingScratch;
+        pending.Clear();
+        for (int i = 0; i < state.PendingPairs.Count; i++)
+        {
+            pending.Add(state.PendingPairs[i]);
+        }
+        HashSet<string> nearPairs = ctx.NearPairsScratch;
+        nearPairs.Clear();
         float contactSq = StrategyConstants.ContactMeters * StrategyConstants.ContactMeters;
         float materializeSq = ctx.MaterializeRadius * ctx.MaterializeRadius;
 
@@ -719,10 +782,54 @@ public static class StrategySim
             RetreatIfBroken(b, result.RawPowerB, result.RawPowerA, result.Winner, stations);
         }
 
-        // Pending pairs survive only while the two records remain in contact range; separated or
-        // empty records drop out of PendingPairs instead of lingering until a unit disappears.
+        // H2-m3: once both sides of a pending pair are pinned (real ships fighting), the pair is
+        // held while the live ships are still within PinnedPendingKeepMeters, even outside the 8 km
+        // contact radius (the pair is closed by ResolveRealBattle, ship loss or drifting >30 km).
+        if (pending.Count > 0)
+        {
+            var unitByKey = new Dictionary<string, UnitRef>(StringComparer.Ordinal);
+            for (int i = 0; i < units.Count; i++)
+            {
+                unitByKey[KeyText(units[i].IsFleet ? StrategyRecordKind.Fleet : StrategyRecordKind.Convoy, units[i].Id)] = units[i];
+            }
+            float keepSq = StrategyConstants.PinnedPendingKeepMeters * StrategyConstants.PinnedPendingKeepMeters;
+            foreach (string pair in pending)
+            {
+                if (nearPairs.Contains(pair))
+                {
+                    continue;
+                }
+                if (!TryParsePairKey(pair, out StrategyRecordKind kindA, out int idA, out StrategyRecordKind kindB, out int idB))
+                {
+                    continue;
+                }
+                if (!unitByKey.TryGetValue(KeyText(kindA, idA), out UnitRef? ua)
+                    || !unitByKey.TryGetValue(KeyText(kindB, idB), out UnitRef? ub))
+                {
+                    continue;
+                }
+                if (IsPinned(ShipsOf(ua)) && IsPinned(ShipsOf(ub))
+                    && WarSystem.IsHostile(state, ua.Faction, ub.Faction)
+                    && ua.Position.DistanceSquaredTo(ub.Position) <= keepSq)
+                {
+                    nearPairs.Add(pair);
+                }
+            }
+        }
+        // Pending pairs survive while the two records remain in contact range (or pinned within
+        // PinnedPendingKeepMeters); separated or empty records drop out of PendingPairs.
         pending.IntersectWith(nearPairs);
         state.PendingPairs = pending.OrderBy(p => p, StringComparer.Ordinal).ToList();
+    }
+
+    private static List<ShipRecord> ShipsOf(UnitRef unit)
+    {
+        return unit.IsFleet ? unit.Fleet!.Ships : unit.Convoy!.Ships;
+    }
+
+    private static string KeyText(StrategyRecordKind kind, int id)
+    {
+        return (kind == StrategyRecordKind.Fleet ? "F" : "C") + id.ToString(CultureInfo.InvariantCulture);
     }
 
     private static void RetreatIfBroken(UnitRef unit, float ownRaw, float otherRaw, int winnerFaction, Dictionary<int, StationRecord> stations)
@@ -765,12 +872,15 @@ public static class StrategySim
         float defendRangeSq = defendRange * defendRange;
         // Deterministic order by fleet id: when a coalition fleet and a pirate fleet besiege the same
         // station in one tick, the lower id resolves first (documented tie-break, order independent).
-        var ordered = new List<FleetRecord>(state.Fleets);
+        List<FleetRecord> ordered = ctx.OrderedFleetsScratch;
+        ordered.Clear();
+        ordered.AddRange(state.Fleets);
         ordered.Sort((a, b) => a.Id.CompareTo(b.Id));
         for (int i = 0; i < ordered.Count; i++)
         {
             FleetRecord fleet = ordered[i];
-            if (fleet.Ships.Count == 0 || IsPinned(fleet.Ships) || fleet.State != FleetState.Attack || fleet.TargetStationId == 0 || fleet.HuntPlayer)
+            // H2-M6: pinned fleets also siege/capture stations (their synced live position is checked).
+            if (fleet.Ships.Count == 0 || fleet.State != FleetState.Attack || fleet.TargetStationId == 0 || fleet.HuntPlayer)
             {
                 continue;
             }
@@ -1069,7 +1179,7 @@ public static class StrategySim
         {
             return false;
         }
-        if (a.Faction == b.Faction)
+        if (a.Faction == b.Faction || !WarSystem.IsHostile(state, a.Faction, b.Faction))
         {
             return false;
         }
@@ -1154,47 +1264,89 @@ public static class StrategySim
 
     public static bool NotifyShipLost(StrategyState state, int shipRecordId, long tick, WorldVector2 pos)
     {
+        return NotifyShipsLost(state, new[] { new ShipLoss(shipRecordId, pos) }, tick) > 0;
+    }
+
+    /// <summary>
+    /// H2-m5/H4-M5: batch ship losses with one O(records + ships) index and O(1) removal per ship.
+    /// Produces the same ShipLost/FleetDestroyed/ConvoyRaided events in the same order as sequential
+    /// NotifyShipLost calls. Returns the number of ships removed.
+    /// </summary>
+    public static int NotifyShipsLost(StrategyState state, IReadOnlyList<ShipLoss> losses, long tick)
+    {
+        if (state == null) throw new ArgumentNullException(nameof(state));
+        if (losses == null) throw new ArgumentNullException(nameof(losses));
+        if (losses.Count == 0)
+        {
+            return 0;
+        }
+        var index = new Dictionary<int, (FleetRecord? Fleet, ConvoyRecord? Convoy, ShipRecord Ship)>();
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
-            int index = fleet.Ships.FindIndex(s => s.Id == shipRecordId);
-            if (index >= 0)
+            for (int s = 0; s < fleet.Ships.Count; s++)
             {
-                fleet.Ships.RemoveAt(index);
-                long eventTick = tick >= 0 ? tick : state.Tick;
-                AddEventAt(state, eventTick, StrategyEventKind.ShipLost, fleet.FactionId, -1, pos,
-                    string.Format(CultureInfo.InvariantCulture, "ship-lost fleet={0} ship={1} tick={2}", fleet.Id, shipRecordId, eventTick));
-                if (fleet.Ships.Count == 0)
+                ShipRecord ship = fleet.Ships[s];
+                if (!index.ContainsKey(ship.Id))
                 {
-                    state.Fleets.RemoveAt(i);
-                    RemovePendingForUnit(state, "F" + fleet.Id.ToString(CultureInfo.InvariantCulture));
-                    AddEventAt(state, eventTick, StrategyEventKind.FleetDestroyed, fleet.FactionId, -1, fleet.Position,
-                        string.Format(CultureInfo.InvariantCulture, "fleet-destroyed faction={0} id={1}", fleet.FactionId, fleet.Id));
+                    index[ship.Id] = (fleet, null, ship);
                 }
-                return true;
             }
         }
         for (int i = 0; i < state.Convoys.Count; i++)
         {
             ConvoyRecord convoy = state.Convoys[i];
-            int index = convoy.Ships.FindIndex(s => s.Id == shipRecordId);
-            if (index >= 0)
+            for (int s = 0; s < convoy.Ships.Count; s++)
             {
-                convoy.Ships.RemoveAt(index);
-                long eventTick = tick >= 0 ? tick : state.Tick;
-                AddEventAt(state, eventTick, StrategyEventKind.ShipLost, convoy.FactionId, -1, pos,
-                    string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, shipRecordId, eventTick));
+                ShipRecord ship = convoy.Ships[s];
+                if (!index.ContainsKey(ship.Id))
+                {
+                    index[ship.Id] = (null, convoy, ship);
+                }
+            }
+        }
+        int removed = 0;
+        for (int l = 0; l < losses.Count; l++)
+        {
+            ShipLoss loss = losses[l];
+            if (!index.TryGetValue(loss.ShipId, out (FleetRecord? Fleet, ConvoyRecord? Convoy, ShipRecord Ship) entry))
+            {
+                continue;
+            }
+            index.Remove(loss.ShipId);
+            long eventTick = tick >= 0 ? tick : state.Tick;
+            if (entry.Fleet != null)
+            {
+                FleetRecord fleet = entry.Fleet;
+                fleet.Ships.Remove(entry.Ship);
+                removed++;
+                AddEventAt(state, eventTick, StrategyEventKind.ShipLost, fleet.FactionId, -1, loss.Position,
+                    string.Format(CultureInfo.InvariantCulture, "ship-lost fleet={0} ship={1} tick={2}", fleet.Id, loss.ShipId, eventTick));
+                if (fleet.Ships.Count == 0)
+                {
+                    state.Fleets.Remove(fleet);
+                    RemovePendingForUnit(state, "F" + fleet.Id.ToString(CultureInfo.InvariantCulture));
+                    AddEventAt(state, eventTick, StrategyEventKind.FleetDestroyed, fleet.FactionId, -1, fleet.Position,
+                        string.Format(CultureInfo.InvariantCulture, "fleet-destroyed faction={0} id={1}", fleet.FactionId, fleet.Id));
+                }
+            }
+            else if (entry.Convoy != null)
+            {
+                ConvoyRecord convoy = entry.Convoy;
+                convoy.Ships.Remove(entry.Ship);
+                removed++;
+                AddEventAt(state, eventTick, StrategyEventKind.ShipLost, convoy.FactionId, -1, loss.Position,
+                    string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, loss.ShipId, eventTick));
                 if (convoy.Ships.Count == 0)
                 {
-                    state.Convoys.RemoveAt(i);
+                    state.Convoys.Remove(convoy);
                     RemovePendingForUnit(state, "C" + convoy.Id.ToString(CultureInfo.InvariantCulture));
                     AddEventAt(state, eventTick, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
                         string.Format(CultureInfo.InvariantCulture, "convoy-lost faction={0} id={1}", convoy.FactionId, convoy.Id));
                 }
-                return true;
             }
         }
-        return false;
+        return removed;
     }
 
     public static void AddEvent(StrategyState state, StrategyEventKind kind, int factionA, int factionB, WorldVector2 pos, string summary)
@@ -1242,6 +1394,25 @@ public static class StrategySim
             FleetKind.Small => StrategyConstants.SmallSpeed,
             _ => StrategyConstants.PirateSpeed
         };
+    }
+
+    /// <summary>
+    /// H2-M6: pinned records are materialized and their Position follows live ships, so the abstract
+    /// tick only checks arrival (dist &lt;= speed) and leaves Position untouched.
+    /// </summary>
+    private static bool MoveTowardPinned(bool pinned, WorldVector2 pos, WorldVector2 target, float speed, out WorldVector2 next)
+    {
+        if (!pinned)
+        {
+            return MoveToward(pos, target, speed, out next);
+        }
+        float dx = target.X - pos.X;
+        float dy = target.Y - pos.Y;
+        next = pos;
+        // h2: live ships dock at a station radius (hundreds of metres) and cannot approach closer
+        // than the abstract 70..120 m step; use a docking tolerance so pinned units do not loop in EnRoute.
+        float tolerance = MathF.Max(speed, PinnedArrivalMeters);
+        return dx * dx + dy * dy <= tolerance * tolerance;
     }
 
     private static bool MoveToward(WorldVector2 pos, WorldVector2 target, float speed, out WorldVector2 next)

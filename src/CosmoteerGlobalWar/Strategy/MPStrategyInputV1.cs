@@ -39,6 +39,27 @@ internal sealed class MPStrategyInputV1 : MPInput
 
     public override void Execute(GameRoot game, int playerIndex, MessengerID playerID, bool force = false)
     {
+        // H6-6: validate the sender and message type before the stage 13 contract stays a no-op.
+        if (playerIndex < 0)
+        {
+            ModEntry.LogOnce("STRAT net rejected reason=invalid-player-index");
+            return;
+        }
+        if (playerID == default)
+        {
+            ModEntry.LogOnce("STRAT net rejected reason=invalid-sender");
+            return;
+        }
+        if (!IsAllowedMessageType(MessageType))
+        {
+            ModEntry.LogOnce("STRAT net rejected reason=unknown-message-type type=" + (MessageType ?? "null"));
+            return;
+        }
+        if (Payload == null)
+        {
+            ModEntry.LogOnce("STRAT net rejected reason=invalid-payload");
+            return;
+        }
         if (Payload.Length > MaxPayloadLength)
         {
             ModEntry.LogOnce("STRAT net rejected reason=payload-too-large");
@@ -49,5 +70,13 @@ internal sealed class MPStrategyInputV1 : MPInput
         _ = playerIndex;
         _ = playerID;
         _ = force;
+    }
+
+    internal static bool IsAllowedMessageType(string? messageType)
+    {
+        return string.Equals(messageType, "snapshot", StringComparison.Ordinal)
+            || string.Equals(messageType, "delta", StringComparison.Ordinal)
+            || string.Equals(messageType, "ack", StringComparison.Ordinal)
+            || string.Equals(messageType, "reject", StringComparison.Ordinal);
     }
 }
