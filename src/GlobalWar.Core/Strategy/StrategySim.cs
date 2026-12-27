@@ -139,7 +139,7 @@ public static class StrategySim
         float materializeRadius = ctx.MaterializeRadius;
         foreach (FleetRecord fleet in state.Fleets)
         {
-            if (IsPinned(fleet.Ships))
+            if (fleet.Ships.Count == 0 || IsPinned(fleet.Ships))
             {
                 continue;
             }
@@ -221,7 +221,7 @@ public static class StrategySim
     {
         foreach (ConvoyRecord convoy in state.Convoys)
         {
-            if (IsPinned(convoy.Ships))
+            if (convoy.Ships.Count == 0 || IsPinned(convoy.Ships))
             {
                 continue;
             }
@@ -424,11 +424,13 @@ public static class StrategySim
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
+            if (fleet.Ships.Count == 0) continue;
             units.Add(new UnitRef { IsFleet = true, Fleet = fleet, Id = fleet.Id, Faction = fleet.FactionId, Position = fleet.Position });
         }
         for (int i = 0; i < state.Convoys.Count; i++)
         {
             ConvoyRecord convoy = state.Convoys[i];
+            if (convoy.Ships.Count == 0) continue;
             units.Add(new UnitRef { IsFleet = false, Convoy = convoy, Id = convoy.Id, Faction = convoy.FactionId, Position = convoy.Position });
         }
         units.Sort((a, b) => a.Id.CompareTo(b.Id));
@@ -464,6 +466,7 @@ public static class StrategySim
         }
 
         var pending = new HashSet<string>(state.PendingPairs, StringComparer.Ordinal);
+        var nearPairs = new HashSet<string>(StringComparer.Ordinal);
         float contactSq = StrategyConstants.ContactMeters * StrategyConstants.ContactMeters;
         float materializeSq = ctx.MaterializeRadius * ctx.MaterializeRadius;
 
@@ -505,6 +508,7 @@ public static class StrategySim
                             continue;
                         }
                         string pairKey = PairKey(a, b);
+                        nearPairs.Add(pairKey);
                         // A pinned (materialized) record has real ships in the sim: abstract auto-battle
                         // must never remove its records behind the real ships' back (that left stale tags
                         // and desynced StateJson). Such contacts stay pending until the real fight.
@@ -552,8 +556,15 @@ public static class StrategySim
                 continue;
             }
             WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
-            AutoBattleResult result = AutoBattle.Resolve(shipsA, a.Faction, shipsB, b.Faction, state.Seed, tick, a.Id, b.Id);
             long nextBattle = tick + StrategyConstants.BattleCooldownTicks;
+            if (AutoBattle.RawStrength(shipsA) <= 0f || AutoBattle.RawStrength(shipsB) <= 0f)
+            {
+                // Zero-strength/empty records cannot fight (no winner with 0 ships / no events).
+                if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle; else a.Convoy!.NextBattleTick = nextBattle;
+                if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle; else b.Convoy!.NextBattleTick = nextBattle;
+                continue;
+            }
+            AutoBattleResult result = AutoBattle.Resolve(shipsA, a.Faction, shipsB, b.Faction, state.Seed, tick, a.Id, b.Id);
             if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle; else a.Convoy!.NextBattleTick = nextBattle;
             if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle; else b.Convoy!.NextBattleTick = nextBattle;
             AddEvent(state, StrategyEventKind.BattleResolved, a.Faction, b.Faction, mid, result.Summary);
@@ -562,6 +573,9 @@ public static class StrategySim
             RetreatIfBroken(b, result.RawPowerB, result.RawPowerA, result.Winner, stations);
         }
 
+        // Pending pairs survive only while the two records remain in contact range; separated or
+        // empty records drop out of PendingPairs instead of lingering until a unit disappears.
+        pending.IntersectWith(nearPairs);
         state.PendingPairs = pending.OrderBy(p => p, StringComparer.Ordinal).ToList();
     }
 
@@ -618,10 +632,11 @@ public static class StrategySim
             {
                 fleet.Ships.RemoveAt(index);
                 AddEvent(state, StrategyEventKind.ShipLost, fleet.FactionId, -1, pos,
-                    string.Format(CultureInfo.InvariantCulture, "ship-lost fleet={0} ship={1} tick={2}", fleet.Id, shipRecordId, tick));
+                    string.Format(CultureInfo.InvariantCulture, "ship-lost fleet={0} ship={1} tick={2}", fleet.Id, shipRecordId, state.Tick));
                 if (fleet.Ships.Count == 0)
                 {
                     state.Fleets.RemoveAt(i);
+                    RemovePendingForUnit(state, "F" + fleet.Id.ToString(CultureInfo.InvariantCulture));
                     AddEvent(state, StrategyEventKind.FleetDestroyed, fleet.FactionId, -1, fleet.Position,
                         string.Format(CultureInfo.InvariantCulture, "fleet-destroyed faction={0} id={1}", fleet.FactionId, fleet.Id));
                 }
@@ -636,10 +651,11 @@ public static class StrategySim
             {
                 convoy.Ships.RemoveAt(index);
                 AddEvent(state, StrategyEventKind.ShipLost, convoy.FactionId, -1, pos,
-                    string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, shipRecordId, tick));
+                    string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, shipRecordId, state.Tick));
                 if (convoy.Ships.Count == 0)
                 {
                     state.Convoys.RemoveAt(i);
+                    RemovePendingForUnit(state, "C" + convoy.Id.ToString(CultureInfo.InvariantCulture));
                     AddEvent(state, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
                         string.Format(CultureInfo.InvariantCulture, "convoy-lost faction={0} id={1}", convoy.FactionId, convoy.Id));
                 }
@@ -747,6 +763,22 @@ public static class StrategySim
             total += ships[i].Supplies;
         }
         return total / ships.Count;
+    }
+
+    private static void RemovePendingForUnit(StrategyState state, string unitKey)
+    {
+        if (state.PendingPairs.Count == 0) return;
+        for (int i = state.PendingPairs.Count - 1; i >= 0; i--)
+        {
+            string pair = state.PendingPairs[i];
+            int colon = pair.IndexOf(':');
+            if (colon <= 1 || colon >= pair.Length - 1) continue;
+            if (string.Equals(pair.Substring(0, colon), unitKey, StringComparison.Ordinal)
+                || string.Equals(pair.Substring(colon + 1), unitKey, StringComparison.Ordinal))
+            {
+                state.PendingPairs.RemoveAt(i);
+            }
+        }
     }
 
     private static bool PendingPairExists(string pair, HashSet<int> fleetIds, HashSet<int> convoyIds)

@@ -124,7 +124,20 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     public void PrepareStrategySaveCache()
     {
         // Called on the main thread from the TrySaveAsAsync prefix right before Task.Run.
-        _strategy.RebuildCache(State);
+        // A serialization failure must not abort the save path: keep the last valid cached StateJson.
+        try
+        {
+            _strategy.RebuildCache(State);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("STRAT cache keep previous: " + ex.GetType().Name + ": " + ex.Message);
+            if (string.IsNullOrEmpty(_strategy.CachedStateJson))
+            {
+                // No previous valid snapshot exists: fail the save instead of writing an empty strategy.
+                throw;
+            }
+        }
     }
 
     public override void FinishInitNewGame()

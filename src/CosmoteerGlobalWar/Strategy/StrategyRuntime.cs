@@ -151,6 +151,7 @@ internal sealed class StrategyRuntime
         {
             _lastTickTime = now;
             _lastPassSimTime = -1.0;
+            _tickAccumulator = 0.0;
         }
         double dt = Math.Min(Math.Max(0.0, now - _lastTickTime), 60.0);
         _lastTickTime = now;
@@ -323,7 +324,8 @@ internal sealed class StrategyRuntime
                 else
                 {
                     bool permanent = failReason.StartsWith("blueprint missing", StringComparison.Ordinal)
-                        || failReason.StartsWith("LoadFullShip returned null", StringComparison.Ordinal);
+                        || failReason.StartsWith("LoadFullShip returned null", StringComparison.Ordinal)
+                        || failReason.StartsWith("empty record", StringComparison.Ordinal);
                     _failedMaterializations[key] = new FailedMaterialization { FailedAt = now, Reason = failReason, Permanent = permanent };
                     if (permanent)
                     {
@@ -387,9 +389,15 @@ internal sealed class StrategyRuntime
                 }
             }
         }
-        if (ships == null || ships.Count == 0)
+        if (ships == null)
         {
-            return true;
+            failReason = "record missing";
+            return false;
+        }
+        if (ships.Count == 0)
+        {
+            failReason = "empty record";
+            return false;
         }
         var spawned = new List<(ShipRecord Record, Ship Ship, bool Blueprint)>(ships.Count);
         int restored = 0;
@@ -608,6 +616,13 @@ internal sealed class StrategyRuntime
             {
                 continue;
             }
+            if (IsJunkShip(ship))
+            {
+                // A destroyed/reduced ship left as junk must survive as a world wreck, not be adopted
+                // as a live strategic ship nor deleted as stale on the next load.
+                StripOurTags(ship);
+                continue;
+            }
             bool hasOurTag = false;
             bool adoptedThis = false;
             foreach (ID<SimObjectSpawner> tag in ship.Tags)
@@ -675,7 +690,8 @@ internal sealed class StrategyRuntime
         List<int>? dead = null;
         foreach (KeyValuePair<int, Ship> kv in _shipsByRecordId)
         {
-            if (!kv.Value.ExistsInSim(game.Sim) || kv.Value.IsDisposed)
+            Ship ship = kv.Value;
+            if (!ship.ExistsInSim(game.Sim) || ship.IsDisposed || IsJunkShip(ship))
             {
                 dead ??= new List<int>();
                 dead.Add(kv.Key);
@@ -685,11 +701,13 @@ internal sealed class StrategyRuntime
         {
             return;
         }
+        // Deterministic order: several ships lost in one frame must produce the same event IDs
+        // and log order regardless of Dictionary enumeration order.
+        dead.Sort();
         for (int i = 0; i < dead.Count; i++)
         {
             int shipRecordId = dead[i];
             Ship ship = _shipsByRecordId[shipRecordId];
-            _shipsByRecordId.Remove(shipRecordId);
             WorldVector2 pos = new WorldVector2(0f, 0f);
             try
             {
@@ -699,13 +717,65 @@ internal sealed class StrategyRuntime
             {
                 // Ship may already be disposed; position is informational only.
             }
-            ShipRecord? record = StrategyAdapter.FindShipRecord(strategy, shipRecordId, out _);
+            _shipsByRecordId.Remove(shipRecordId);
+            bool junk = IsJunkShip(ship);
+            if (junk)
+            {
+                // Keep the wreck in the world as a plain debris ship (radar shows it as Wreck).
+                StripOurTags(ship);
+            }
+            ShipRecord? record = StrategyAdapter.FindShipRecord(strategy, shipRecordId, out string owner);
             if (record != null)
             {
                 record.IsPinned = false;
             }
+            if (!string.IsNullOrEmpty(owner) && owner.Length > 1
+                && int.TryParse(owner.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ownerId))
+            {
+                StrategyRecordKind kind = owner[0] == 'C' ? StrategyRecordKind.Convoy : StrategyRecordKind.Fleet;
+                _failedMaterializations.Remove(MaterializationPlanner.Key(kind, ownerId));
+            }
             StrategySim.NotifyShipLost(strategy, shipRecordId, strategy.Tick, pos);
-            ModEntry.Log("STRAT shiplost ship=" + shipRecordId.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
+            ModEntry.Log("STRAT shiplost ship=" + shipRecordId.ToString(CultureInfo.InvariantCulture)
+                + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture)
+                + (junk ? " reason=junk" : ""));
+        }
+    }
+
+    private static bool IsJunkShip(Ship ship)
+    {
+        try
+        {
+            return ship.IsJunk;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void StripOurTags(Ship ship)
+    {
+        try
+        {
+            if (ship?.Tags == null || ship.Tags.Count == 0) return;
+            List<ID<SimObjectSpawner>>? remove = null;
+            foreach (ID<SimObjectSpawner> tag in ship.Tags)
+            {
+                if (StrategyAdapter.TryParseTag(tag.ToString(), out _))
+                {
+                    remove ??= new List<ID<SimObjectSpawner>>();
+                    remove.Add(tag);
+                }
+            }
+            if (remove != null)
+            {
+                for (int i = 0; i < remove.Count; i++) ship.Tags.Remove(remove[i]);
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT strip tag error: " + ex.GetType().Name + ": " + ex.Message);
         }
     }
 

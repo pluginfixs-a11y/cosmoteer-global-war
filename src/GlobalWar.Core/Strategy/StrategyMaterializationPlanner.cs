@@ -77,7 +77,14 @@ public static class MaterializationPlanner
         var pinned = new HashSet<long>(pinnedKeys);
         var byKey = new Dictionary<long, PlannerRecord>();
         var distances = new Dictionary<long, float>();
-        var recordsSorted = new List<PlannerRecord>(records);
+        // De-duplicate in input order first (deterministic winner among duplicates), then sort.
+        var seenKeys = new HashSet<long>();
+        var recordsSorted = new List<PlannerRecord>(records.Count);
+        for (int i = 0; i < records.Count; i++)
+        {
+            PlannerRecord r = records[i];
+            if (seenKeys.Add(Key(r.Kind, r.Id))) recordsSorted.Add(r);
+        }
         recordsSorted.Sort((a, b) => a.Kind != b.Kind ? a.Kind.CompareTo(b.Kind) : a.Id.CompareTo(b.Id));
         for (int i = 0; i < recordsSorted.Count; i++)
         {

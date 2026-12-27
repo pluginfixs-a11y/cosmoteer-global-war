@@ -83,6 +83,8 @@ public sealed class MapSelectionInfo
     {
         if (factionId == 0) return KeyPrefix + "Faction0";
         if (factionId == 1) return KeyPrefix + "Faction1";
+        if (factionId == 2) return KeyPrefix + "Faction2";
+        if (factionId == 3) return KeyPrefix + "Faction3";
         return KeyPrefix + "FactionNeutral";
     }
 

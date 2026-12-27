@@ -193,6 +193,7 @@ internal sealed class WarMapGui : DialogBase
     public override void PoppedDelayed()
     {
         base.PoppedDelayed();
+        ((IFrameEvents)this).BeforeFrameInput -= OnBeforeFrameInput;
         _orderTargetValid = false;
         _orderTargetLabel = "";
         _routePoints.Clear();

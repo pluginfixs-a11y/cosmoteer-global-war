@@ -4,7 +4,7 @@
 
 ## Что реализовано
 
-- Лимиты мира: стена читает runtime-поле `GlobalWarWorld.WorldRadius` (2 замены `ldc.r4 100000f` -> `ldsfld` в `SimShipsManager.FixedUpdate` + 1 в `PathfinderState.IsPassable`, prefix `SimRoot.ClampWorldViewLoc` для камеры). Вне режима «Глобальная война» радиус 2 000 000 м; в режиме «Глобальная война» радиус из сейва (500 000 / 1 000 000 / 1 500 000 м, дефолт 1 000 000) ставится при new/load, postfix `GameModeManager.OnGameStarting` возвращает 2 000 000 для остальных режимов.
+- Лимиты мира: стена читает runtime-поле `GlobalWarWorld.WorldRadius` (2 замены `ldc.r4 100000f` -> `ldsfld` в `SimShipsManager.FixedUpdate` + 1 в `PathfinderState.IsPassable`, prefix `SimRoot.ClampWorldViewLoc` для камеры). Вне режима «Глобальная война» радиус 2 000 000 м; в режиме «Глобальная война» радиус из сейва (пресеты 300 000 / 425 000 / 600 000 м, дефолт 425 000; `GlobalWarStateRules.WorldRadiusPresets/DefaultWorldRadiusMeters`) ставится при new/load, postfix `GameModeManager.OnGameStarting` возвращает 2 000 000 для остальных режимов.
 - Лимит скорости: `ShipPhysics.MaxAbsLinearVelocity = Infinity` (патч конструктора), `MaxBorders` ±500 в `mod/mod.rules`.
 - Сверх-разгон (`BoostManager`, `BoostMath`, `BoostPatches`, `BoostGui`, `BoostNetwork`):
   - фазы: `Idle -> Charging (10 с) -> Active (без ограничения по времени) -> Recovery (7.5-15 с) -> Idle`; кулдауна нет;
@@ -27,7 +27,7 @@
 
 | Параметр | Значение |
 |---|---|
-| Радиус мира | вне GlobalWar 2 000 000; в GlobalWar из сейва: 500 000 / 1 000 000 / 1 500 000, дефолт 1 000 000 (в `globalwar.json` не хранится) |
+| Радиус мира | вне GlobalWar 2 000 000; в GlobalWar из сейва: 300 000 / 425 000 / 600 000, дефолт 425 000 (в `globalwar.json` не хранится) |
 | `Limits.ForceUnlimitedLinearVelocity` | true |
 | `Boost.ChargeSeconds` | 10 |
 | `Boost.BaseMultiplier` | 5 |

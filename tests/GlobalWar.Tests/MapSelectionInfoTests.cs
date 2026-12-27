@@ -19,6 +19,17 @@ public class MapSelectionInfoTests
     }
 
     [Fact]
+    public void FactionKey_MapsAllFourFactions()
+    {
+        Assert.Equal("GlobalWar/WarMap/Faction0", MapSelectionInfo.FactionKey(0));
+        Assert.Equal("GlobalWar/WarMap/Faction1", MapSelectionInfo.FactionKey(1));
+        Assert.Equal("GlobalWar/WarMap/Faction2", MapSelectionInfo.FactionKey(2));
+        Assert.Equal("GlobalWar/WarMap/Faction3", MapSelectionInfo.FactionKey(3));
+        Assert.Equal("GlobalWar/WarMap/FactionNeutral", MapSelectionInfo.FactionKey(-1));
+        Assert.Equal("GlobalWar/WarMap/FactionNeutral", MapSelectionInfo.FactionKey(99));
+    }
+
+    [Fact]
     public void Sector_Unknown_ReturnsNull()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);

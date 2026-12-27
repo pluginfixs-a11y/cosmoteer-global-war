@@ -486,6 +486,133 @@ public class StrategyTests
     }
 
     [Fact]
+    public void Tick_EmptyFleetOrConvoy_SkippedWithoutBattleEvents()
+    {
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        state.Fleets.Add(new FleetRecord { Id = 1, FactionId = 0, Kind = FleetKind.Small, Position = new WorldVector2(1000f, 1000f), PatrolCenter = new WorldVector2(1000f, 1000f), HomeStationId = 1, State = FleetState.Patrol });
+        state.Fleets.Add(new FleetRecord { Id = 2, FactionId = 1, Kind = FleetKind.Small, Position = new WorldVector2(1500f, 1000f), PatrolCenter = new WorldVector2(1500f, 1000f), HomeStationId = 2, State = FleetState.Patrol });
+        state.Convoys.Add(new ConvoyRecord { Id = 10001, FactionId = 3, Kind = ConvoyKind.Trade, Position = new WorldVector2(1000f, 1000f), FromStationId = 3, ToStationId = 4 });
+        StrategySim.Tick(state, Context(new WorldVector2(0f, 0f)));
+        Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattlePendingReal);
+        Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
+        Assert.DoesNotContain(state.Fleets, f => f.Id == 1 || f.Id == 2);
+        Assert.DoesNotContain(state.Convoys, c => c.Id == 10001);
+        Assert.Empty(state.PendingPairs);
+        Assert.Equal(2, state.Events.Count(e => e.Kind == StrategyEventKind.FleetDestroyed));
+        Assert.Equal(1, state.Events.Count(e => e.Kind == StrategyEventKind.ConvoyRaided));
+    }
+
+    [Fact]
+    public void Tick_PendingPair_RemovedWhenSeparated()
+    {
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord a = AddFleet(state, 1, 0, new WorldVector2(1000f, 1000f));
+        FleetRecord b = AddFleet(state, 2, 1, new WorldVector2(2000f, 1000f));
+        StrategySim.Tick(state, Context(new WorldVector2(0f, 0f)));
+        Assert.Contains(state.Events, e => e.Kind == StrategyEventKind.BattlePendingReal);
+        Assert.Single(state.PendingPairs);
+        b.Position = new WorldVector2(100_000f, 100_000f);
+        b.PatrolCenter = b.Position;
+        StrategySim.Tick(state, Context());
+        Assert.Empty(state.PendingPairs);
+        Assert.Equal(1, state.Events.Count(e => e.Kind == StrategyEventKind.BattlePendingReal));
+    }
+
+    [Fact]
+    public void PendingPair_SurvivesShipLossWhileFleetHasShips_NoDuplicateEvent()
+    {
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord a = AddFleet(state, 1, 0, new WorldVector2(1000f, 1000f));
+        FleetRecord b = AddFleet(state, 2, 1, new WorldVector2(2000f, 1000f));
+        a.Ships.Add(new ShipRecord { Id = 100012, BlueprintId = "Falconet", Role = ShipRole.Combat, FactionId = 0, Class = ShipClass.Small, Position = a.Position, HealthFraction = 1f, Supplies = 100f, Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal) });
+        StrategySim.Tick(state, Context(new WorldVector2(0f, 0f)));
+        Assert.Single(state.PendingPairs);
+        Assert.Equal(1, state.Events.Count(e => e.Kind == StrategyEventKind.BattlePendingReal));
+        Assert.True(StrategySim.NotifyShipLost(state, a.Ships[0].Id, 50, a.Position));
+        Assert.Single(state.PendingPairs);
+        Assert.NotEmpty(a.Ships);
+        StrategySim.Tick(state, Context(new WorldVector2(0f, 0f)));
+        Assert.Single(state.PendingPairs);
+        Assert.Equal(1, state.Events.Count(e => e.Kind == StrategyEventKind.BattlePendingReal));
+    }
+
+    [Fact]
+    public void NotifyShipLost_CleansPendingPairs_AndUsesStateTick()
+    {
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord a = AddFleet(state, 1, 0, new WorldVector2(1000f, 1000f));
+        FleetRecord b = AddFleet(state, 2, 1, new WorldVector2(2000f, 1000f));
+        b.Ships.Add(new ShipRecord { Id = 100002, BlueprintId = "Falconet", Role = ShipRole.Combat, FactionId = 1, Class = ShipClass.Small, Position = b.Position, HealthFraction = 1f, Supplies = 100f, Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal) });
+        state.PendingPairs.Add("F1:F2");
+        state.Tick = 77;
+        Assert.True(StrategySim.NotifyShipLost(state, a.Ships[0].Id, 50, a.Position));
+        Assert.Empty(state.PendingPairs);
+        StrategyEvent lost = state.Events.Last(e => e.Kind == StrategyEventKind.ShipLost);
+        Assert.Equal(77, lost.Tick);
+        Assert.Contains("tick=77", lost.Summary);
+        Assert.DoesNotContain("tick=50", lost.Summary);
+    }
+
+    [Fact]
+    public void Tick_ZeroStrengthRecords_DoNotFight()
+    {
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord a = AddFleet(state, 1, 0, new WorldVector2(1000f, 1000f));
+        FleetRecord b = AddFleet(state, 2, 1, new WorldVector2(2000f, 1000f));
+        foreach (ShipRecord s in a.Ships.Concat(b.Ships)) s.HealthFraction = 0f;
+        StrategySim.Tick(state, Context());
+        Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
+        Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattlePendingReal);
+        Assert.Contains(state.Fleets, f => f.Id == 1);
+        Assert.Contains(state.Fleets, f => f.Id == 2);
+        Assert.NotEmpty(a.Ships);
+        Assert.NotEmpty(b.Ships);
+    }
+
+    [Fact]
+    public void Planner_DuplicateRecords_Deduplicated()
+    {
+        var records = new List<PlannerRecord>
+        {
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 10, Position = new WorldVector2(10_000f, 0f), ShipCount = 4 },
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 10, Position = new WorldVector2(10_000f, 0f), ShipCount = 4 },
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 11, Position = new WorldVector2(11_000f, 0f), ShipCount = 2 }
+        };
+        MaterializationPlan plan = MaterializationPlanner.Plan(records, Array.Empty<long>(), new List<WorldVector2> { new WorldVector2(0f, 0f) }, shipBudget: 60);
+        Assert.Single(plan.ToMaterialize, r => r.Id == 10);
+        Assert.Equal(2, plan.ToMaterialize.Count);
+        Assert.Equal(6, plan.ToMaterialize.Sum(r => r.ShipCount));
+    }
+
+    private static FleetRecord AddFleet(StrategyState state, int id, int faction, WorldVector2 pos)
+    {
+        var fleet = new FleetRecord
+        {
+            Id = id,
+            FactionId = faction,
+            Kind = FleetKind.Small,
+            Position = pos,
+            PatrolCenter = pos,
+            HomeStationId = id,
+            State = FleetState.Patrol
+        };
+        fleet.Ships.Add(new ShipRecord
+        {
+            Id = 100000 + id,
+            BlueprintId = "Falconet",
+            Role = ShipRole.Combat,
+            FactionId = faction,
+            Class = ShipClass.Small,
+            Position = pos,
+            HealthFraction = 1f,
+            Supplies = 100f,
+            Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal)
+        });
+        state.Fleets.Add(fleet);
+        return fleet;
+    }
+
+    [Fact]
     public void Planner_Hysteresis_WholeRecords_ShipBudget_AndEviction()
     {
         var records = new List<PlannerRecord>
