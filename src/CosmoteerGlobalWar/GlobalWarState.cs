@@ -5,7 +5,10 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
+using GlobalWar.Core.Territory;
+using GlobalWar.Core.War;
 using GlobalWar.Core.World;
 
 namespace GlobalWar;
@@ -184,10 +187,17 @@ public static class GlobalWarStateRules
         if (strategy.Sectors == null) errors.Add("strategy.sectors is null");
         if (strategy.Events == null) errors.Add("strategy.events is null");
         if (strategy.PendingPairs == null) errors.Add("strategy.pendingPairs is null");
+        if (strategy.Factions == null) errors.Add("strategy.factions is null");
+        if (strategy.War == null) errors.Add("strategy.war is null");
+        if (strategy.Tuning == null) errors.Add("strategy.tuning is null");
         if (errors.Count > 0)
         {
             return;
         }
+        StrategyTuning tuning = strategy.Tuning;
+        ValidateTuning(tuning, errors);
+        ValidateFactions(strategy.Factions, errors);
+        ValidateWar(strategy.War, errors);
         float maxR = world.RadiusMeters * StrategyInitializer.MaxPositionFraction + 1f;
         var pointIds = new HashSet<int>();
         for (int i = 0; i < world.StrategicPoints.Count; i++)
@@ -205,6 +215,10 @@ public static class GlobalWarStateRules
             if (i > 0 && strategy.Stations[i - 1] != null && strategy.Stations[i - 1].Id >= station.Id) errors.Add("strategy.stations not sorted by id at " + station.Id);
             if (station.StrategicPointId.HasValue && !pointIds.Contains(station.StrategicPointId.Value)) errors.Add("strategy.stations[" + station.Id + "] unknown strategicPointId " + station.StrategicPointId.Value);
             if (!FiniteNonNegative(station.Health)) errors.Add("strategy.stations[" + station.Id + "].health invalid");
+            if (!FactionModel.IsKnown(station.FactionId)) errors.Add("strategy.stations[" + station.Id + "] unknown factionId " + station.FactionId);
+            if (!Finite(station.Defense) || station.Defense <= 0f) errors.Add("strategy.stations[" + station.Id + "].defense invalid");
+            if (station.DestroyedAtTick < 0) errors.Add("strategy.stations[" + station.Id + "] negative destroyedAtTick");
+            if (station.DestroyedAtTick > 0 && station.Health > 0f) errors.Add("strategy.stations[" + station.Id + "] destroyed station has health");
             if (!ValidPosition(station.Position, maxR)) errors.Add("strategy.stations[" + station.Id + "] position outside 0.9R");
             if (station.Inventory == null) errors.Add("strategy.stations[" + station.Id + "].inventory is null");
             else if (!ValidCargo(station.Inventory)) errors.Add("strategy.stations[" + station.Id + "].inventory has negative/NaN");
@@ -228,6 +242,10 @@ public static class GlobalWarStateRules
             if (fleet.RetreatTicks < 0 || fleet.StateTicks < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative ticks");
             if (fleet.NextBattleTick < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative nextBattleTick");
             if (fleet.LastResupplyEventTick < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative lastResupplyEventTick");
+            if (!FactionModel.IsKnown(fleet.FactionId)) errors.Add("strategy.fleets[" + fleet.Id + "] unknown factionId " + fleet.FactionId);
+            if (fleet.TargetStationId < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative targetStationId");
+            else if (fleet.TargetStationId > 0 && !stationIds.Contains(fleet.TargetStationId)) errors.Add("strategy.fleets[" + fleet.Id + "] unknown targetStationId " + fleet.TargetStationId);
+            if (fleet.LastOrderTick < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative lastOrderTick");
             ValidateShips(fleet.Ships, "fleet " + fleet.Id, shipIds, errors, maxR);
         }
         var convoyIds = new HashSet<int>();
@@ -250,6 +268,7 @@ public static class GlobalWarStateRules
             if (convoy.Ships == null) { errors.Add("strategy.convoys[" + convoy.Id + "].ships is null"); continue; }
             if (convoy.StateTicks < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative stateTicks");
             if (convoy.NextBattleTick < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative nextBattleTick");
+            if (!FactionModel.IsKnown(convoy.FactionId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown factionId " + convoy.FactionId);
             if (convoy.Cargo == null || !ValidCargo(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has negative/NaN");
             ValidateShips(convoy.Ships, "convoy " + convoy.Id, shipIds, errors, maxR);
         }
@@ -280,6 +299,7 @@ public static class GlobalWarStateRules
             StrategyEvent ev = strategy.Events[i];
             if (ev == null) { errors.Add("strategy.events[" + i + "] is null"); continue; }
             if (ev.Tick < 0) errors.Add("strategy.events[" + ev.Id + "] negative tick");
+            if (!Enum.IsDefined(typeof(StrategyEventKind), ev.Kind)) errors.Add("strategy.events[" + ev.Id + "] invalid kind " + (int)ev.Kind);
             if (ev.Id <= 0 || ev.Id <= prevEventId) errors.Add("strategy.events not strictly increasing at " + ev.Id);
             if (strategy.LastEventId < ev.Id) errors.Add("strategy.lastEventId " + strategy.LastEventId + " < event id " + ev.Id);
             prevEventId = ev.Id;
@@ -293,6 +313,13 @@ public static class GlobalWarStateRules
             SectorState sector = strategy.Sectors[i];
             if (sector == null) { errors.Add("strategy.sectors[" + i + "] is null"); continue; }
             if (sector.BattleCount < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative battleCount");
+            if (!Finite(sector.ControlA) || sector.ControlA < 0f || sector.ControlA > 100f) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] controlA invalid");
+            if (!Finite(sector.ControlB) || sector.ControlB < 0f || sector.ControlB > 100f) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] controlB invalid");
+            if (Finite(sector.ControlA) && Finite(sector.ControlB) && sector.ControlA + sector.ControlB > 100.5f) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] control sum exceeds 100");
+            if (sector.FullControlTicks < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative fullControlTicks");
+            if (sector.OwnerSinceTick < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative ownerSinceTick");
+            if (sector.OwnerFactionId != -1 && sector.OwnerFactionId != 0 && sector.OwnerFactionId != 1) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] invalid ownerFactionId " + sector.OwnerFactionId);
+            else if (Finite(sector.ControlA) && Finite(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] owner does not match control");
             if (i > 0 && strategy.Sectors[i - 1] != null)
             {
                 SectorState prev = strategy.Sectors[i - 1];
@@ -324,6 +351,7 @@ public static class GlobalWarStateRules
             if (!shipIds.Add(ship.Id)) errors.Add("strategy ships duplicate id " + ship.Id);
             if (i > 0 && ships[i - 1] != null && ships[i - 1].Id >= ship.Id) errors.Add("strategy." + owner + " ships not sorted at " + ship.Id);
             if (string.IsNullOrWhiteSpace(ship.BlueprintId)) errors.Add("strategy ship " + ship.Id + " empty blueprintId");
+            if (!FactionModel.IsKnown(ship.FactionId)) errors.Add("strategy ship " + ship.Id + " unknown factionId " + ship.FactionId);
             if (!Enum.IsDefined(typeof(ShipRole), ship.Role)) errors.Add("strategy ship " + ship.Id + " invalid role " + (int)ship.Role);
             if (!Enum.IsDefined(typeof(ShipClass), ship.Class)) errors.Add("strategy ship " + ship.Id + " invalid class " + (int)ship.Class);
             if (ship.StateBytesVersion < 0 || ship.StateBytesVersion > 2) errors.Add("strategy ship " + ship.Id + " invalid stateBytesVersion " + ship.StateBytesVersion);
@@ -416,6 +444,99 @@ public static class GlobalWarStateRules
         return !float.IsNaN(value) && !float.IsInfinity(value) && value >= 0f;
     }
 
+    private static bool Finite(float value)
+    {
+        return !float.IsNaN(value) && !float.IsInfinity(value);
+    }
+
+    private static void ValidateTuning(StrategyTuning t, List<string> errors)
+    {
+        if (!Finite(t.CapitulationControlShare) || t.CapitulationControlShare < 0f || t.CapitulationControlShare > 1f) errors.Add("strategy.tuning.capitulationControlShare invalid");
+        if (t.CapitulationHoldTicks <= 0) errors.Add("strategy.tuning.capitulationHoldTicks must be > 0");
+        if (t.MinCapitulationTick < 0) errors.Add("strategy.tuning.minCapitulationTick must be >= 0");
+        if (!Finite(t.MotherShipLossPenalty) || t.MotherShipLossPenalty < 0f || t.MotherShipLossPenalty > 1f) errors.Add("strategy.tuning.motherShipLossPenalty invalid");
+        if (t.FullControlResettleTicks <= 0) errors.Add("strategy.tuning.fullControlResettleTicks must be > 0");
+        if (!Finite(t.ResettlementMinorShare) || t.ResettlementMinorShare < 0f || t.ResettlementMinorShare > 50f) errors.Add("strategy.tuning.resettlementMinorShare invalid");
+        if (t.StationRebuildTicks < 0) errors.Add("strategy.tuning.stationRebuildTicks must be >= 0");
+        if (!Finite(t.StationRebuildDefenseBonus) || t.StationRebuildDefenseBonus < 0f) errors.Add("strategy.tuning.stationRebuildDefenseBonus invalid");
+        if (!Finite(t.MaxStationDefense) || t.MaxStationDefense <= 0f) errors.Add("strategy.tuning.maxStationDefense invalid");
+        if (!Finite(t.StationCaptureHealth) || t.StationCaptureHealth < 0f || t.StationCaptureHealth > 1f) errors.Add("strategy.tuning.stationCaptureHealth invalid");
+        if (!Finite(t.StationSiegeDamagePerPower) || t.StationSiegeDamagePerPower <= 0f) errors.Add("strategy.tuning.stationSiegeDamagePerPower invalid");
+        if (!Finite(t.BattleControlShift) || t.BattleControlShift < 0f || t.BattleControlShift > 100f) errors.Add("strategy.tuning.battleControlShift invalid");
+        if (!Finite(t.PlayerBattleAidControlShift) || t.PlayerBattleAidControlShift < 0f || t.PlayerBattleAidControlShift > 100f) errors.Add("strategy.tuning.playerBattleAidControlShift invalid");
+        if (!Finite(t.StationCaptureControlShift) || t.StationCaptureControlShift < 0f || t.StationCaptureControlShift > 100f) errors.Add("strategy.tuning.stationCaptureControlShift invalid");
+        if (!Finite(t.PirateRaidControlShift) || t.PirateRaidControlShift < 0f || t.PirateRaidControlShift > 100f) errors.Add("strategy.tuning.pirateRaidControlShift invalid");
+        // Resettlement must be able to lower an owner from 100% below the threshold floor (75% max).
+        if (!Finite(t.OwnerControlThreshold) || t.OwnerControlThreshold <= 0f || t.OwnerControlThreshold > 75f) errors.Add("strategy.tuning.ownerControlThreshold invalid");
+        if (!Finite(t.PlayerThreatThresholdPower) || t.PlayerThreatThresholdPower <= 0f) errors.Add("strategy.tuning.playerThreatThresholdPower invalid");
+        if (t.PlayerThreatCooldownTicks < 0) errors.Add("strategy.tuning.playerThreatCooldownTicks must be >= 0");
+    }
+
+    private static void ValidateFactions(FactionState factions, List<string> errors)
+    {
+        if (factions.Reputation == null)
+        {
+            errors.Add("strategy.factions.reputation is null");
+            return;
+        }
+        foreach (KeyValuePair<int, float> kv in factions.Reputation)
+        {
+            if (!FactionModel.IsKnown(kv.Key))
+            {
+                errors.Add("strategy.factions.reputation unknown faction " + kv.Key);
+                continue;
+            }
+            if (!Finite(kv.Value) || kv.Value < FactionModel.ReputationMin || kv.Value > FactionModel.ReputationMax)
+            {
+                errors.Add("strategy.factions.reputation[" + kv.Key + "] out of range");
+            }
+        }
+    }
+
+    private static void ValidateWar(WarState war, List<string> errors)
+    {
+        if (war.News == null)
+        {
+            errors.Add("strategy.war.news is null");
+            return;
+        }
+        if (war.Stats == null)
+        {
+            errors.Add("strategy.war.stats is null");
+            return;
+        }
+        if (war.WinnerFactionId != -1 && war.WinnerFactionId != 0 && war.WinnerFactionId != 1) errors.Add("strategy.war.winnerFactionId invalid");
+        if (war.CapitulatedTick < 0) errors.Add("strategy.war.capitulatedTick negative");
+        if (war.ControlBelowTicksA < 0 || war.ControlBelowTicksB < 0) errors.Add("strategy.war.controlBelowTicks negative");
+        if (war.MotherShipsLostA < 0 || war.MotherShipsLostB < 0) errors.Add("strategy.war.motherShipsLost negative");
+        if (war.LastBattleTick < 0) errors.Add("strategy.war.lastBattleTick negative");
+        if (war.LastPlayerThreatTick < 0) errors.Add("strategy.war.lastPlayerThreatTick negative");
+        if (war.LastBattleWinner < -1 || war.LastBattleWinner > 5) errors.Add("strategy.war.lastBattleWinner invalid");
+        if (war.LastBattleSummary == null) errors.Add("strategy.war.lastBattleSummary is null");
+        if (war.News.Count > WarState.NewsCapacity) errors.Add("strategy.war.news exceeds capacity");
+        long prevNewsId = 0;
+        long maxNewsId = 0;
+        for (int i = 0; i < war.News.Count; i++)
+        {
+            WarNews news = war.News[i];
+            if (news == null) { errors.Add("strategy.war.news[" + i + "] is null"); continue; }
+            if (news.Id <= prevNewsId) errors.Add("strategy.war.news ids not strictly increasing at " + news.Id);
+            prevNewsId = news.Id;
+            if (news.Id > maxNewsId) maxNewsId = news.Id;
+            if (news.Tick < 0) errors.Add("strategy.war.news[" + news.Id + "] negative tick");
+            if (!Enum.IsDefined(typeof(WarNewsKind), news.Kind)) errors.Add("strategy.war.news[" + news.Id + "] invalid kind");
+            if (news.Summary == null) errors.Add("strategy.war.news[" + news.Id + "] null summary");
+        }
+        if (war.LastNewsId < maxNewsId) errors.Add("strategy.war.lastNewsId < max news id");
+        WarStats s = war.Stats;
+        if (s.Battles < 0 || s.StationsDestroyed < 0 || s.StationsBuilt < 0 || s.StationsCaptured < 0
+            || s.SectorCaptures < 0 || s.SectorResettles < 0 || s.MaxFullControlTicks < 0
+            || s.PlayerThreatDispatches < 0 || s.MotherShipsLost < 0 || s.Capitulations < 0)
+        {
+            errors.Add("strategy.war.stats has negative values");
+        }
+    }
+
     private static bool ValidPosition(WorldVector2 pos, float maxR)
     {
         if (float.IsNaN(pos.X) || float.IsNaN(pos.Y) || float.IsInfinity(pos.X) || float.IsInfinity(pos.Y))
@@ -485,8 +606,131 @@ public static class GlobalWarStateMigrations
     public static readonly IReadOnlyDictionary<int, Action<JsonObject>> Steps = new Dictionary<int, Action<JsonObject>>
     {
         [1] = MigrateV1ToV2,
-        [2] = MigrateV2ToV3
+        [2] = MigrateV2ToV3,
+        [3] = MigrateV3ToV4
     };
+
+    private static void MigrateV3ToV4(JsonObject root)
+    {
+        if (!root.TryGetPropertyValue("strategy", out JsonNode? strategyNode) || strategyNode is not JsonObject)
+        {
+            throw new InvalidDataException("State JSON v3 migration missing strategy object");
+        }
+        if (!root.TryGetPropertyValue("world", out JsonNode? worldNode) || worldNode is not JsonObject)
+        {
+            throw new InvalidDataException("State JSON v3 migration missing world object");
+        }
+        WorldModel world;
+        try
+        {
+            world = WorldGenerator.DeserializeJson(worldNode.ToJsonString());
+        }
+        catch (Exception ex) when (ex is not InvalidDataException)
+        {
+            throw new InvalidDataException("State JSON v3 migration invalid world: " + ex.Message, ex);
+        }
+        StrategyState strategy;
+        try
+        {
+            // v3 had none of the stage 6 fields: explicit nulls for new value properties (defense,
+            // controlA, tuning fields, ...) are dropped so STJ fills defaults; old nullable fields
+            // (stateBytes, targetPosition, strategicPointId) behave identically when missing.
+            JsonNode cleaned = strategyNode.DeepClone();
+            RemoveNullProperties(cleaned);
+            strategy = StrategyHash.Deserialize(cleaned.ToJsonString());
+        }
+        catch (Exception ex) when (ex is not InvalidDataException)
+        {
+            throw new InvalidDataException("State JSON v3 migration invalid strategy: " + ex.Message, ex);
+        }
+        NormalizeStage6(strategy, world);
+        root["strategy"] = JsonNode.Parse(StrategyHash.CanonicalJson(strategy));
+    }
+
+    private static void RemoveNullProperties(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            var keys = new List<string>();
+            var children = new List<JsonNode?>();
+            foreach (KeyValuePair<string, JsonNode?> kv in obj)
+            {
+                if (kv.Value == null) keys.Add(kv.Key);
+                else children.Add(kv.Value);
+            }
+            foreach (string key in keys) obj.Remove(key);
+            foreach (JsonNode? child in children) RemoveNullProperties(child);
+        }
+        else if (node is JsonArray arr)
+        {
+            foreach (JsonNode? item in arr) RemoveNullProperties(item);
+        }
+    }
+
+    /// <summary>Backfills stage 6 fields of a v3 strategy state without losing progress.</summary>
+    public static void NormalizeStage6(StrategyState strategy, WorldModel world)
+    {
+        strategy.Factions ??= FactionState.CreateInitial();
+        if (strategy.Factions.Reputation == null)
+        {
+            strategy.Factions.Reputation = FactionState.CreateInitial().Reputation;
+        }
+        foreach (FactionDefinition def in FactionModel.All)
+        {
+            if (!strategy.Factions.Reputation.ContainsKey(def.Id))
+            {
+                strategy.Factions.Reputation[def.Id] = 0f;
+            }
+        }
+        strategy.Tuning ??= new StrategyTuning();
+        strategy.War ??= new WarState();
+        strategy.War.News ??= new List<WarNews>();
+        strategy.War.Stats ??= new WarStats();
+        if (strategy.War.LastBattleSummary == null) strategy.War.LastBattleSummary = "";
+
+        var worldSectors = new Dictionary<long, HexSectorState>();
+        for (int i = 0; i < world.Sectors.Count; i++)
+        {
+            HexSectorState ws = world.Sectors[i];
+            worldSectors[((long)ws.Q << 32) ^ (uint)ws.R] = ws;
+        }
+        for (int i = 0; i < strategy.Stations.Count; i++)
+        {
+            StationRecord? station = strategy.Stations[i];
+            if (station == null) continue;
+            if (!(station.Defense > 0f)) station.Defense = StrategyTuning.DefaultStationDefense;
+            if (station.DestroyedAtTick < 0) station.DestroyedAtTick = 0;
+        }
+        for (int i = 0; i < strategy.Fleets.Count; i++)
+        {
+            FleetRecord? fleet = strategy.Fleets[i];
+            if (fleet == null) continue;
+            if (fleet.TargetStationId < 0) fleet.TargetStationId = 0;
+            if (fleet.LastOrderTick < 0) fleet.LastOrderTick = 0;
+        }
+        for (int i = 0; i < strategy.Sectors.Count; i++)
+        {
+            SectorState? sector = strategy.Sectors[i];
+            if (sector == null) continue;
+            if (worldSectors.TryGetValue(((long)sector.Q << 32) ^ (uint)sector.R, out HexSectorState? ws))
+            {
+                ws.ControlByFaction.TryGetValue(FactionModel.CoalitionA, out float a);
+                ws.ControlByFaction.TryGetValue(FactionModel.CoalitionB, out float b);
+                sector.ControlA = Math.Clamp(a * 100f, 0f, 100f);
+                sector.ControlB = Math.Clamp(b * 100f, 0f, 100f);
+                float sum = sector.ControlA + sector.ControlB;
+                if (sum > 100f && sum > 0f)
+                {
+                    float scale = 100f / sum;
+                    sector.ControlA *= scale;
+                    sector.ControlB *= scale;
+                }
+            }
+            sector.FullControlTicks = 0;
+            sector.OwnerSinceTick = 0;
+            sector.OwnerFactionId = TerritoryState.ComputeOwner(sector, strategy.Tuning.OwnerControlThreshold);
+        }
+    }
 
     private static void MigrateV2ToV3(JsonObject root)
     {
@@ -564,7 +808,7 @@ public static class GlobalWarStateMigrations
 
 public static class GlobalWarStateCodec
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
 
     private static readonly string[] RequiredTopLevel = { "schemaVersion", "seed", "difficulty", "worldRadiusMeters", "playMode", "profile", "world", "worldSpawned", "strategy" };
     private static readonly string[] RequiredProfile = { "owner", "money", "reputation", "shipSlots", "fleetSlots" };

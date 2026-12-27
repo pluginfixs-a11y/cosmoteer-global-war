@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using GlobalWar.Core.Strategy;
 
 namespace GlobalWar.Core.World;
 
@@ -85,6 +86,8 @@ public sealed class MapSelectionInfo
         if (factionId == 1) return KeyPrefix + "Faction1";
         if (factionId == 2) return KeyPrefix + "Faction2";
         if (factionId == 3) return KeyPrefix + "Faction3";
+        if (factionId == 4) return KeyPrefix + "Faction4";
+        if (factionId == 5) return KeyPrefix + "Faction5";
         return KeyPrefix + "FactionNeutral";
     }
 
@@ -162,7 +165,82 @@ public sealed class MapSelectionInfo
         return ruleId.Substring(prefix.Length);
     }
 
-    public static MapSelectionInfo? BuildSectorInfo(WorldModel world, HexSectorState sector)
+    /// <summary>
+    /// Finds the strategic sector matching a world hex (stage 6: control/owner live in StrategyState).
+    /// </summary>
+    public static SectorState? FindStrategySector(StrategyState? strategy, int q, int r)
+    {
+        if (strategy == null)
+        {
+            return null;
+        }
+        for (int i = 0; i < strategy.Sectors.Count; i++)
+        {
+            SectorState sector = strategy.Sectors[i];
+            if (sector.Q == q && sector.R == r)
+            {
+                return sector;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Current owner of a strategic point: the living station record bound to the point wins,
+    /// a destroyed station leaves the point neutral, otherwise the static world faction.
+    /// </summary>
+    public static int EffectivePointFaction(StrategicPoint point, StrategyState? strategy)
+    {
+        if (strategy == null)
+        {
+            return point.FactionId;
+        }
+        int? found = null;
+        for (int i = 0; i < strategy.Stations.Count; i++)
+        {
+            StationRecord station = strategy.Stations[i];
+            if (station.StrategicPointId != point.Id)
+            {
+                continue;
+            }
+            if (station.DestroyedAtTick <= 0 && station.Health > 0f)
+            {
+                return station.FactionId;
+            }
+            found = -1;
+        }
+        return found ?? point.FactionId;
+    }
+
+    private static SortedDictionary<int, float> StrategyControl(SectorState sector)
+    {
+        var control = new SortedDictionary<int, float>();
+        if (sector.ControlA > 0f)
+        {
+            control[0] = sector.ControlA / 100f;
+        }
+        if (sector.ControlB > 0f)
+        {
+            control[1] = sector.ControlB / 100f;
+        }
+        return control;
+    }
+
+    private static SectorClass ClassifyStrategySector(SectorState sector)
+    {
+        if (sector.OwnerFactionId == 0 || sector.OwnerFactionId == 1)
+        {
+            return SectorClass.Controlled;
+        }
+        if (sector.ControlA / 100f >= SectorControlRules.ContestedThreshold
+            && sector.ControlB / 100f >= SectorControlRules.ContestedThreshold)
+        {
+            return SectorClass.Contested;
+        }
+        return SectorClass.Neutral;
+    }
+
+    public static MapSelectionInfo? BuildSectorInfo(WorldModel world, HexSectorState sector, StrategyState? strategy = null)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
         if (sector == null) throw new ArgumentNullException(nameof(sector));
@@ -186,7 +264,18 @@ public sealed class MapSelectionInfo
             return info;
         }
 
-        info.Control = BuildControlShares(sector.ControlByFaction);
+        SectorState? live = FindStrategySector(strategy, sector.Q, sector.R);
+        SectorClass sectorClass;
+        if (live != null)
+        {
+            info.Control = BuildControlShares(StrategyControl(live));
+            sectorClass = ClassifyStrategySector(live);
+        }
+        else
+        {
+            info.Control = BuildControlShares(sector.ControlByFaction);
+            sectorClass = HexSectors.Classify(sector);
+        }
         for (int i = 0; i < sector.StrategicPointIds.Count; i++)
         {
             StrategicPoint? point = FindPoint(world, sector.StrategicPointIds[i]);
@@ -194,21 +283,22 @@ public sealed class MapSelectionInfo
             {
                 continue;
             }
+            int faction = EffectivePointFaction(point, strategy);
             info.Points.Add(new MapInfoPointEntry
             {
                 Id = point.Id,
                 Kind = point.Kind,
-                FactionId = point.FactionId,
+                FactionId = faction,
                 KindKey = KindKey(point.Kind),
-                FactionKey = FactionKey(point.FactionId),
+                FactionKey = FactionKey(faction),
                 IsKeyPoint = point.IsKeyPoint
             });
         }
-        info.Description = MapDescriptions.ForSector(sector.Q, sector.R, sector.PlayerVisibility, HexSectors.Classify(sector), info.Control, info.Points.Count);
+        info.Description = MapDescriptions.ForSector(sector.Q, sector.R, sector.PlayerVisibility, sectorClass, info.Control, info.Points.Count);
         return info;
     }
 
-    public static MapSelectionInfo? BuildPointInfo(WorldModel world, StrategicPoint point)
+    public static MapSelectionInfo? BuildPointInfo(WorldModel world, StrategicPoint point, StrategyState? strategy = null)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
         if (point == null) throw new ArgumentNullException(nameof(point));
@@ -227,7 +317,7 @@ public sealed class MapSelectionInfo
             Q = sector.Q,
             R = sector.R,
             TitleKey = KindKey(point.Kind),
-            Description = MapDescriptions.ForPoint(world, point)
+            Description = MapDescriptions.ForPoint(world, point, EffectivePointFaction(point, strategy))
         };
         return info;
     }

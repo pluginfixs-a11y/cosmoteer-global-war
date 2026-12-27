@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Xunit;
 
@@ -25,6 +26,8 @@ public class MapSelectionInfoTests
         Assert.Equal("GlobalWar/WarMap/Faction1", MapSelectionInfo.FactionKey(1));
         Assert.Equal("GlobalWar/WarMap/Faction2", MapSelectionInfo.FactionKey(2));
         Assert.Equal("GlobalWar/WarMap/Faction3", MapSelectionInfo.FactionKey(3));
+        Assert.Equal("GlobalWar/WarMap/Faction4", MapSelectionInfo.FactionKey(4));
+        Assert.Equal("GlobalWar/WarMap/Faction5", MapSelectionInfo.FactionKey(5));
         Assert.Equal("GlobalWar/WarMap/FactionNeutral", MapSelectionInfo.FactionKey(-1));
         Assert.Equal("GlobalWar/WarMap/FactionNeutral", MapSelectionInfo.FactionKey(99));
     }
@@ -331,6 +334,39 @@ public class MapSelectionInfoTests
         Assert.Equal("", MapSelectionInfo.PlanetSpriteFileForRuleId("cosmoteer.planet_../x"));
         Assert.Equal("", MapSelectionInfo.PlanetKeyForRuleId("cosmoteer.planet_unknown"));
         Assert.Equal(MapSelectionInfo.KeyPrefix + "PlanetTerra", MapSelectionInfo.PlanetKeyForRuleId("cosmoteer.planet_terra"));
+    }
+
+    [Fact]
+    public void StrategyOverride_ShowsDynamicControlOwnerAndStationFaction()
+    {
+        WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
+        HexSectorState sector = world.Sectors.First(s => s.StrategicPointIds.Count > 0);
+        sector.PlayerVisibility = SectorVisibility.Visible;
+        StrategicPoint point = world.StrategicPoints.First(p => sector.StrategicPointIds.Contains(p.Id));
+        var strategy = new StrategyState { Version = 1, Seed = Seed };
+        strategy.Sectors.Add(new SectorState { Q = sector.Q, R = sector.R, OwnerFactionId = 1, ControlA = 40f, ControlB = 70f });
+        StationRecord station = new StationRecord { Id = 1, StrategicPointId = point.Id, FactionId = 2, Health = 1f, Defense = 1f };
+        strategy.Stations.Add(station);
+
+        MapSelectionInfo? info = MapSelectionInfo.BuildSectorInfo(world, sector, strategy);
+        Assert.NotNull(info);
+        Assert.Equal(100, info!.Control.Sum(c => c.Percent));
+        Assert.True(info.Control.First(c => c.FactionId == 1).Percent > info.Control.First(c => c.FactionId == 0).Percent);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescSectorControlled", info.Description.Key);
+        MapInfoPointEntry entry = info.Points.First(p => p.Id == point.Id);
+        Assert.Equal(2, entry.FactionId);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "Faction2", entry.FactionKey);
+
+        MapSelectionInfo? pointInfo = MapSelectionInfo.BuildPointInfo(world, point, strategy);
+        Assert.NotNull(pointInfo);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "DescPointEnemy", pointInfo!.Description.Key);
+        Assert.Contains(pointInfo.Description.Args!, a => a.EndsWith(MapSelectionInfo.KeyPrefix + "Faction2", StringComparison.Ordinal));
+
+        // Destroyed station: the point is neutral until rebuilt.
+        station.DestroyedAtTick = 5;
+        MapSelectionInfo? destroyed = MapSelectionInfo.BuildSectorInfo(world, sector, strategy);
+        Assert.Equal(-1, destroyed!.Points.First(p => p.Id == point.Id).FactionId);
+        Assert.Equal(MapSelectionInfo.KeyPrefix + "FactionNeutral", destroyed.Points.First(p => p.Id == point.Id).FactionKey);
     }
 
     [Fact]

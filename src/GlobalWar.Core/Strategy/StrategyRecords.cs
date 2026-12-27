@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Factions;
+using GlobalWar.Core.War;
 
 namespace GlobalWar.Core.Strategy;
 
@@ -57,7 +59,16 @@ public enum StrategyEventKind
     FleetDestroyed = 2,
     ConvoyRaided = 3,
     ShipLost = 4,
-    StationResupplied = 5
+    StationResupplied = 5,
+    StationDestroyed = 6,
+    StationBuilt = 7,
+    StationCaptured = 8,
+    SectorCaptured = 9,
+    SectorResettled = 10,
+    Capitulation = 11,
+    MotherShipLost = 12,
+    PlayerThreat = 13,
+    PlayerAction = 14
 }
 
 public sealed class ShipRecord
@@ -94,6 +105,10 @@ public sealed class StationRecord
     public float Health { get; set; } = 1f;
     public SortedDictionary<string, float> Inventory { get; set; } = new SortedDictionary<string, float>(System.StringComparer.Ordinal);
     public long LastProductionTick { get; set; }
+    /// <summary>Station defense rating; destroyed stations are rebuilt with a higher defense (Q174.3).</summary>
+    public float Defense { get; set; } = StrategyTuning.DefaultStationDefense;
+    /// <summary>Tick the station was destroyed (0 = alive); rebuilt after StrategyTuning.StationRebuildTicks.</summary>
+    public long DestroyedAtTick { get; set; }
 }
 
 public sealed class FleetRecord
@@ -112,6 +127,12 @@ public sealed class FleetRecord
     public long NextBattleTick { get; set; }
     /// <summary>Last tick a StationResupplied event was emitted for this fleet (rate limit).</summary>
     public long LastResupplyEventTick { get; set; }
+    /// <summary>Stage 6: station id this fleet is attacking (0 = not a station siege order).</summary>
+    public int TargetStationId { get; set; }
+    /// <summary>Stage 6: fleet is hunting the player (O-10, player power above threshold).</summary>
+    public bool HuntPlayer { get; set; }
+    /// <summary>Stage 6: tick of the last StrategicAI order assignment.</summary>
+    public long LastOrderTick { get; set; }
 }
 
 public sealed class ConvoyRecord
@@ -137,6 +158,14 @@ public sealed class SectorState
     public int OwnerFactionId { get; set; } = -1;
     public long LastBattleTick { get; set; }
     public int BattleCount { get; set; }
+    /// <summary>Stage 6: coalition A control share in the sector (0..100).</summary>
+    public float ControlA { get; set; }
+    /// <summary>Stage 6: coalition B control share in the sector (0..100).</summary>
+    public float ControlB { get; set; }
+    /// <summary>Stage 6: consecutive ticks the sector has been 100% under one coalition (Q177).</summary>
+    public int FullControlTicks { get; set; }
+    /// <summary>Stage 6: tick of the last owner change.</summary>
+    public long OwnerSinceTick { get; set; }
 }
 
 public sealed class StrategyEvent
@@ -166,4 +195,9 @@ public sealed class StrategyState
     public int NextConvoyId { get; set; }
     public int NextStationId { get; set; }
     public int NextShipId { get; set; }
+    /// <summary>Stage 6: team-wide reputation toward factions (O-5) and stage 6 tuning.</summary>
+    public FactionState Factions { get; set; } = FactionState.CreateInitial();
+    public StrategyTuning Tuning { get; set; } = new StrategyTuning();
+    /// <summary>Stage 6: capitulation, mother-ship losses, news feed and war statistics.</summary>
+    public WarState War { get; set; } = new WarState();
 }

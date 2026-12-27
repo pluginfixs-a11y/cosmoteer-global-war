@@ -79,6 +79,8 @@ GlobalWar
 		Faction1 = "Коалиция B"
 		Faction2 = "Пираты"
 		Faction3 = "Торговцы"
+		Faction4 = "Добывающие компании"
+		Faction5 = "Наёмники"
 		FactionNeutral = "Нейтралитет"
 		KindStation = "Станция"
 		KindBase = "База"
@@ -129,6 +131,15 @@ GlobalWar
 		EventConvoyRaided = "Конвой разграблен ({0}, тик {1})"
 		EventShipLost = "Корабль потерян ({0}, тик {1})"
 		EventStationResupplied = "Станция снабжена ({0}, тик {1})"
+		EventStationDestroyed = "Станция уничтожена ({0}, тик {2})"
+		EventStationBuilt = "Станция построена ({0}, тик {2})"
+		EventStationCaptured = "Станция захвачена: {0} против {1} (тик {2})"
+		EventSectorCaptured = "Сектор перешёл к {0} (был {1}, тик {2})"
+		EventSectorResettled = "Сектор переселен: {0}, доля {1} (тик {2})"
+		EventCapitulation = "Капитуляция: {0} сдался, победитель {1} (тик {2})"
+		EventMotherShipLost = "Материнский корабль потерян ({0}, тик {2})"
+		EventPlayerThreat = "Игрок помечен приоритетной целью ({0}, тик {2})"
+		EventPlayerAction = "Действие игрока ({0}, тик {2})"
 	}
 	
 	Settings

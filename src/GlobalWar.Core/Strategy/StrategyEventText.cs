@@ -48,6 +48,17 @@ public static class StrategyEventText
             case StrategyEventKind.BattlePendingReal:
                 return string.Format(CultureInfo.InvariantCulture, template,
                     factionName(ev.FactionA), factionName(ev.FactionB), tick);
+            case StrategyEventKind.StationDestroyed:
+            case StrategyEventKind.StationBuilt:
+            case StrategyEventKind.StationCaptured:
+            case StrategyEventKind.SectorCaptured:
+            case StrategyEventKind.SectorResettled:
+            case StrategyEventKind.Capitulation:
+            case StrategyEventKind.MotherShipLost:
+            case StrategyEventKind.PlayerThreat:
+            case StrategyEventKind.PlayerAction:
+                return string.Format(CultureInfo.InvariantCulture, template,
+                    factionName(ev.FactionA), factionName(ev.FactionB), tick);
             default:
                 return string.Format(CultureInfo.InvariantCulture, template,
                     factionName(ev.FactionA), tick);

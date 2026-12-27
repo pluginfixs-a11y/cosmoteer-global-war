@@ -1,0 +1,43 @@
+using GlobalWar.Core.World;
+
+namespace GlobalWar.Core.Strategy;
+
+/// <summary>Stage 6b: strategic power of a local player asset used by the O-10 reaction threshold.</summary>
+public sealed class PlayerAssetInfo
+{
+    public WorldVector2 Position { get; init; }
+    public float Power { get; init; }
+}
+
+/// <summary>
+/// Stage 6 balance/tuning stored inside the strategy state (persisted, deterministic, validated).
+/// Owner decision O-7: a side capitulates after staying below 40% control for 2 hours (7200 s);
+/// mother-ship loss costs 15% control and is not a defeat (Q37).
+/// Q177: no sector stays 100% under one faction longer than FullControlResettleTicks (2 hours).
+/// Q174.3: a destroyed station is rebuilt by its owner after ~3 hours with better defense.
+/// </summary>
+public sealed class StrategyTuning
+{
+    public float CapitulationControlShare { get; set; } = 0.40f;
+    public int CapitulationHoldTicks { get; set; } = 7200;
+    /// <summary>Stage 6 DoD: capitulation cannot happen before 20% of a 50h campaign (10h = 36000 ticks).</summary>
+    public int MinCapitulationTick { get; set; } = 36000;
+    public float MotherShipLossPenalty { get; set; } = 0.15f;
+    public int FullControlResettleTicks { get; set; } = 7200;
+    public float ResettlementMinorShare { get; set; } = 25f;
+    public int StationRebuildTicks { get; set; } = 10800;
+    public float StationRebuildDefenseBonus { get; set; } = 0.5f;
+    /// <summary>Cap for station defense so repeated destruction/rebuild cycles stay siege-able.</summary>
+    public float MaxStationDefense { get; set; } = 3f;
+    public float StationCaptureHealth { get; set; } = 0.35f;
+    public float StationSiegeDamagePerPower { get; set; } = 0.002f;
+    public float BattleControlShift { get; set; } = 10f;
+    public float PlayerBattleAidControlShift { get; set; } = 8f;
+    public float StationCaptureControlShift { get; set; } = 15f;
+    public float PirateRaidControlShift { get; set; } = 5f;
+    public float OwnerControlThreshold { get; set; } = 60f;
+    public float PlayerThreatThresholdPower { get; set; } = 10f;
+    public int PlayerThreatCooldownTicks { get; set; } = 1800;
+
+    public const float DefaultStationDefense = 1f;
+}

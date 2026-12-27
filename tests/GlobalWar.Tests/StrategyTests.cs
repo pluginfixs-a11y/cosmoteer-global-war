@@ -251,6 +251,17 @@ public class StrategyTests
             int j = rng.NextInt(0, i + 1);
             (shuffled.Convoys[i], shuffled.Convoys[j]) = (shuffled.Convoys[j], shuffled.Convoys[i]);
         }
+        // Stage 6 also iterates stations and sectors (rebuild events, resettlement): shuffle them too.
+        for (int i = shuffled.Stations.Count - 1; i > 0; i--)
+        {
+            int j = rng.NextInt(0, i + 1);
+            (shuffled.Stations[i], shuffled.Stations[j]) = (shuffled.Stations[j], shuffled.Stations[i]);
+        }
+        for (int i = shuffled.Sectors.Count - 1; i > 0; i--)
+        {
+            int j = rng.NextInt(0, i + 1);
+            (shuffled.Sectors[i], shuffled.Sectors[j]) = (shuffled.Sectors[j], shuffled.Sectors[i]);
+        }
         StrategyTickContext ctx = Context();
         for (int i = 0; i < 120; i++)
         {
@@ -269,7 +280,12 @@ public class StrategyTests
         copy.Fleets.Sort((x, y) => x.Id.CompareTo(y.Id));
         copy.Convoys.Sort((x, y) => x.Id.CompareTo(y.Id));
         copy.Stations.Sort((x, y) => x.Id.CompareTo(y.Id));
+        copy.Sectors.Sort((x, y) => x.Q != y.Q ? x.Q.CompareTo(y.Q) : x.R.CompareTo(y.R));
         copy.Events.Sort((x, y) => x.Id.CompareTo(y.Id));
+        if (copy.War != null)
+        {
+            copy.War.News.Sort((x, y) => x.Id.CompareTo(y.Id));
+        }
         return StrategyHash.Compute(copy);
     }
 
@@ -630,7 +646,8 @@ public class StrategyTests
     {
         HexCoord hex = HexSectors.WorldToHex(new WorldVector2(600f, 0f), HexSectors.HexRadiusMetersFor(Radius));
 
-        // Pirate winner: ownership stays unchanged (coalition A keeps the sector).
+        // Stage 6c: ownership follows sector control with the 60% threshold. A pirate winner only
+        // raids control (-5) and never flips ownership.
         var state = new StrategyState { Version = 1, Seed = Seed };
         FleetRecord weak = AddFleet(state, 1, 0, new WorldVector2(0f, 0f));
         weak.Ships[0].HealthFraction = 0.2f;
@@ -651,22 +668,51 @@ public class StrategyTests
                 Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal)
             });
         }
-        state.Sectors.Add(new SectorState { Q = hex.Q, R = hex.R, OwnerFactionId = 0, BattleCount = 0 });
+        state.Sectors.Add(new SectorState { Q = hex.Q, R = hex.R, OwnerFactionId = 0, ControlA = 100f, ControlB = 0f, BattleCount = 0 });
         StrategySim.Tick(state, Context());
         Assert.Contains(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
         Assert.Equal(1, state.Sectors[0].BattleCount);
         Assert.Equal(0, state.Sectors[0].OwnerFactionId);
+        Assert.Equal(95f, state.Sectors[0].ControlA);
+        Assert.Equal(0f, state.Sectors[0].ControlB);
 
-        // Coalition B winner: ownership flips to the winning coalition.
+        // Coalition B winner: one victory moves control by 10 (100/0 -> 90/10), owner stays A.
         var flip = new StrategyState { Version = 1, Seed = Seed };
         FleetRecord winner = AddFleet(flip, 1, 1, new WorldVector2(0f, 0f));
         FleetRecord loser = AddFleet(flip, 2, 0, new WorldVector2(1200f, 0f));
         loser.Ships[0].HealthFraction = 0.05f;
-        flip.Sectors.Add(new SectorState { Q = hex.Q, R = hex.R, OwnerFactionId = 0, BattleCount = 0 });
+        flip.Sectors.Add(new SectorState { Q = hex.Q, R = hex.R, OwnerFactionId = 0, ControlA = 100f, ControlB = 0f, BattleCount = 0 });
         StrategySim.Tick(flip, Context());
         Assert.Contains(flip.Events, e => e.Kind == StrategyEventKind.BattleResolved);
         Assert.Equal(1, flip.Sectors[0].BattleCount);
-        Assert.Equal(1, flip.Sectors[0].OwnerFactionId);
+        Assert.Equal(0, flip.Sectors[0].OwnerFactionId);
+        Assert.Equal(90f, flip.Sectors[0].ControlA);
+        Assert.Equal(10f, flip.Sectors[0].ControlB);
+
+        // When control reaches 60% for B (55/45 -> B wins -> 45/55 still A; 40/60 -> B), ownership flips
+        // at the threshold and emits SectorCaptured.
+        var threshold = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord bWinner = AddFleet(threshold, 1, 1, new WorldVector2(0f, 0f));
+        FleetRecord aLoser = AddFleet(threshold, 2, 0, new WorldVector2(1200f, 0f));
+        aLoser.Ships[0].HealthFraction = 0.05f;
+        threshold.Sectors.Add(new SectorState { Q = hex.Q, R = hex.R, OwnerFactionId = 0, ControlA = 60f, ControlB = 40f, BattleCount = 0 });
+        StrategySim.Tick(threshold, Context());
+        Assert.Equal(-1, threshold.Sectors[0].OwnerFactionId);
+        Assert.Equal(50f, threshold.Sectors[0].ControlA);
+        Assert.Equal(50f, threshold.Sectors[0].ControlB);
+        Assert.Equal(0, threshold.Sectors[0].FullControlTicks);
+        Assert.Contains(threshold.Events, e => e.Kind == StrategyEventKind.SectorCaptured && e.FactionA == -1 && e.FactionB == 0);
+
+        var flip2 = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord bWinner2 = AddFleet(flip2, 1, 1, new WorldVector2(0f, 0f));
+        FleetRecord aLoser2 = AddFleet(flip2, 2, 0, new WorldVector2(1200f, 0f));
+        aLoser2.Ships[0].HealthFraction = 0.05f;
+        flip2.Sectors.Add(new SectorState { Q = hex.Q, R = hex.R, OwnerFactionId = 0, ControlA = 50f, ControlB = 50f, BattleCount = 0 });
+        StrategySim.Tick(flip2, Context());
+        Assert.Equal(1, flip2.Sectors[0].OwnerFactionId);
+        Assert.Equal(40f, flip2.Sectors[0].ControlA);
+        Assert.Equal(60f, flip2.Sectors[0].ControlB);
+        Assert.Contains(flip2.Events, e => e.Kind == StrategyEventKind.SectorCaptured);
     }
 
     [Fact]

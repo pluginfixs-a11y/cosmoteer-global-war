@@ -733,7 +733,9 @@ internal sealed class RadarRuntime
         if (playerIndex == 0 || playerIndex == StrategyFactions.ImperiumMilitary || playerIndex == StrategyFactions.ImperiumCivilian) return StrategyFactions.CoalitionA;
         if (playerIndex == StrategyFactions.CabalMilitary || playerIndex == StrategyFactions.CabalCivilian) return StrategyFactions.CoalitionB;
         if (playerIndex == StrategyFactions.Barbarian) return StrategyFactions.Pirates;
-        if (playerIndex == StrategyFactions.MonolithCivilian) return StrategyFactions.Traders;
+        if (playerIndex == StrategyFactions.MonolithCivilian || playerIndex == GlobalWar.Core.Factions.FactionModel.MonolithMilitary) return StrategyFactions.Traders;
+        if (playerIndex == StrategyFactions.IoMilitary || playerIndex == StrategyFactions.IoCivilian) return StrategyFactions.MiningCompanies;
+        if (playerIndex == StrategyFactions.FringeMilitary || playerIndex == StrategyFactions.FringeCivilian) return StrategyFactions.Mercenaries;
         return StrategyFactions.Neutral;
     }
 

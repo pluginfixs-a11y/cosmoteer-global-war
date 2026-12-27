@@ -86,9 +86,16 @@ public static class MapDescriptions
 
     public static MapDescription ForPoint(WorldModel world, StrategicPoint point)
     {
+        if (point == null) throw new ArgumentNullException(nameof(point));
+        return ForPoint(world, point, point.FactionId);
+    }
+
+    /// <summary>Point description with an explicit current owner (stage 6: station ownership changes in strategy).</summary>
+    public static MapDescription ForPoint(WorldModel world, StrategicPoint point, int factionId)
+    {
         if (world == null) throw new ArgumentNullException(nameof(world));
         if (point == null) throw new ArgumentNullException(nameof(point));
-        FactionRelation relation = Relation(world.PlayerFactionId, point.FactionId);
+        FactionRelation relation = Relation(world.PlayerFactionId, factionId);
         string keyPointSuffix = point.IsKeyPoint ? MapDescription.AsKey(P + "DescKeyPointSuffix") : "";
         string kind = MapDescription.AsKey(MapSelectionInfo.KindKey(point.Kind));
         var description = new MapDescription();
@@ -100,7 +107,7 @@ public static class MapDescriptions
                 break;
             case FactionRelation.Other:
                 description.Key = P + "DescPointEnemy";
-                description.Args = new[] { kind, MapDescription.AsKey(MapSelectionInfo.FactionKey(point.FactionId)), keyPointSuffix };
+                description.Args = new[] { kind, MapDescription.AsKey(MapSelectionInfo.FactionKey(factionId)), keyPointSuffix };
                 break;
             default:
                 description.Key = P + "DescPointNeutral";

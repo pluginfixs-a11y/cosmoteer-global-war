@@ -6,7 +6,10 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
+using GlobalWar.Core.Territory;
+using GlobalWar.Core.War;
 using GlobalWar.Core.World;
 
 namespace GlobalWar.SimHarness;
@@ -83,6 +86,14 @@ internal static class Program
         long battles = 0;
         long pending = 0;
         long eventsTotal = 0;
+        long stationsBuilt = 0;
+        long stationsDestroyed = 0;
+        long stationsCaptured = 0;
+        long sectorCaptures = 0;
+        long resettles = 0;
+        long capitulations = 0;
+        long playerThreat = 0;
+        long playerActions = 0;
         long bucketBattlesCur = 0;
         long bucketPendingCur = 0;
         long bucketEventsCur = 0;
@@ -115,6 +126,14 @@ internal static class Program
                     bucketEventsCur++;
                     if (ev.Kind == StrategyEventKind.BattleResolved) { battles++; bucketBattlesCur++; }
                     else if (ev.Kind == StrategyEventKind.BattlePendingReal) { pending++; bucketPendingCur++; }
+                    else if (ev.Kind == StrategyEventKind.StationBuilt) stationsBuilt++;
+                    else if (ev.Kind == StrategyEventKind.StationDestroyed) stationsDestroyed++;
+                    else if (ev.Kind == StrategyEventKind.StationCaptured) stationsCaptured++;
+                    else if (ev.Kind == StrategyEventKind.SectorCaptured) sectorCaptures++;
+                    else if (ev.Kind == StrategyEventKind.SectorResettled) resettles++;
+                    else if (ev.Kind == StrategyEventKind.Capitulation) capitulations++;
+                    else if (ev.Kind == StrategyEventKind.PlayerThreat) playerThreat++;
+                    else if (ev.Kind == StrategyEventKind.PlayerAction) playerActions++;
                 }
             }
 
@@ -164,13 +183,26 @@ internal static class Program
         double per1000Avg = records > 0 ? avg * 1000.0 / records : 0;
         double per1000P99 = records > 0 ? p99 * 1000.0 / records : 0;
         string hash = StrategyHash.Compute(state);
+        WarState? war = state.War;
+        long capitulationTick = war != null ? war.CapitulatedTick : 0;
+        int winner = war != null ? war.WinnerFactionId : -1;
+        int newsCount = war != null && war.News != null ? war.News.Count : 0;
+        long lastNewsId = war != null ? war.LastNewsId : 0;
+        int maxFullControlTicks = war != null && war.Stats != null ? war.Stats.MaxFullControlTicks : 0;
+        int fronts = 0;
+        for (int i = 0; i < state.Sectors.Count; i++) if (TerritoryState.IsFront(state.Sectors[i])) fronts++;
+        float shareA = WarSystem.ControlShare(state, FactionModel.CoalitionA);
+        float shareB = WarSystem.ControlShare(state, FactionModel.CoalitionB);
+        bool capA = war != null && war.CoalitionACapitulated;
+        bool capB = war != null && war.CoalitionBCapitulated;
 
         string line = string.Format(
             CultureInfo.InvariantCulture,
-            "SIM hours={0:0.##} ticks={1} recordsStart={2} records={3} fleets={4} convoys={5} stations={6} ships={7} battles={8} pending={9} events={10} lostFleets={11} lostConvoys={12} negative={13} nan={14} outside={15} invariants={16} tickAvgMs={17:0.0000} tickP50Ms={18:0.0000} tickP99Ms={19:0.0000} tickMaxMs={20:0.0000} per1000AvgMs={21:0.0000} per1000P99Ms={22:0.0000} stateHash={23}",
+            "SIM hours={0:0.##} ticks={1} recordsStart={2} records={3} fleets={4} convoys={5} stations={6} ships={7} battles={8} pending={9} events={10} lostFleets={11} lostConvoys={12} negative={13} nan={14} outside={15} invariants={16} tickAvgMs={17:0.0000} tickP50Ms={18:0.0000} tickP99Ms={19:0.0000} tickMaxMs={20:0.0000} per1000AvgMs={21:0.0000} per1000P99Ms={22:0.0000} stationBuilt={24} stationDestroyed={25} stationCaptured={26} sectorCaptures={27} resettles={28} capitulations={29} capitulationTick={30} winner={31} news={32} lastNewsId={33} maxFullControlTicks={34} fronts={35} shareA={36:0.000} shareB={37:0.000} capitulatedA={38} capitulatedB={39} playerThreat={40} playerActions={41} stateHash={23}",
             hours, totalTicks, recordsAtStart, records, state.Fleets.Count, state.Convoys.Count, state.Stations.Count, state.Fleets.Sum(f => f.Ships.Count) + state.Convoys.Sum(c => c.Ships.Count),
             battles, pending, eventsTotal, lostFleetsFinal, lostConvoysFinal,
-            negative ? 1 : 0, nan ? 1 : 0, outside ? 1 : 0, invariants ? 1 : 0, avg, p50, p99, max, per1000Avg, per1000P99, hash);
+            negative ? 1 : 0, nan ? 1 : 0, outside ? 1 : 0, invariants ? 1 : 0, avg, p50, p99, max, per1000Avg, per1000P99, hash,
+            stationsBuilt, stationsDestroyed, stationsCaptured, sectorCaptures, resettles, capitulations, capitulationTick, winner, newsCount, lastNewsId, maxFullControlTicks, fronts, shareA, shareB, capA ? 1 : 0, capB ? 1 : 0, playerThreat, playerActions);
         Console.WriteLine(line);
         if (determinism)
         {
@@ -226,6 +258,24 @@ internal static class Program
                 ["per1000AvgMs"] = per1000Avg,
                 ["per1000P99Ms"] = per1000P99,
                 ["stateHash"] = hash,
+                ["stationBuilt"] = stationsBuilt,
+                ["stationDestroyed"] = stationsDestroyed,
+                ["stationCaptured"] = stationsCaptured,
+                ["sectorCaptures"] = sectorCaptures,
+                ["resettles"] = resettles,
+                ["capitulations"] = capitulations,
+                ["capitulationTick"] = capitulationTick,
+                ["winner"] = winner,
+                ["news"] = newsCount,
+                ["lastNewsId"] = lastNewsId,
+                ["maxFullControlTicks"] = maxFullControlTicks,
+                ["fronts"] = fronts,
+                ["shareA"] = shareA,
+                ["shareB"] = shareB,
+                ["capitulatedA"] = capA,
+                ["capitulatedB"] = capB,
+                ["playerThreat"] = playerThreat,
+                ["playerActions"] = playerActions,
                 ["bucketMinutes"] = bucketMinutes,
                 ["bucketBattles"] = bucketBattles,
                 ["bucketPending"] = bucketPending,
@@ -337,12 +387,17 @@ internal static class Program
         int prevFleetId = int.MinValue;
         var fleetIds = state.PendingPairs.Count > 0 ? new HashSet<int>() : null;
         var convoyIds = state.PendingPairs.Count > 0 ? new HashSet<int>() : null;
+        var stationRefs = new HashSet<int>();
+        for (int i = 0; i < state.Stations.Count; i++) stationRefs.Add(state.Stations[i].Id);
         foreach (FleetRecord fleet in state.Fleets)
         {
             if (fleet.Id <= prevFleetId || fleet.Ships.Count == 0 || fleet.NextBattleTick < 0) invariants = true;
             prevFleetId = fleet.Id;
             if (fleet.Id > maxFleetId) maxFleetId = fleet.Id;
             fleetIds?.Add(fleet.Id);
+            if (fleet.TargetStationId < 0 || fleet.LastOrderTick < 0) invariants = true;
+            if (fleet.TargetStationId > 0 && !stationRefs.Contains(fleet.TargetStationId)) invariants = true;
+            if (!FactionModel.IsKnown(fleet.FactionId)) invariants = true;
             if (float.IsNaN(fleet.Position.X) || float.IsNaN(fleet.Position.Y) || fleet.Position.Length > maxR) outside = true;
             if (fleet.TargetPosition.HasValue)
             {
@@ -388,6 +443,9 @@ internal static class Program
             prevStationId = station.Id;
             if (station.Id > maxStationId) maxStationId = station.Id;
             CheckValue(station.Health, ref negative, ref nan);
+            if (float.IsNaN(station.Defense) || float.IsInfinity(station.Defense) || station.Defense <= 0f) invariants = true;
+            if (station.DestroyedAtTick < 0 || (station.DestroyedAtTick > 0 && station.Health > 0f)) invariants = true;
+            if (!FactionModel.IsKnown(station.FactionId)) invariants = true;
             if (float.IsNaN(station.Position.X) || float.IsNaN(station.Position.Y) || station.Position.Length > maxR) outside = true;
             foreach (float v in station.Inventory.Values) CheckValue(v, ref negative, ref nan);
         }
@@ -406,6 +464,43 @@ internal static class Program
             if (ev.Id > maxEventId) maxEventId = ev.Id;
         }
         if (state.LastEventId != maxEventId) invariants = true;
+
+        // Stage 6 invariants: control/owner consistency, reputation bounds, war/news, tuning.
+        if (state.Tuning == null || state.War == null || state.War.Stats == null || state.War.News == null || state.Factions == null || state.Factions.Reputation == null)
+        {
+            invariants = true;
+        }
+        else
+        {
+            StrategyTuning tuning = state.Tuning;
+            if (state.War.Stats.MaxFullControlTicks > tuning.FullControlResettleTicks) invariants = true;
+            if (state.War.WinnerFactionId != -1 && state.War.CapitulatedTick < tuning.MinCapitulationTick) invariants = true;
+            if (state.War.WinnerFactionId != -1 && state.War.Stats.Capitulations != 1) invariants = true;
+            if (state.War.WinnerFactionId == -1 && state.War.Stats.Capitulations != 0) invariants = true;
+            if (state.War.News.Count > WarState.NewsCapacity) invariants = true;
+            long prevNewsId = 0;
+            long maxNewsId = 0;
+            for (int i = 0; i < state.War.News.Count; i++)
+            {
+                WarNews news = state.War.News[i];
+                if (news == null || news.Id <= prevNewsId || news.Tick < 0) { invariants = true; continue; }
+                prevNewsId = news.Id;
+                if (news.Id > maxNewsId) maxNewsId = news.Id;
+            }
+            if (state.War.LastNewsId < maxNewsId) invariants = true;
+            foreach (KeyValuePair<int, float> kv in state.Factions.Reputation)
+            {
+                if (!FactionModel.IsKnown(kv.Key) || float.IsNaN(kv.Value) || float.IsInfinity(kv.Value) || kv.Value < FactionModel.ReputationMin || kv.Value > FactionModel.ReputationMax) invariants = true;
+            }
+            for (int i = 0; i < state.Sectors.Count; i++)
+            {
+                SectorState sector = state.Sectors[i];
+                if (float.IsNaN(sector.ControlA) || float.IsNaN(sector.ControlB) || sector.ControlA < 0f || sector.ControlA > 100f || sector.ControlB < 0f || sector.ControlB > 100f || sector.ControlA + sector.ControlB > 100.5f) invariants = true;
+                if (sector.FullControlTicks < 0 || sector.OwnerSinceTick < 0) invariants = true;
+                if (sector.OwnerFactionId != -1 && sector.OwnerFactionId != 0 && sector.OwnerFactionId != 1) invariants = true;
+                else if (!float.IsNaN(sector.ControlA) && !float.IsNaN(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) invariants = true;
+            }
+        }
         string? prevPair = null;
         for (int i = 0; i < state.PendingPairs.Count; i++)
         {

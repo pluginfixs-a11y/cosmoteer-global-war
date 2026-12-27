@@ -2,6 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using GlobalWar.Core.AI;
+using GlobalWar.Core.Factions;
+using GlobalWar.Core.Territory;
+using GlobalWar.Core.War;
 using GlobalWar.Core.World;
 
 namespace GlobalWar.Core.Strategy;
@@ -12,6 +16,8 @@ public sealed class StrategyTickContext
     public List<WorldVector2> PlayerAnchors { get; init; } = new List<WorldVector2>();
     public float MaterializeRadius { get; init; } = StrategyConstants.MaterializeRadiusMeters;
     public float DematerializeRadius { get; init; } = StrategyConstants.DematerializeRadiusMeters;
+    /// <summary>Stage 6b (O-10): local player fleets/ships with strategic power; empty in SimHarness.</summary>
+    public List<PlayerAssetInfo> PlayerAssets { get; init; } = new List<PlayerAssetInfo>();
 }
 
 public static class StrategyConstants
@@ -64,14 +70,14 @@ public static class StrategySim
         float maxR = world.RadiusMeters * MaxPositionFraction;
         state.Tick++;
         long tick = state.Tick;
+        WarSystem.Initialize(state);
 
         var stations = new Dictionary<int, StationRecord>();
         for (int i = 0; i < state.Stations.Count; i++)
         {
-            StationRecord station = state.Stations[i];
-            stations[station.Id] = station;
-            ProduceStation(station, tick);
+            stations[state.Stations[i].Id] = state.Stations[i];
         }
+        TickStations(state, stations, tick);
 
         var fields = new Dictionary<int, AsteroidFieldRecord>();
         for (int i = 0; i < world.AsteroidFields.Count; i++)
@@ -79,10 +85,14 @@ public static class StrategySim
             fields[world.AsteroidFields[i].Id] = world.AsteroidFields[i];
         }
 
+        StrategicAI.Tick(state, ctx, stations, maxR, tick);
         TickFleets(state, ctx, stations, maxR, tick);
         TickConvoys(state, ctx, stations, fields, maxR, tick);
 
         TickContacts(state, ctx, stations, tick, maxR);
+        TickStationSieges(state, ctx, stations, tick);
+        TerritoryState.Tick(state, world, tick);
+        WarSystem.Tick(state, world, tick);
 
         // Drop any fleet/convoy whose ships were all lost (order independent: sort by id first).
         var destroyedFleets = new List<FleetRecord>();
@@ -121,6 +131,45 @@ public static class StrategySim
         }
     }
 
+    private static void TickStations(StrategyState state, Dictionary<int, StationRecord> stations, long tick)
+    {
+        StrategyTuning tuning = state.Tuning ?? new StrategyTuning();
+        // Deterministic order by station id: rebuild events/news must not depend on list order.
+        var ordered = new List<StationRecord>(state.Stations);
+        ordered.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            StationRecord station = ordered[i];
+            if (station.DestroyedAtTick > 0)
+            {
+                if (tick - station.DestroyedAtTick >= tuning.StationRebuildTicks)
+                {
+                    station.DestroyedAtTick = 0;
+                    station.Health = 1f;
+                    station.Defense = MathF.Min(tuning.MaxStationDefense, station.Defense + tuning.StationRebuildDefenseBonus);
+                    station.Inventory = StrategyInitializer.NewStationInventory();
+                    station.LastProductionTick = tick;
+                    string summary = "station-built station=" + station.Id + " faction=" + station.FactionId + " defense=" + station.Defense.ToString("0.0", CultureInfo.InvariantCulture) + " tick=" + tick;
+                    AddEventAt(state, tick, StrategyEventKind.StationBuilt, station.FactionId, -1, station.Position, summary);
+                    WarSystem.AddNewsAt(state, tick, WarNewsKind.StationBuilt, station.FactionId, -1, station.Position, summary);
+                    WarState war = state.War ??= new WarState();
+                    war.Stats ??= new WarStats();
+                    war.Stats.StationsBuilt++;
+                }
+                continue;
+            }
+            ProduceStation(station, tick);
+        }
+    }
+
+    private static void ResetOrder(FleetRecord fleet)
+    {
+        fleet.State = FleetState.Patrol;
+        fleet.TargetPosition = null;
+        fleet.TargetStationId = 0;
+        fleet.HuntPlayer = false;
+    }
+
     private static void ProduceStation(StationRecord station, long tick)
     {
         station.LastProductionTick = tick;
@@ -141,19 +190,30 @@ public static class StrategySim
     private static void TickFleets(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, float maxR, long tick)
     {
         float materializeRadius = ctx.MaterializeRadius;
-        foreach (FleetRecord fleet in state.Fleets)
+        // Deterministic order by fleet id: same-tick resupply/battle events must not depend on list order.
+        var ordered = new List<FleetRecord>(state.Fleets);
+        ordered.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int fi = 0; fi < ordered.Count; fi++)
         {
+            FleetRecord fleet = ordered[fi];
             if (fleet.Ships.Count == 0 || IsPinned(fleet.Ships))
             {
                 continue;
             }
             stations.TryGetValue(fleet.HomeStationId, out StationRecord? home);
+            if (home != null && (home.DestroyedAtTick > 0 || home.FactionId != fleet.FactionId))
+            {
+                // Destroyed or captured home station cannot resupply/repair the fleet; it patrols around PatrolCenter.
+                home = null;
+            }
             WorldVector2 homePos = home != null ? home.Position : fleet.PatrolCenter;
             float speed = FleetSpeed(fleet.Kind);
 
             if (fleet.State == FleetState.Retreat)
             {
                 fleet.TargetPosition = homePos;
+                fleet.TargetStationId = 0;
+                fleet.HuntPlayer = false;
                 bool arrivedHome = MoveToward(fleet.Position, homePos, speed, out WorldVector2 homeNext);
                 fleet.Position = homeNext;
                 if (arrivedHome)
@@ -162,6 +222,30 @@ public static class StrategySim
                     fleet.PatrolCenter = homePos;
                     fleet.TargetPosition = null;
                 }
+            }
+            else if (fleet.State == FleetState.Attack && fleet.TargetStationId != 0)
+            {
+                if (!stations.TryGetValue(fleet.TargetStationId, out StationRecord? targetStation)
+                    || targetStation.DestroyedAtTick > 0
+                    || targetStation.FactionId == fleet.FactionId
+                    || !WarSystem.IsHostile(state, fleet.FactionId, targetStation.FactionId))
+                {
+                    ResetOrder(fleet);
+                }
+                else
+                {
+                    WorldVector2 targetPos = StrategyInitializer.ClampToDisk(targetStation.Position, maxR);
+                    fleet.TargetPosition = targetPos;
+                    MoveToward(fleet.Position, targetPos, speed, out WorldVector2 stationNext);
+                    fleet.Position = stationNext;
+                }
+            }
+            else if (fleet.HuntPlayer && fleet.TargetPosition.HasValue)
+            {
+                WorldVector2 huntTarget = StrategyInitializer.ClampToDisk(fleet.TargetPosition.Value, maxR);
+                fleet.TargetPosition = huntTarget;
+                MoveToward(fleet.Position, huntTarget, speed, out WorldVector2 huntNext);
+                fleet.Position = huntNext;
             }
             else
             {
@@ -210,9 +294,9 @@ public static class StrategySim
                         string.Format(CultureInfo.InvariantCulture, "station-resupplied station={0} fleet={1} tick={2}", home.Id, fleet.Id, tick));
                 }
                 float avgSupplies = ResupplyAndRepair(fleet.Ships);
-                if (avgSupplies < 99f)
+                if (avgSupplies < 99f && fleet.State != FleetState.Attack && !fleet.HuntPlayer)
                 {
-                    // Stay docked until fully supplied.
+                    // Stay docked until fully supplied (an active attack/hunt order is kept until its target changes).
                     fleet.State = FleetState.Patrol;
                     fleet.TargetPosition = null;
                     continue;
@@ -228,14 +312,19 @@ public static class StrategySim
             {
                 fleet.State = FleetState.Retreat;
                 fleet.TargetPosition = homePos;
+                fleet.TargetStationId = 0;
+                fleet.HuntPlayer = false;
             }
         }
     }
 
     private static void TickConvoys(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR, long tick)
     {
-        foreach (ConvoyRecord convoy in state.Convoys)
+        var ordered = new List<ConvoyRecord>(state.Convoys);
+        ordered.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int ci = 0; ci < ordered.Count; ci++)
         {
+            ConvoyRecord convoy = ordered[ci];
             if (convoy.Ships.Count == 0 || IsPinned(convoy.Ships))
             {
                 continue;
@@ -255,6 +344,14 @@ public static class StrategySim
     private static void TickTradeConvoy(ConvoyRecord convoy, Dictionary<int, StationRecord> stations, float maxR)
     {
         if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? from) || !stations.TryGetValue(convoy.ToStationId, out StationRecord? to))
+        {
+            return;
+        }
+        if (from.DestroyedAtTick > 0 || to.DestroyedAtTick > 0)
+        {
+            return;
+        }
+        if (convoy.FactionId != FactionModel.Traders && (from.FactionId != convoy.FactionId || to.FactionId != convoy.FactionId))
         {
             return;
         }
@@ -305,6 +402,10 @@ public static class StrategySim
     private static void TickMiningConvoy(ConvoyRecord convoy, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR)
     {
         if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? home) || !fields.TryGetValue(convoy.FieldId, out AsteroidFieldRecord? field))
+        {
+            return;
+        }
+        if (home.DestroyedAtTick > 0 || home.FactionId != convoy.FactionId)
         {
             return;
         }
@@ -448,7 +549,15 @@ public static class StrategySim
             if (convoy.Ships.Count == 0) continue;
             units.Add(new UnitRef { IsFleet = false, Convoy = convoy, Id = convoy.Id, Faction = convoy.FactionId, Position = convoy.Position });
         }
-        units.Sort((a, b) => a.Id.CompareTo(b.Id));
+        // Fleet and convoy ids are separate namespaces: tie-break by kind (fleets first) so a
+        // fleet and a convoy with the same id never swap depending on list order.
+        units.Sort((a, b) =>
+        {
+            int c = a.Id.CompareTo(b.Id);
+            if (c != 0) return c;
+            if (a.IsFleet == b.IsFleet) return 0;
+            return a.IsFleet ? -1 : 1;
+        });
         if (state.PendingPairs.Count > 0)
         {
             var fleetIdSet = new HashSet<int>();
@@ -508,7 +617,7 @@ public static class StrategySim
                             continue;
                         }
                         UnitRef b = units[j];
-                        if (!StrategyFactions.Hostile(a.Faction, b.Faction))
+                        if (!WarSystem.IsHostile(state, a.Faction, b.Faction))
                         {
                             continue;
                         }
@@ -583,7 +692,9 @@ public static class StrategySim
             if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle; else a.Convoy!.NextBattleTick = nextBattle;
             if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle; else b.Convoy!.NextBattleTick = nextBattle;
             AddEvent(state, StrategyEventKind.BattleResolved, a.Faction, b.Faction, mid, result.Summary);
-            RecordSectorBattle(state, ctx.World, mid, tick, result.Winner);
+            int loserFaction = result.Winner == a.Faction ? b.Faction : a.Faction;
+            TerritoryState.OnBattle(state, ctx.World, mid, tick, result.Winner, loserFaction);
+            WarSystem.RecordBattle(state, tick, result.Winner, loserFaction, mid, result.Summary);
             RetreatIfBroken(a, result.RawPowerA, result.RawPowerB, result.Winner, stations);
             RetreatIfBroken(b, result.RawPowerB, result.RawPowerA, result.Winner, stations);
         }
@@ -620,26 +731,203 @@ public static class StrategySim
         }
     }
 
-    private static void RecordSectorBattle(StrategyState state, WorldModel world, WorldVector2 pos, long tick, int winnerFaction)
+    private static void TickStationSieges(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, long tick)
     {
-        float hexRadius = HexSectors.HexRadiusMetersFor(world.RadiusMeters);
-        HexCoord hex = HexSectors.WorldToHex(pos, hexRadius);
-        for (int i = 0; i < state.Sectors.Count; i++)
+        StrategyTuning tuning = state.Tuning ?? new StrategyTuning();
+        float siegeRange = StrategyConstants.ContactMeters;
+        float siegeRangeSq = siegeRange * siegeRange;
+        // Defender must be within 4 km of the station (half the 8 km contact range); otherwise contact
+        // battles between defender and attacker at the 8 km edges would not resolve while the siege is blocked.
+        float defendRange = StrategyConstants.ContactMeters * 0.5f;
+        float defendRangeSq = defendRange * defendRange;
+        // Deterministic order by fleet id: when a coalition fleet and a pirate fleet besiege the same
+        // station in one tick, the lower id resolves first (documented tie-break, order independent).
+        var ordered = new List<FleetRecord>(state.Fleets);
+        ordered.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int i = 0; i < ordered.Count; i++)
         {
-            SectorState sector = state.Sectors[i];
-            if (sector.Q == hex.Q && sector.R == hex.R)
+            FleetRecord fleet = ordered[i];
+            if (fleet.Ships.Count == 0 || IsPinned(fleet.Ships) || fleet.State != FleetState.Attack || fleet.TargetStationId == 0 || fleet.HuntPlayer)
             {
-                sector.BattleCount++;
-                sector.LastBattleTick = tick;
-                // Only the two coalitions can own sectors; pirates/traders winning a battle count
-                // toward BattleCount/LastBattleTick but never flip sector ownership.
-                if (winnerFaction == StrategyFactions.CoalitionA || winnerFaction == StrategyFactions.CoalitionB)
+                continue;
+            }
+            if (!stations.TryGetValue(fleet.TargetStationId, out StationRecord? station)
+                || station.DestroyedAtTick > 0
+                || station.FactionId == fleet.FactionId
+                || !WarSystem.IsHostile(state, fleet.FactionId, station.FactionId))
+            {
+                ResetOrder(fleet);
+                continue;
+            }
+            if (fleet.Position.DistanceSquaredTo(station.Position) > siegeRangeSq)
+            {
+                continue;
+            }
+            // A defending fleet within contact range prevents the siege this tick (fleets fight in TickContacts).
+            bool defended = false;
+            for (int d = 0; d < state.Fleets.Count; d++)
+            {
+                FleetRecord other = state.Fleets[d];
+                if (other.Id == fleet.Id || other.Ships.Count == 0 || other.FactionId == fleet.FactionId)
                 {
-                    sector.OwnerFactionId = winnerFaction;
+                    continue;
                 }
-                return;
+                if (!WarSystem.IsHostile(state, fleet.FactionId, other.FactionId))
+                {
+                    continue;
+                }
+                if (other.FactionId == station.FactionId && other.Position.DistanceSquaredTo(station.Position) <= defendRangeSq)
+                {
+                    defended = true;
+                    break;
+                }
+            }
+            if (defended)
+            {
+                continue;
+            }
+            float power = AutoBattle.RawStrength(fleet.Ships);
+            if (power <= 0f)
+            {
+                continue;
+            }
+            float damage = power * tuning.StationSiegeDamagePerPower / MathF.Max(0.5f, station.Defense);
+            station.Health = MathF.Max(0f, station.Health - damage);
+            if (fleet.FactionId == FactionModel.Pirates)
+            {
+                if (station.Health <= 0f)
+                {
+                    DestroyStation(state, ctx.World, stations, station, fleet.FactionId, tick);
+                    ResetOrder(fleet);
+                }
+            }
+            else if (fleet.FactionId == FactionModel.CoalitionA || fleet.FactionId == FactionModel.CoalitionB)
+            {
+                if (station.Health <= tuning.StationCaptureHealth)
+                {
+                    CaptureStation(state, ctx.World, station, fleet, tick);
+                    ResetOrder(fleet);
+                }
             }
         }
+    }
+
+    private static void CaptureStation(StrategyState state, WorldModel world, StationRecord station, FleetRecord fleet, long tick)
+    {
+        int oldOwner = station.FactionId;
+        station.FactionId = fleet.FactionId;
+        station.Health = 0.5f;
+        station.DestroyedAtTick = 0;
+        station.LastProductionTick = tick;
+        string summary = "station-captured station=" + station.Id + " from=" + oldOwner + " to=" + fleet.FactionId + " tick=" + tick;
+        AddEvent(state, StrategyEventKind.StationCaptured, fleet.FactionId, oldOwner, station.Position, summary);
+        WarSystem.AddNews(state, WarNewsKind.StationCaptured, fleet.FactionId, oldOwner, station.Position, summary);
+        WarState war = state.War ??= new WarState();
+        war.Stats ??= new WarStats();
+        war.Stats.StationsCaptured++;
+        TerritoryState.OnStationCaptured(state, world, station, oldOwner, fleet.FactionId, tick);
+        RetargetStationReferences(state, station, oldOwner);
+        fleet.HomeStationId = station.Id;
+        fleet.PatrolCenter = station.Position;
+    }
+
+    /// <summary>
+    /// Moves fleet home stations and convoy endpoints that referenced <paramref name="station"/> to the nearest
+    /// other living station of <paramref name="ownerFaction"/>. When the owner has no other living station,
+    /// references stay (fleet patrols around PatrolCenter; convoy pauses) until a station is rebuilt/created.
+    /// </summary>
+    private static void RetargetStationReferences(StrategyState state, StationRecord station, int ownerFaction)
+    {
+        var living = new List<StationRecord>();
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            StationRecord s = state.Stations[i];
+            if (s.Id != station.Id && s.FactionId == ownerFaction && s.DestroyedAtTick == 0)
+            {
+                living.Add(s);
+            }
+        }
+        if (living.Count == 0)
+        {
+            return;
+        }
+        living.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int i = 0; i < state.Fleets.Count; i++)
+        {
+            FleetRecord fleet = state.Fleets[i];
+            if (fleet.HomeStationId == station.Id && fleet.FactionId == ownerFaction)
+            {
+                fleet.HomeStationId = NearestLiving(living, fleet.Position, excludeId: 0).Id;
+                if (fleet.State == FleetState.Retreat)
+                {
+                    fleet.TargetPosition = NearestLiving(living, fleet.Position, excludeId: 0).Position;
+                }
+            }
+        }
+        for (int i = 0; i < state.Convoys.Count; i++)
+        {
+            ConvoyRecord convoy = state.Convoys[i];
+            // Any convoy (including traders) whose endpoint was the lost station is retargeted
+            // to a living station of the station's owner.
+            if (convoy.FromStationId == station.Id)
+            {
+                convoy.FromStationId = NearestLiving(living, convoy.Position, excludeId: 0).Id;
+            }
+            if (convoy.ToStationId == station.Id)
+            {
+                convoy.ToStationId = NearestLiving(living, convoy.Position, excludeId: convoy.FromStationId).Id;
+            }
+        }
+    }
+
+    private static void DestroyStation(StrategyState state, WorldModel world, Dictionary<int, StationRecord> stations, StationRecord station, int byFaction, long tick)
+    {
+        int owner = station.FactionId;
+        station.Health = 0f;
+        station.DestroyedAtTick = tick;
+        string summary = "station-destroyed station=" + station.Id + " owner=" + owner + " by=" + byFaction + " tick=" + tick;
+        AddEvent(state, StrategyEventKind.StationDestroyed, owner, byFaction, station.Position, summary);
+        WarSystem.AddNews(state, WarNewsKind.StationDestroyed, owner, byFaction, station.Position, summary);
+        WarState war = state.War ??= new WarState();
+        war.Stats ??= new WarStats();
+        war.Stats.StationsDestroyed++;
+        TerritoryState.OnStationDestroyed(state, world, station, byFaction, tick);
+
+        // Keep fleet home / convoy endpoint references valid: retarget to the nearest living station of the same faction.
+        RetargetStationReferences(state, station, owner);
+    }
+
+    private static StationRecord NearestLiving(List<StationRecord> living, WorldVector2 pos, int excludeId)
+    {
+        StationRecord? best = null;
+        float bestDist = float.MaxValue;
+        for (int i = 0; i < living.Count; i++)
+        {
+            StationRecord s = living[i];
+            if (s.Id == excludeId) continue;
+            float dist = s.Position.DistanceSquaredTo(pos);
+            if (best == null || dist < bestDist || (dist == bestDist && s.Id < best.Id))
+            {
+                best = s;
+                bestDist = dist;
+            }
+        }
+        return best ?? living[0];
+    }
+
+    /// <summary>O-9: player helps/attacks a faction - shared reputation and sector control change together.</summary>
+    public static void RecordPlayerAction(StrategyState state, WorldModel world, PlayerActionKind action, int factionId, WorldVector2 pos, long tick)
+    {
+        if (state == null) throw new ArgumentNullException(nameof(state));
+        if (world == null) throw new ArgumentNullException(nameof(world));
+        state.Factions ??= FactionState.CreateInitial();
+        WarSystem.Initialize(state);
+        if (tick < 0) tick = state.Tick;
+        FactionModel.ApplyPlayerAction(state.Factions, action, factionId);
+        TerritoryState.OnPlayerAction(state, world, action, factionId, pos, tick);
+        string summary = "player-action kind=" + action + " faction=" + factionId + " tick=" + tick;
+        AddEventAt(state, tick, StrategyEventKind.PlayerAction, factionId, -1, pos, summary);
+        WarSystem.AddNewsAt(state, tick, WarNewsKind.PlayerAction, factionId, -1, pos, summary);
     }
 
     public static bool NotifyShipLost(StrategyState state, int shipRecordId, long tick, WorldVector2 pos)
@@ -687,10 +975,15 @@ public static class StrategySim
 
     public static void AddEvent(StrategyState state, StrategyEventKind kind, int factionA, int factionB, WorldVector2 pos, string summary)
     {
+        AddEventAt(state, state.Tick, kind, factionA, factionB, pos, summary);
+    }
+
+    public static void AddEventAt(StrategyState state, long tick, StrategyEventKind kind, int factionA, int factionB, WorldVector2 pos, string summary)
+    {
         var ev = new StrategyEvent
         {
             Id = ++state.LastEventId,
-            Tick = state.Tick,
+            Tick = tick,
             Kind = kind,
             FactionA = factionA,
             FactionB = factionB,

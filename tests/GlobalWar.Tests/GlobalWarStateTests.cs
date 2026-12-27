@@ -4,7 +4,10 @@ using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
 using GlobalWar;
+using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
+using GlobalWar.Core.Territory;
+using GlobalWar.Core.War;
 using GlobalWar.Core.World;
 using Xunit;
 
@@ -118,7 +121,7 @@ public class GlobalWarStateTests
         v2.Remove("strategy");
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v2.ToJsonString(), out int originalVersion);
         Assert.Equal(2, originalVersion);
-        Assert.Equal(3, loaded.SchemaVersion);
+        Assert.Equal(4, loaded.SchemaVersion);
         Assert.NotNull(loaded.Strategy);
         Assert.True(loaded.WorldSpawned);
         Assert.Contains(loaded.World!.AsteroidFields, f => f.Id == 9001 && f.RadiusMeters == radius);
@@ -135,7 +138,7 @@ public class GlobalWarStateTests
         v2.Remove("strategy");
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v2.ToJsonString(), out int originalVersion);
         Assert.Equal(2, originalVersion);
-        Assert.Equal(3, loaded.SchemaVersion);
+        Assert.Equal(4, loaded.SchemaVersion);
         Assert.True(loaded.WorldSpawned);
         Assert.Equal(originalWorldJson, WorldGenerator.CanonicalJson(loaded.World!));
         Assert.NotNull(loaded.Strategy);
@@ -183,7 +186,7 @@ public class GlobalWarStateTests
             state.Profile.FleetSlots = 4;
 
             string json = GlobalWarStateCodec.Serialize(state);
-            Assert.Contains("\"schemaVersion\": 3", json);
+            Assert.Contains("\"schemaVersion\": 4", json);
             Assert.Contains("\"world\":", json);
             Assert.Contains("\"strategy\":", json);
             Assert.Contains("\"difficulty\": \"hard\"", json);
@@ -336,9 +339,10 @@ public class GlobalWarStateTests
     [Fact]
     public void Production_Migrations_SchemaV3ContainsV1AndV2Steps()
     {
-        Assert.Equal(3, GlobalWarStateCodec.CurrentSchemaVersion);
+        Assert.Equal(4, GlobalWarStateCodec.CurrentSchemaVersion);
         Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(1));
         Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(2));
+        Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(3));
 
         JsonObject v1 = ToNode(NewMain());
         v1["schemaVersion"] = 1;
@@ -347,7 +351,7 @@ public class GlobalWarStateTests
         v1.Remove("strategy");
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v1.ToJsonString(), out int originalVersion);
         Assert.Equal(1, originalVersion);
-        Assert.Equal(3, loaded.SchemaVersion);
+        Assert.Equal(4, loaded.SchemaVersion);
         Assert.Equal(123456789UL, loaded.Seed);
         Assert.Equal(425_000f, loaded.WorldRadiusMeters);
         Assert.NotNull(loaded.World);
@@ -518,5 +522,229 @@ public class GlobalWarStateTests
         copy.Profile.ShipSlots = 4;
         copy.Profile.FleetSlots = 4;
         Assert.Equal(baseline, GlobalWarStateCodec.IntegrityHash(copy));
+    }
+
+    [Fact]
+    public void Codec_MigratesV3ToV4_BackfillsFactionsWarSectorControl()
+    {
+        var state = NewMain();
+        state.WorldSpawned = true;
+        GlobalWarSaveState original = GlobalWarStateCodec.Deserialize(GlobalWarStateCodec.Serialize(state));
+        StrategyState originalStrategy = original.Strategy!;
+        int originalFleets = originalStrategy.Fleets.Count;
+        int originalConvoys = originalStrategy.Convoys.Count;
+        int originalStations = originalStrategy.Stations.Count;
+        long originalLastEventId = originalStrategy.LastEventId;
+        int originalEvents = originalStrategy.Events.Count;
+        long originalTick = originalStrategy.Tick;
+
+        JsonObject v3 = ToNode(state);
+        v3["schemaVersion"] = 3;
+        JsonObject strategy = (JsonObject)v3["strategy"]!;
+        strategy["tick"] = 123;
+        strategy.Remove("factions");
+        strategy["war"] = null;
+        strategy["tuning"] = null;
+        foreach (JsonNode? node in (JsonArray)strategy["stations"]!)
+        {
+            ((JsonObject)node!)["defense"] = null;
+            ((JsonObject)node!)["destroyedAtTick"] = null;
+        }
+        foreach (JsonNode? node in (JsonArray)strategy["fleets"]!)
+        {
+            ((JsonObject)node!)["targetStationId"] = null;
+            ((JsonObject)node!)["huntPlayer"] = null;
+            ((JsonObject)node!)["lastOrderTick"] = null;
+        }
+        int bogus = 0;
+        foreach (JsonNode? node in (JsonArray)strategy["sectors"]!)
+        {
+            var sectorNode = (JsonObject)node!;
+            sectorNode["controlA"] = null;
+            sectorNode["controlB"] = null;
+            sectorNode["fullControlTicks"] = null;
+            sectorNode["ownerSinceTick"] = null;
+            sectorNode["ownerFactionId"] = bogus++ % 2; // deliberately inconsistent with world control
+        }
+
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v3.ToJsonString(), out int originalVersion);
+
+        Assert.Equal(3, originalVersion);
+        Assert.Equal(4, loaded.SchemaVersion);
+        StrategyState s = loaded.Strategy!;
+        Assert.Equal(originalTick + 123, s.Tick);
+        Assert.Equal(originalFleets, s.Fleets.Count);
+        Assert.Equal(originalConvoys, s.Convoys.Count);
+        Assert.Equal(originalStations, s.Stations.Count);
+        Assert.Equal(originalLastEventId, s.LastEventId);
+        Assert.Equal(originalEvents, s.Events.Count);
+        Assert.NotNull(s.Factions);
+        Assert.Equal(6, s.Factions.Reputation.Count);
+        foreach (FactionDefinition def in FactionModel.All)
+        {
+            Assert.Equal(0f, s.Factions.Reputation[def.Id]);
+        }
+        Assert.NotNull(s.Tuning);
+        Assert.Equal(0.40f, s.Tuning.CapitulationControlShare);
+        Assert.NotNull(s.War);
+        Assert.Equal(-1, s.War.WinnerFactionId);
+        Assert.Equal(0, s.War.Stats.Capitulations);
+        Assert.All(s.Stations, st =>
+        {
+            Assert.Equal(1f, st.Defense);
+            Assert.Equal(0, st.DestroyedAtTick);
+        });
+        Assert.All(s.Fleets, f =>
+        {
+            Assert.Equal(0, f.TargetStationId);
+            Assert.False(f.HuntPlayer);
+            Assert.Equal(0, f.LastOrderTick);
+        });
+        // Sector control is backfilled from world.ControlByFaction (TryGetValue, neutral points stay in the denominator)
+        // and the owner is recomputed from control (not the stale v3 owner).
+        var worldSectors = loaded.World!.Sectors.ToDictionary(w => (w.Q, w.R));
+        foreach (SectorState sector in s.Sectors)
+        {
+            HexSectorState ws = worldSectors[(sector.Q, sector.R)];
+            ws.ControlByFaction.TryGetValue(FactionModel.CoalitionA, out float a);
+            ws.ControlByFaction.TryGetValue(FactionModel.CoalitionB, out float b);
+            Assert.Equal(a * 100f, sector.ControlA, 3);
+            Assert.Equal(b * 100f, sector.ControlB, 3);
+            Assert.True(sector.ControlA + sector.ControlB <= 100.01f);
+            Assert.Equal(TerritoryState.ComputeOwner(sector, s.Tuning.OwnerControlThreshold), sector.OwnerFactionId);
+            Assert.Equal(0, sector.FullControlTicks);
+            Assert.Equal(0, sector.OwnerSinceTick);
+        }
+        Assert.Empty(GlobalWarStateRules.ValidateState(loaded));
+        Assert.Contains(loaded.Strategy!.Sectors, sec => sec.OwnerFactionId != -1);
+
+        // A v3 payload with strategy=null is rejected explicitly.
+        JsonObject missing = ToNode(state);
+        missing["schemaVersion"] = 3;
+        missing["strategy"] = null;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(missing.ToJsonString()));
+    }
+
+    [Fact]
+    public void ValidateStrategy_RejectsBrokenStage6Fields()
+    {
+        var state = NewMain();
+        StrategyState s = state.Strategy!;
+        var errors = new List<string>();
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Empty(errors);
+
+        SectorState sector = s.Sectors[0];
+        int savedOwner = sector.OwnerFactionId;
+        float savedA = sector.ControlA;
+        float savedB = sector.ControlB;
+
+        sector.ControlA = 150f;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("controlA invalid"));
+        errors.Clear();
+        sector.ControlA = 100f;
+        sector.ControlB = 50f;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("control sum exceeds 100"));
+        errors.Clear();
+        sector.ControlA = savedA;
+        sector.ControlB = savedB;
+        sector.OwnerFactionId = savedOwner == 0 ? 1 : 0;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("owner does not match control"));
+        errors.Clear();
+        sector.OwnerFactionId = savedOwner;
+
+        s.Factions.Reputation[0] = 200f;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("reputation[0] out of range"));
+        errors.Clear();
+        s.Factions.Reputation[99] = 0f;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("unknown faction 99"));
+        errors.Clear();
+        s.Factions.Reputation.Remove(99);
+        s.Factions.Reputation[0] = 0f;
+
+        WarState war = s.War;
+        war.News.Add(new WarNews { Id = 2, Tick = 1, Kind = WarNewsKind.Battle, Summary = "a" });
+        war.News.Add(new WarNews { Id = 1, Tick = 2, Kind = WarNewsKind.Battle, Summary = "b" });
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("news ids not strictly increasing"));
+        errors.Clear();
+        war.News.Clear();
+        war.LastNewsId = 0;
+        for (int i = 1; i <= WarState.NewsCapacity + 1; i++)
+        {
+            war.News.Add(new WarNews { Id = i, Tick = 1, Kind = WarNewsKind.Battle, Summary = "n" + i });
+        }
+        war.LastNewsId = WarState.NewsCapacity + 1;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("news exceeds capacity"));
+        errors.Clear();
+        war.News.Clear();
+        war.LastNewsId = 0;
+        war.LastBattleSummary = null;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("lastBattleSummary is null"));
+        errors.Clear();
+        war.LastBattleSummary = "";
+
+        StationRecord station = s.Stations[0];
+        station.Defense = 0f;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("defense invalid"));
+        errors.Clear();
+        station.Defense = 1f;
+        station.DestroyedAtTick = 5;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("destroyed station has health"));
+        errors.Clear();
+        station.DestroyedAtTick = 0;
+
+        FleetRecord fleet = s.Fleets[0];
+        fleet.TargetStationId = 9_999_999;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("unknown targetStationId"));
+        errors.Clear();
+        fleet.TargetStationId = 0;
+        fleet.LastOrderTick = -1;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("negative lastOrderTick"));
+        errors.Clear();
+        fleet.LastOrderTick = 0;
+
+        s.Tuning.CapitulationHoldTicks = 0;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("capitulationHoldTicks"));
+        errors.Clear();
+        s.Tuning.CapitulationHoldTicks = 7200;
+        s.Tuning.MinCapitulationTick = -1;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("minCapitulationTick"));
+        errors.Clear();
+        s.Tuning.MinCapitulationTick = 36000;
+        s.Tuning.OwnerControlThreshold = 90f;
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("ownerControlThreshold"));
+        errors.Clear();
+        s.Tuning.OwnerControlThreshold = 60f;
+
+        if (s.Events.Count == 0)
+        {
+            StrategySim.AddEvent(s, StrategyEventKind.BattleResolved, 0, 1, default, "battle tick=1 winner=0 lostA=0 lostB=0");
+        }
+        {
+            StrategyEvent ev = s.Events[^1];
+            StrategyEventKind savedKind = ev.Kind;
+            ev.Kind = (StrategyEventKind)99;
+            GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+            Assert.Contains(errors, e => e.Contains("invalid kind"));
+            errors.Clear();
+            ev.Kind = savedKind;
+        }
+        GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
+        Assert.Empty(errors);
     }
 }

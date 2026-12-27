@@ -79,6 +79,8 @@ GlobalWar
 		Faction1 = "Coalition B"
 		Faction2 = "Pirates"
 		Faction3 = "Traders"
+		Faction4 = "Mining companies"
+		Faction5 = "Mercenaries"
 		FactionNeutral = "Neutral"
 		KindStation = "Station"
 		KindBase = "Base"
@@ -129,6 +131,15 @@ GlobalWar
 		EventConvoyRaided = "Convoy raided ({0}, tick {1})"
 		EventShipLost = "Ship lost ({0}, tick {1})"
 		EventStationResupplied = "Station resupplied ({0}, tick {1})"
+		EventStationDestroyed = "Station destroyed ({0}, tick {2})"
+		EventStationBuilt = "Station built ({0}, tick {2})"
+		EventStationCaptured = "Station captured: {0} vs {1} (tick {2})"
+		EventSectorCaptured = "Sector captured by {0} (was {1}, tick {2})"
+		EventSectorResettled = "Sector resettled: {0}, share {1} (tick {2})"
+		EventCapitulation = "Capitulation: {0} surrendered, winner {1} (tick {2})"
+		EventMotherShipLost = "Mother-ship lost ({0}, tick {2})"
+		EventPlayerThreat = "Player marked as priority target ({0}, tick {2})"
+		EventPlayerAction = "Player action ({0}, tick {2})"
 	}
 
 	Settings

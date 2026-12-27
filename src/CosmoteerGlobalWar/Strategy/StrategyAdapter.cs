@@ -251,6 +251,12 @@ internal static class StrategyAdapter
                 }
                 ship.Metadata.PlayerIndex = playerIndex;
             }
+            // The record faction may have changed after the snapshot was taken (capitulation converts
+            // remnants to pirates): a restored ship must carry the record's current faction.
+            if (ship.Metadata != null)
+            {
+                ship.Metadata.PlayerIndex = StrategyFactions.PlayerIndexFor(record.FactionId, record.Class == ShipClass.Civilian);
+            }
             ship.WorldCenter = position;
             ship.Tags ??= new HashSet<ID<SimObjectSpawner>>();
             ship.Tags.Add(new ID<SimObjectSpawner>(TagFor(record.Id)));

@@ -37,6 +37,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public GlobalWarSaveState State { get; private set; }
 
+    /// <summary>Current mode manager of this process: lets the sim-mode hostility check see war state (capitulation).</summary>
+    internal static GlobalWarGameModeManager? Active { get; private set; }
+
     public new GlobalWarInit Init => (GlobalWarInit)(base.Init ?? throw new InvalidDataException("Global War save has no init block"));
 
     private readonly StrategyRuntime _strategy = new StrategyRuntime();
@@ -54,6 +57,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         _cachedReputation = State.Profile.Reputation;
         _strategy.Bind(State);
         _radar.BindStrategy(_strategy);
+        Active = this;
         ModEntry.Log("MODE new: seed=" + init.RandSeed
             + " difficulty=" + init.Difficulty
             + " worldRadius=" + init.WorldRadiusMeters.ToString(CultureInfo.InvariantCulture)
@@ -79,7 +83,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
                 {
                     ModEntry.Log("STATE migrated v" + originalSchemaVersion + "->v" + GlobalWarStateCodec.CurrentSchemaVersion
                         + " world=" + (originalSchemaVersion < 2 ? "generated" : "kept")
-                        + " strategy=init"
+                        + " strategy=" + (originalSchemaVersion < 3 ? "init" : "backfill")
                         + " spawn=" + (State.WorldSpawned ? "true" : "false"));
                 }
             }
@@ -94,6 +98,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         _cachedReputation = State.Profile.Reputation;
         _strategy.Bind(State);
         _radar.BindStrategy(_strategy);
+        Active = this;
         ModEntry.Log("MODE loaded: schemaVersion=" + State.SchemaVersion
             + " seed=" + State.Seed
             + " difficulty=" + State.Difficulty

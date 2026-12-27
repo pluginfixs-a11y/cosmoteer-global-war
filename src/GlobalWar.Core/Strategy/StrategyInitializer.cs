@@ -337,6 +337,10 @@ public static class StrategyInitializer
         state.Convoys.Sort((a, b) => a.Id.CompareTo(b.Id));
         state.Stations.Sort((a, b) => a.Id.CompareTo(b.Id));
         state.Sectors.Sort((a, b) => a.Q != b.Q ? a.Q.CompareTo(b.Q) : a.R.CompareTo(b.R));
+        state.Factions = GlobalWar.Core.Factions.FactionState.CreateInitial();
+        state.Tuning = new StrategyTuning();
+        state.War = new GlobalWar.Core.War.WarState();
+        GlobalWar.Core.Territory.TerritoryState.Initialize(state, world);
         state.NextFleetId = fleetId;
         state.NextConvoyId = convoyId;
         state.NextStationId = stationId;
@@ -344,7 +348,7 @@ public static class StrategyInitializer
         return state;
     }
 
-    private static SortedDictionary<string, float> NewStationInventory()
+    public static SortedDictionary<string, float> NewStationInventory()
     {
         var inventory = new SortedDictionary<string, float>(StringComparer.Ordinal);
         foreach (string key in StationStock)

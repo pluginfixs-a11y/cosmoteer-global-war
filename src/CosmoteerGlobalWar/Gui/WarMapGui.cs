@@ -394,6 +394,40 @@ internal sealed class WarMapGui : DialogBase
         return hash;
     }
 
+    /// <summary>
+    /// Stage 6 dynamic map state (sector control/owner, station owner/alive): part of the render cache key
+    /// so captures, resettlements and capitulation repaint the map on the next frame.
+    /// </summary>
+    private static int StrategyMapHash(StrategyState? strategy)
+    {
+        if (strategy == null)
+        {
+            return 0;
+        }
+        int hash = unchecked((int)2166136261u);
+        for (int i = 0; i < strategy.Sectors.Count; i++)
+        {
+            SectorState s = strategy.Sectors[i];
+            hash = unchecked(hash * 16777619) ^ s.Q;
+            hash = unchecked(hash * 16777619) ^ s.R;
+            hash = unchecked(hash * 16777619) ^ s.OwnerFactionId;
+            hash = unchecked(hash * 16777619) ^ BitConverter.SingleToInt32Bits(s.ControlA);
+            hash = unchecked(hash * 16777619) ^ BitConverter.SingleToInt32Bits(s.ControlB);
+        }
+        for (int i = 0; i < strategy.Stations.Count; i++)
+        {
+            StationRecord station = strategy.Stations[i];
+            hash = unchecked(hash * 16777619) ^ station.Id;
+            hash = unchecked(hash * 16777619) ^ station.FactionId;
+            hash = unchecked(hash * 16777619) ^ (station.DestroyedAtTick > 0 || station.Health <= 0f ? 0 : 1);
+            if (station.StrategicPointId.HasValue)
+            {
+                hash = unchecked(hash * 16777619) ^ station.StrategicPointId.Value;
+            }
+        }
+        return hash;
+    }
+
     // ---------------------------------------------------------------- input
 
     private void OnBeforeFrameInput(object? sender, EventArgs e)
@@ -409,10 +443,9 @@ internal sealed class WarMapGui : DialogBase
             if (eventId != _lastSeenEventId)
             {
                 _lastSeenEventId = eventId;
-                if (_selectionInfo == null)
-                {
-                    _inspectorDirty = true;
-                }
+                // Also refresh an active selection: stage 6 events (sector/station owner changes)
+                // change the inspector data of the selected sector or point.
+                _inspectorDirty = true;
             }
             if (_inspectorDirty)
             {
@@ -973,7 +1006,7 @@ internal sealed class WarMapGui : DialogBase
         {
             return;
         }
-        MapSelectionInfo? info = MapSelectionInfo.BuildPointInfo(world, point);
+        MapSelectionInfo? info = MapSelectionInfo.BuildPointInfo(world, point, GetStrategy());
         if (info == null)
         {
             return;
@@ -981,19 +1014,20 @@ internal sealed class WarMapGui : DialogBase
         ApplySelection(world, new MapHit(MapHitKind.Point, point.Id, info.Q, info.R, true));
     }
 
-    private static MapSelectionInfo? BuildInfoForHit(WorldModel world, MapHit hit)
+    private MapSelectionInfo? BuildInfoForHit(WorldModel world, MapHit hit)
     {
+        StrategyState? strategy = GetStrategy();
         switch (hit.Kind)
         {
             case MapHitKind.Sector:
             {
                 HexSectorState? sector = HexSectors.FindSector(world, new HexCoord(hit.Q, hit.R), includeUnknown: true);
-                return sector == null ? null : MapSelectionInfo.BuildSectorInfo(world, sector);
+                return sector == null ? null : MapSelectionInfo.BuildSectorInfo(world, sector, strategy);
             }
             case MapHitKind.Point:
             {
                 StrategicPoint? point = MapSelectionInfo.FindPoint(world, hit.Id);
-                return point == null ? null : MapSelectionInfo.BuildPointInfo(world, point);
+                return point == null ? null : MapSelectionInfo.BuildPointInfo(world, point, strategy);
             }
             case MapHitKind.Body:
             {
@@ -1250,6 +1284,8 @@ internal sealed class WarMapGui : DialogBase
             StrategyFactions.CoalitionB => L(KeyPrefix + "Faction1"),
             StrategyFactions.Pirates => L(KeyPrefix + "Faction2"),
             StrategyFactions.Traders => L(KeyPrefix + "Faction3"),
+            StrategyFactions.MiningCompanies => L(KeyPrefix + "Faction4"),
+            StrategyFactions.Mercenaries => L(KeyPrefix + "Faction5"),
             _ => L(KeyPrefix + "FactionNeutral")
         };
     }
@@ -1294,9 +1330,16 @@ internal sealed class WarMapGui : DialogBase
 
     private static Color FactionTextColor(int factionId)
     {
-        if (factionId == 0) return new Color(0.60f, 0.82f, 1f, 1f);
-        if (factionId == 1) return new Color(1f, 0.66f, 0.58f, 1f);
-        return TextMain;
+        return factionId switch
+        {
+            0 => new Color(0.60f, 0.82f, 1f, 1f),
+            1 => new Color(1f, 0.66f, 0.58f, 1f),
+            2 => new Color(1f, 0.76f, 0.46f, 1f),
+            3 => new Color(0.66f, 0.90f, 0.70f, 1f),
+            4 => new Color(0.52f, 0.86f, 0.88f, 1f),
+            5 => new Color(0.82f, 0.70f, 0.98f, 1f),
+            _ => TextMain
+        };
     }
 
     private static string L(string key)
@@ -1350,10 +1393,11 @@ internal sealed class WarMapGui : DialogBase
                 return;
             }
             int visibilityHash = _visibilityHashFrameTime.Equals(LogicalSeconds()) ? _visibilityHashFrameValue : VisibilityHash(world);
+            int strategyHash = StrategyMapHash(GetStrategy());
             var key = new CacheKey(
                 uiScreenRect.X, uiScreenRect.Y, uiScreenRect.Width, uiScreenRect.Height,
                 camera.CenterX, camera.CenterY, camera.Zoom, camera.ViewportWidth, camera.ViewportHeight,
-                world.RadiusMeters, world.Seed, visibilityHash, (int)_layers, CurrentLanguageId());
+                world.RadiusMeters, world.Seed, visibilityHash, strategyHash, (int)_layers, CurrentLanguageId());
             if (!_cacheValid || !_cacheKey.Equals(key))
             {
                 var swCache = Stopwatch.StartNew();
@@ -1421,6 +1465,37 @@ internal sealed class WarMapGui : DialogBase
         DisposeCache();
         _cacheKey = key;
 
+        // Stage 6: sector control/ownership and station owners live in StrategyState; the static world
+        // data is only a fallback when there is no strategy (map must not show stale territories).
+        StrategyState? mapStrategy = GetStrategy();
+        Dictionary<long, SectorState>? dynamicSectors = null;
+        Dictionary<int, StationRecord>? dynamicStations = null;
+        if (mapStrategy != null)
+        {
+            dynamicSectors = new Dictionary<long, SectorState>(mapStrategy.Sectors.Count);
+            for (int i = 0; i < mapStrategy.Sectors.Count; i++)
+            {
+                SectorState s = mapStrategy.Sectors[i];
+                dynamicSectors[((long)s.Q << 32) ^ (uint)s.R] = s;
+            }
+            dynamicStations = new Dictionary<int, StationRecord>();
+            for (int i = 0; i < mapStrategy.Stations.Count; i++)
+            {
+                StationRecord station = mapStrategy.Stations[i];
+                if (!station.StrategicPointId.HasValue)
+                {
+                    continue;
+                }
+                int pointId = station.StrategicPointId.Value;
+                bool alive = station.DestroyedAtTick <= 0 && station.Health > 0f;
+                if (!dynamicStations.TryGetValue(pointId, out StationRecord? existing)
+                    || (alive && (existing.DestroyedAtTick > 0 || existing.Health <= 0f)))
+                {
+                    dynamicStations[pointId] = station;
+                }
+            }
+        }
+
         Vector2 origin = new Vector2(rect.X, rect.Y);
         float scale = camera.ScalePixelsPerMeter;
         float hexRadius = HexSectors.HexRadiusMetersFor(world.RadiusMeters);
@@ -1466,7 +1541,9 @@ internal sealed class WarMapGui : DialogBase
                     AddSectorOutline(ToScreen, sector, hexRadius, worldQuads, new Color(0.38f, 0.46f, 0.58f, 0.085f), 1f);
                     continue;
                 }
-                AddSector(ToScreen, sector, hexRadius, worldQuads);
+                SectorState? liveSector = null;
+                dynamicSectors?.TryGetValue(((long)sector.Q << 32) ^ (uint)sector.R, out liveSector);
+                AddSector(ToScreen, sector, hexRadius, worldQuads, liveSector);
             }
         }
 
@@ -1580,7 +1657,13 @@ internal sealed class WarMapGui : DialogBase
                 continue;
             }
             Vector2 pos = ToScreen(point.Position);
-            Color color = PointColor(point.FactionId);
+            int pointFaction = point.FactionId;
+            if (dynamicStations != null && dynamicStations.TryGetValue(point.Id, out StationRecord? liveStation))
+            {
+                // Captured/converted/destroyed stations change owner in strategy; a destroyed station is neutral.
+                pointFaction = liveStation.DestroyedAtTick > 0 || liveStation.Health <= 0f ? -1 : liveStation.FactionId;
+            }
+            Color color = PointColor(pointFaction);
             float size = point.IsKeyPoint ? 5.5f : 4.2f;
             AddPointMarker(markerQuads, pos, point.Kind, size, color);
             if (point.IsKeyPoint)
@@ -1807,7 +1890,7 @@ internal sealed class WarMapGui : DialogBase
         return x;
     }
 
-    private static void AddSector(Func<WorldVector2, Vector2> toScreen, HexSectorState sector, float hexRadius, List<Quad> quads)
+    private static void AddSector(Func<WorldVector2, Vector2> toScreen, HexSectorState sector, float hexRadius, List<Quad> quads, SectorState? live = null)
     {
         Color fill;
         Color edge;
@@ -1818,10 +1901,31 @@ internal sealed class WarMapGui : DialogBase
         }
         else
         {
-            SectorClass sectorClass = HexSectors.Classify(sector);
+            SectorClass sectorClass;
+            int faction;
+            if (live != null)
+            {
+                if (live.OwnerFactionId == 0 || live.OwnerFactionId == 1)
+                {
+                    sectorClass = SectorClass.Controlled;
+                    faction = live.OwnerFactionId;
+                }
+                else
+                {
+                    faction = -1;
+                    sectorClass = live.ControlA / 100f >= SectorControlRules.ContestedThreshold
+                        && live.ControlB / 100f >= SectorControlRules.ContestedThreshold
+                        ? SectorClass.Contested
+                        : SectorClass.Neutral;
+                }
+            }
+            else
+            {
+                sectorClass = HexSectors.Classify(sector);
+                faction = sectorClass == SectorClass.Controlled ? HexSectors.ControllingFaction(sector) : -1;
+            }
             if (sectorClass == SectorClass.Controlled)
             {
-                int faction = HexSectors.ControllingFaction(sector);
                 if (faction == 0)
                 {
                     fill = new Color(0.20f, 0.44f, 0.82f, 0.32f);
@@ -1918,9 +2022,16 @@ internal sealed class WarMapGui : DialogBase
 
     private static Color PointColor(int factionId)
     {
-        if (factionId == 0) return new Color(0.52f, 0.80f, 1f, 1f);
-        if (factionId == 1) return new Color(1f, 0.56f, 0.50f, 1f);
-        return new Color(0.84f, 0.86f, 0.90f, 1f);
+        return factionId switch
+        {
+            0 => new Color(0.52f, 0.80f, 1f, 1f),
+            1 => new Color(1f, 0.56f, 0.50f, 1f),
+            2 => new Color(1f, 0.68f, 0.30f, 1f),
+            3 => new Color(0.58f, 0.86f, 0.62f, 1f),
+            4 => new Color(0.42f, 0.80f, 0.82f, 1f),
+            5 => new Color(0.76f, 0.62f, 0.95f, 1f),
+            _ => new Color(0.84f, 0.86f, 0.90f, 1f)
+        };
     }
 
     private static string BodyDisplayName(CelestialBody body)
@@ -2643,11 +2754,12 @@ internal sealed class WarMapGui : DialogBase
         private readonly float _worldRadius;
         private readonly ulong _seed;
         private readonly int _visibilityHash;
+        private readonly int _strategyHash;
         private readonly int _layers;
         private readonly string _language;
 
         public CacheKey(float x, float y, float w, float h, float centerX, float centerY, float zoom,
-            float viewW, float viewH, float worldRadius, ulong seed, int visibilityHash, int layers, string language)
+            float viewW, float viewH, float worldRadius, ulong seed, int visibilityHash, int strategyHash, int layers, string language)
         {
             _x = x;
             _y = y;
@@ -2661,6 +2773,7 @@ internal sealed class WarMapGui : DialogBase
             _worldRadius = worldRadius;
             _seed = seed;
             _visibilityHash = visibilityHash;
+            _strategyHash = strategyHash;
             _layers = layers;
             _language = language ?? "";
         }
@@ -2670,7 +2783,8 @@ internal sealed class WarMapGui : DialogBase
             return _x == other._x && _y == other._y && _w == other._w && _h == other._h
                 && _centerX == other._centerX && _centerY == other._centerY && _zoom == other._zoom
                 && _viewW == other._viewW && _viewH == other._viewH && _worldRadius == other._worldRadius
-                && _seed == other._seed && _visibilityHash == other._visibilityHash && _layers == other._layers
+                && _seed == other._seed && _visibilityHash == other._visibilityHash && _strategyHash == other._strategyHash
+                && _layers == other._layers
                 && string.Equals(_language, other._language, StringComparison.Ordinal);
         }
 
@@ -2679,7 +2793,7 @@ internal sealed class WarMapGui : DialogBase
         public override int GetHashCode()
         {
             return HashCode.Combine(_x, _y, _w, _h, _centerX, _centerY, _zoom,
-                HashCode.Combine(_viewW, _viewH, _worldRadius, _seed, _visibilityHash, _layers, _language));
+                HashCode.Combine(_viewW, _viewH, _worldRadius, _seed, _visibilityHash, _strategyHash, _layers, _language));
         }
     }
 }
