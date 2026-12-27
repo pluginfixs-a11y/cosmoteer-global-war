@@ -31,7 +31,7 @@
 - `StrategyRuntime`/`StrategyAdapter`: тик по LogicalTime, материализация по `PlayerIndexFor`, теги `globalwar.strat.<id>` (`StrategyAdapter.cs:28-35,245-323`), summary/StateBytes gzip v2; в MP тик выключен.
 
 ### 2.4. UI-строки и события
-- `WarMapGui.cs:1236-1255`: `StrategyEventText.Format` + `FactionDisplayName` (0..3 + neutral); сводка последних 4 `StrategyState.Events` в инспекторе (`docs/Tech_World.md` §8.4). Строки - `mod/strings/ru.rules` и `en.rules` (187 ключей до правки; после правки 199/199). Новые виды событий без ключей `Event<Kind>` (блок `GlobalWar/WarMap`) покажут сырой ключ - ключи добавить.
+- `WarMapGui.cs:1236-1255`: `StrategyEventText.Format` + `FactionDisplayName` (0..3 + neutral); сводка последних 4 `StrategyState.Events` в инспекторе (`docs/Tech_World.md` §8.4). Строки - `mod/strings/ru.rules` и `en.rules` (187 ключей до правки; после правки 198/198). Новые виды событий без ключей `Event<Kind>` (блок `GlobalWar/WarMap`) покажут сырой ключ - ключи добавить.
 
 ## 3. Решения (таблица)
 
@@ -94,7 +94,7 @@
 - `NotifyMotherShipLost(state, factionId, tick, pos)`: `MotherShipsLost[side]++`, `Stats.MotherShipsLost++`, событие `MotherShipLost` + новость; это тяжёлая утрата (-15% контроля в `EffectiveControlShare`), но не поражение (Q37): флаг капитуляции не ставится, `WinnerFactionId` не меняется. Капитуляция возможна только через `Tick` (2 ч подряд ниже 40% и не раньше `MinCapitulationTick`).
 - `RecordBattle(state, tick, winnerFaction, loserFaction, pos, summary)`: `LastBattle*`, `Stats.Battles++`, новость `Battle`; вызывается из `TickContacts` после `BattleResolved`.
 - `AddNews` (общий для Territory/War/PlayerAction): id = ++LastNewsId, обрезка до `NewsCapacity` (drop oldest).
-- `StrategyEventKind` новые значения: `StationDestroyed=6, StationBuilt=7, StationCaptured=8, SectorCaptured=9, SectorResettled=10, Capitulation=11, MotherShipLost=12, PlayerThreat=13, PlayerAction=14`; `StrategyEventText.KindSuffix` -> `ev.Kind.ToString()`; `Format`: старые 6 видов - как раньше (`BattleResolved` 4 аргумента, `BattlePendingReal` 3 (A,B,tick), остальные 2 (A,tick)), новые 9 видов - ветка с 3 аргументами `(FactionA, FactionB, tick)` (иначе `{1}` печатал бы тик вместо второй фракции), тест прогоняет все 9 видов через реальные шаблоны ru/en (лишний/недостающий `{n}` -> `FormatException` в `WarMapGui.cs:1239`); в `WarMapGui.FactionDisplayName` и `MapSelectionInfo.FactionKey` добавить 4/5; в `mod/strings/{ru,en}.rules` (блок `GlobalWar/WarMap`) ключи `Event<Kind>` для 9 новых видов (шаблоны с `{0}`, `{1}`, `{2}` = тик) и `Faction4`, `Faction5` (паритет ключей ru/en; после правки 199/199); тексты по `D:\work\harness\slop.md`: без эмодзи, длинного тире, средней точки.
+- `StrategyEventKind` новые значения: `StationDestroyed=6, StationBuilt=7, StationCaptured=8, SectorCaptured=9, SectorResettled=10, Capitulation=11, MotherShipLost=12, PlayerThreat=13, PlayerAction=14`; `StrategyEventText.KindSuffix` -> `ev.Kind.ToString()`; `Format`: старые 6 видов - как раньше (`BattleResolved` 4 аргумента, `BattlePendingReal` 3 (A,B,tick), остальные 2 (A,tick)), новые 9 видов - ветка с 3 аргументами `(FactionA, FactionB, tick)` (иначе `{1}` печатал бы тик вместо второй фракции), тест прогоняет все 9 видов через реальные шаблоны ru/en (лишний/недостающий `{n}` -> `FormatException` в `WarMapGui.cs:1239`); в `WarMapGui.FactionDisplayName` и `MapSelectionInfo.FactionKey` добавить 4/5; в `mod/strings/{ru,en}.rules` (блок `GlobalWar/WarMap`) ключи `Event<Kind>` для 9 новых видов (шаблоны с `{0}`, `{1}`, `{2}` = тик) и `Faction4`, `Faction5` (паритет ключей ru/en; после правки 198/198); тексты по `D:\work\harness\slop.md`: без эмодзи, длинного тире, средней точки.
 - `StrategyTuning` (в `StrategyState.Tuning`, дефолты, валидируется): `CapitulationControlShare=0.40`, `CapitulationHoldTicks=7200`, `MinCapitulationTick=36000` (10 ч = 20% срока 50 ч - предохранитель DoD, О-7 не меняет), `MotherShipLossPenalty=0.15`, `FullControlResettleTicks=7200`, `ResettlementMinorShare=25`, `StationRebuildTicks=10800`, `StationRebuildDefenseBonus=0.5`, `MaxStationDefense=3`, `StationCaptureHealth=0.35`, `StationSiegeDamagePerPower=0.002`, `BattleControlShift=10`, `StationCaptureControlShift=15`, `PirateRaidControlShift=5`, `PlayerThreatThresholdPower=10`, `PlayerThreatCooldownTicks=1800`, `OwnerControlThreshold=60`. Так N (2 ч) и пороги задаются в конфиге состояния (тесты могут менять).
 
 ### 3.6. Порядок тика `StrategySim.Tick` (интеграция 6a-6d)
@@ -137,13 +137,13 @@
 
 - `docs/Tech_Factions.md`: фракции, ванильный маппинг (`factions.rules`), отношения/репутация, таблица решений О-5/7/8/9/10 с подписью владельца, правила репутации, модель (Core, не `CareerGameModeManager`).
 - `docs/Tech_War.md`: территории, ИИ, война, `StrategyTuning`, сейв v4, метрики 50 ч (6e), что не проверено; `docs/Tech_Sim.md` - ссылка/обновление (schema v4, новые виды событий, порядок тика); `docs/plans/roadmap.md` - строка итога этапа 6; `docs/Owner_Feedback_2026-12-26.md` - ответы 16:06 и статус; `AGENTS.md` (<= 60 строк) - итог этапа 6; `specs/012-stage6/audit.md`, `game-evidence.md` (смоук старого сейва v3 в `.test-run` и загрузка нового v4-сейва; игра - если схема менялась, обязательна).
-- Строки `mod/strings/ru.rules`/`en.rules`: 9 ключей `Event<Kind>` (блок `GlobalWar/WarMap`, шаблоны `{0}`,`{1}`,`{2}`) + `Faction4`, `Faction5` (паритет ключей ru/en 199/199; тексты по `slop.md`).
+- Строки `mod/strings/ru.rules`/`en.rules`: 9 ключей `Event<Kind>` (блок `GlobalWar/WarMap`, шаблоны `{0}`,`{1}`,`{2}`) + `Faction4`, `Faction5` (паритет ключей ru/en 198/198; тексты по `slop.md`).
 
 ## 4. Шаги (чеклист)
 
 1. [x] **iceman-багхант:** 3 отчёта (ядро/сейв-адаптер/мир-UI) - `reports/README.md`, учтены в §2.
 2. [x] **Goldfish раунд 1:** 2-3 `reviewer` на `opencode-go/hy4-flash` (полнота, правда о коде, исполнимость); blocker/major - в план.
-3. [x] **Goldfish раунд 2:** 1-2 `reviewer` на `opencode-go/hy4-flash` по обновлённому плану (раунд 1: 3 линзы, 0 blocker, 11 major/minor+nit - все внесены в §3/§4).
+3. [x] **Goldfish раунд 2:** 1-2 `reviewer` на `opencode-go/hy4-flash` по обновлённому плану (раунд 1: 3 линзы, 1 blocker, 11 major/minor+nit - все внесены в §3/§4).
 4. [x] **6a Core:** `Factions/FactionModel.cs`, `StrategyFactions` делегирование, `FactionState`, `StrategyState.Factions`, `StrategyInitializer` заполняет репутацию; тесты `FactionTests.cs`; `RadarRuntime.FactionForPlayerIndex` для 4/5.
 5. [x] **6b Core:** `AI/StrategicAI.cs` (оборона/атака/распределение/реакция на игрока/пираты), поля `FleetRecord.TargetStationId/HuntPlayer/LastOrderTick`, `StrategyTickContext.PlayerAssets`, движение в `TickFleets`; тесты `StrategicAITests.cs`.
 6. [x] **6c Core:** `Territory/TerritoryState.cs` (контроль/владелец/переселение/станции), поля `SectorState`/`StationRecord`, `StrategyTuning`, `TickStations/TickStationSieges`, `RecordPlayerAction`; тесты `TerritoryTests.cs`.
@@ -152,9 +152,9 @@
 9. [x] **SimHarness + 50 ч:** обновить учёт/валидацию/отчёт; прогнать `--quick --determinism`, затем 50 ч `--seed 123456789 --radius 425000 --determinism --report D:\Temp\gw_sim_50h_008.json`; сверить DoD-метрики (смены >=10, станции built/destroyed >=1/1, капитуляция >=20% срока и не мгновенно, `maxFullControlTicks <= 7200`, ноль ошибок, хэш двух прогонов); при недоборе - тюнинг чисел (не порога О-7) и повтор.
 10. [x] **Сборка/тесты:** `pwsh -File scripts\build.ps1` зелёный (283 + новые); `PATCHES applied=18 failed=0`; временных хуков нет.
 11. [x] **Ревью кода (`opencode-go/deepseek-v4.1-flash`):** абсолютные пути изменённых файлов, сценарии (миграция v3->v4, границы контроля/капитуляции, реставрация ссылок станций, детерминизм, order-independence); blocker/major починить и перепроверить.
-12. [x] **Игра (`.test-run`):** смоук загрузки старого v3-сейва с миграцией v3->v4 (`STATE migrated v3->v4`), старт новой игры, QuickSave/QuickLoad v4-сейва, лог `global-war.log` без ошибок; `install-mod.ps1` при закрытой игре; `game-evidence.md`.
+12. [x] **Игра (`.test-run`):** смоук загрузки старого v3-сейва с миграцией v3->v4 (`STATE migrated v3->v4`), QuickSave/QuickLoad v4-сейва (новая игра с этапом 6 не запускалась - `game-evidence.md`), лог `global-war.log` без ошибок; `install-mod.ps1` при закрытой игре; `game-evidence.md`.
 13. [x] **Документы:** `Tech_Factions.md`, `Tech_War.md`, `Tech_Sim.md`, `Owner_Feedback`, `roadmap`, `AGENTS.md` (<= 60), `audit.md`; коммиты + `git push origin main`.
-14. [ ] **Память и drift-check:** `memory_store` (итог + сущности); Goldfish drift-check на `opencode-go/hy4-flash` (чеклист vs дифф/метрики), правки если есть; финальный отчёт со строками `goldfish:`, `goldfish-drift:`, `ревью:`, `git:`, `истина:`, `spec-kit:`.
+14. [x] **Память и drift-check:** `memory_store` (итог + сущности); Goldfish drift-check на `opencode-go/hy4-flash` (чеклист vs дифф/метрики), правки если есть; финальный отчёт со строками `goldfish:`, `goldfish-drift:`, `ревью:`, `git:`, `истина:`, `spec-kit:`.
 
 ## 5. Критерии готовности
 

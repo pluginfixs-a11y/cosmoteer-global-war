@@ -6,7 +6,7 @@
 
 - Core (без ссылок на игру): `Factions/FactionModel.cs` (6a: фракции, player index, отношения, репутация), `AI/StrategicAI.cs` (6b), `Territory/TerritoryState.cs` (6c: контроль секторов, переселение, станции), `War/WarState.cs` (6d: капитуляция, mother-ship, новости, статистика), `Strategy/StrategyTuning.cs` (конфиг чисел в состоянии), расширены `StrategyRecords.cs`, `StrategySim.cs`, `StrategyInitializer.cs`, `StrategyEventText.cs`.
 - Мод/сейв: `GlobalWarState.cs` (схема v4, миграция v3->v4, `NormalizeStage6`, `ValidateStrategy`/`ValidateTuning`/`ValidateFactions`/`ValidateWar`), `GlobalWarModeManager.cs` (лог `strategy=backfill` для v3->v4), `Radar/RadarRuntime.cs` (playerIndex 100/101->3, 500/501->4, 400/401->5), `Gui/WarMapGui.cs` (имена фракций 4/5), `MapSelectionInfo.FactionKey`.
-- Строки: `mod/strings/ru.rules`/`en.rules` - 9 ключей `Event<Kind>` (шаблоны `{0}`,`{1}`,`{2}`) + `Faction4`, `Faction5`; паритет ключей 199/199.
+- Строки: `mod/strings/ru.rules`/`en.rules` - 9 ключей `Event<Kind>` (шаблоны `{0}`,`{1}`,`{2}`) + `Faction4`, `Faction5`; паритет ключей 198/198.
 - Тесты: `FactionTests.cs`, `StrategicAITests.cs`, `TerritoryTests.cs`, `WarTests.cs` (новые), обновлены `StrategyTests.cs` (контрольный порог владения), `GlobalWarStateTests.cs` (v4, миграция v3->v4, битые поля 6a-6d), `WorldGeneratorTests.cs` (v4).
 - Границы этапа: только стратегические записи/события. Физические станции/верфи - этап 8, UI (панель фракций, новости, репутация в ценах) - этап 12. Радар/СПО (007a-007e) не менялись: `RadarGeometry.IsHostile` использует статическую матрицу `FactionModel.BaseHostile`, 007e-тесты зелёные.
 
@@ -77,7 +77,7 @@
 - Запуск нового мода в изолированном профиле: `PATCHES applied=18 failed=0`, `BOOT ok: all required patches applied`; временных хуков нет (`RadarDevHooks`/`radar-dev` отсутствуют).
 - Старый v3-сейв `.test-run` (007e) загружен: `STATE migrated v3->v4 world=kept strategy=backfill spawn=true`, `STRAT cache bytes=1764418 ms=44.57`, `MODE loaded: schemaVersion=4 ...`, `WORLD loaded radius=425000 doodads=65 ships=113 sectors=151`, `STRAT adopt tagged=106 stale=0`, `STRAT cache bytes=1764418 ms=14.76`; ошибок (`Exception`/`BLOCKER`/`STRAT error`) - 0.
 - Снятие паузы (Space): `STRAT tick t=1336..1345 fleets=211 convoys=74 events=70`; Ctrl+S (QuickSave): `STRAT cache bytes=1765538 ms=18.60`; Ctrl+L (QuickLoad): `MODE loaded: schemaVersion=4 ...`, `WORLD loaded ... ships=113`, `STRAT adopt tagged=106 stale=0`, `STRAT cache bytes=1765538 ms=6.39`; ошибок - 0.
-- Профиль владельца обновлён `scripts\install-mod.ps1` при закрытой игре; SHA256 `GlobalWar.dll`/`A_GlobalWarCore.dll` совпадают с `build\mod` (B25BAE25AB8374C5... / D3666E961597FD92...).
+- Профиль владельца обновлён `scripts\install-mod.ps1` при закрытой игре; SHA256 `GlobalWar.dll`/`A_GlobalWarCore.dll` совпадают с `build\mod` (E44AF53BBC37208B... / D4E299B417394802...).
 
 ## 11. Не проверено в игре / отложено
 

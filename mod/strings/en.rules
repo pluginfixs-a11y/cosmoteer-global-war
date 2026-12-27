@@ -135,7 +135,7 @@ GlobalWar
 		EventStationBuilt = "Station built ({0}, tick {2})"
 		EventStationCaptured = "Station captured: {0} vs {1} (tick {2})"
 		EventSectorCaptured = "Sector captured by {0} (was {1}, tick {2})"
-		EventSectorResettled = "Sector resettled: {0}, share {1} (tick {2})"
+		EventSectorResettled = "Sector resettled: owner {0}, share to {1} (tick {2})"
 		EventCapitulation = "Capitulation: {0} surrendered, winner {1} (tick {2})"
 		EventMotherShipLost = "Mother-ship lost ({0}, tick {2})"
 		EventPlayerThreat = "Player marked as priority target ({0}, tick {2})"

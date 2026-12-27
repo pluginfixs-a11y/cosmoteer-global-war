@@ -135,7 +135,7 @@ GlobalWar
 		EventStationBuilt = "Станция построена ({0}, тик {2})"
 		EventStationCaptured = "Станция захвачена: {0} против {1} (тик {2})"
 		EventSectorCaptured = "Сектор перешёл к {0} (был {1}, тик {2})"
-		EventSectorResettled = "Сектор переселен: {0}, доля {1} (тик {2})"
+		EventSectorResettled = "Сектор переселен: владелец {0}, доля у {1} (тик {2})"
 		EventCapitulation = "Капитуляция: {0} сдался, победитель {1} (тик {2})"
 		EventMotherShipLost = "Материнский корабль потерян ({0}, тик {2})"
 		EventPlayerThreat = "Игрок помечен приоритетной целью ({0}, тик {2})"

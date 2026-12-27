@@ -24,7 +24,7 @@
 - Space (снятие паузы): `STRAT tick t=1336 ... t=1345 fleets=211 convoys=74 events=70` (модельное время идёт с сохранённого тика).
 - Ctrl+S: `16:40:03.484 STRAT cache bytes=1765538 ms=18.60`.
 - Ctrl+L: `16:40:12.307 MODE loaded: schemaVersion=4 ...`, `16:40:21.413 WORLD loaded radius=425000 ... ships=113 sectors=151`, `16:40:21.451 STRAT adopt tagged=106 stale=0`, `STRAT cache bytes=1765538 ms=6.39`; ошибок - 0.
-- Игра закрыта, `scripts\install-mod.ps1` установил сборку в профиль владельца (бэкап `settings.rules.bak-globalwar-20261227-164039`), SHA256 `GlobalWar.dll`/`A_GlobalWarCore.dll` совпадают с `build\mod` (после стыковки 4-5-6 переустановлено заново: `B25BAE25AB8374C5...`/`D3666E961597FD92...`, бэкап `settings.rules.bak-globalwar-20261227-170735`).
+- Игра закрыта, `scripts\install-mod.ps1` установил сборку в профиль владельца (бэкап `settings.rules.bak-globalwar-20261227-164039`), SHA256 `GlobalWar.dll`/`A_GlobalWarCore.dll` совпадают с `build\mod` (после стыковки 4-5-6 переустановлено заново: `E44AF53BBC37208B...`/`D4E299B417394802...`, бэкап `settings.rules.bak-globalwar-20261227-170735`).
 
 ## 4. Что не проверено в игре
 
