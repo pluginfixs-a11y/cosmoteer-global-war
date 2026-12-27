@@ -154,6 +154,8 @@ public sealed class RadarObserver
     public List<RadarLock> Locks { get; } = new List<RadarLock>();
     public List<RadarRwrBurst> Rwr { get; } = new List<RadarRwrBurst>();
     public Dictionary<string, EnemyTrackEntry> EnemyTracks { get; } = new Dictionary<string, EnemyTrackEntry>(StringComparer.Ordinal);
+    /// <summary>Contacts migrated this step (old target key -> new target key), e.g. a fleet record -> its first real ship.</summary>
+    public Dictionary<string, string> Migrations { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
     internal float SweepDegrees { get; set; }
     internal float PreviousSweepDegrees { get; set; }
     internal double LastStepTime { get; set; } = double.NaN;

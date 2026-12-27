@@ -124,7 +124,7 @@ public sealed class RadarTuning
         if (OverlayAlpha < 0 || OverlayAlpha > 1 || BearingLineAlpha < 0 || BearingLineAlpha > 1) errors.Add("Radar line alphas must be in [0, 1]");
         if (OverlayFadeStartViewMeters <= 0 || OverlayFadeEndViewMeters <= OverlayFadeStartViewMeters) errors.Add("Radar overlay fade view thresholds invalid");
         if (OverlayPanStartWidths < 0 || OverlayPanStartWidths >= 1f || OverlayPanEndWidths <= OverlayPanStartWidths || OverlayPanEndWidths > 2f) errors.Add("Radar overlay pan thresholds invalid");
-        if (RwrMinAlpha < 0 || RwrMinAlpha > 1) errors.Add("Radar.RwrMinAlpha must be in [0, 1]");
+        if (RwrMinAlpha < 0.75f || RwrMinAlpha > 1f) errors.Add("Radar.RwrMinAlpha must be in [0.75, 1]");
         if (TickIntervalSeconds <= 0) errors.Add("Radar.TickIntervalSeconds must be > 0");
         if (LabelViewFactor <= 0) errors.Add("Radar.LabelViewFactor must be > 0");
         if (MaxViewWidthMeters <= 0) errors.Add("Radar.MaxViewWidthMeters must be > 0");

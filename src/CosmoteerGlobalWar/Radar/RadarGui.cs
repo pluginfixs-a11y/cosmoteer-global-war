@@ -36,7 +36,12 @@ internal static class RadarGui
 
     private sealed class SilhouetteEntry
     {
-        public List<Rect> Rects = new List<Rect>();
+        public List<(float Cx, float Cy, float W, float H)> Prepared = new List<(float, float, float, float)>();
+        public float Delta;
+        public float MinX;
+        public float MinY;
+        public float MaxX;
+        public float MaxY;
         public long Signature;
     }
 
@@ -66,6 +71,14 @@ internal static class RadarGui
 
     private static readonly Dictionary<GameGui, Installed> InstalledByGui = new Dictionary<GameGui, Installed>();
     private static readonly Dictionary<string, SilhouetteEntry> SilhouetteCache = new Dictionary<string, SilhouetteEntry>(StringComparer.Ordinal);
+    // Per-frame scratch buffers (GUI passes are single-threaded and never nested; always Clear()'d before use).
+    private static readonly List<RadarContact> VisibleScratch = new List<RadarContact>();
+    private static readonly List<(Vector2 Pos, float Range, Color Color, bool Selected)> PanelLabelsScratch = new List<(Vector2, float, Color, bool)>();
+    private static readonly List<Rect> OccupiedScratch = new List<Rect>();
+    private static readonly List<int> OrderScratch = new List<int>();
+    private static readonly List<ContactDraw> ItemsScratch = new List<ContactDraw>();
+    private static readonly List<Rect> SilhouetteRectsScratch = new List<Rect>();
+    private static readonly Dictionary<(string Text, int Size), Vector2> TextMeasureCache = new Dictionary<(string, int), Vector2>();
 
     private static readonly Color PanelFill = new Color(0.035f, 0.055f, 0.085f, 0.78f);
     private static readonly Color PanelBorder = new Color(0.32f, 0.50f, 0.68f, 0.55f);
@@ -88,6 +101,8 @@ internal static class RadarGui
     private static readonly Color ClearBackdrop = new Color(0f, 0f, 0f, 0f);
 
     private const float OverlayLineWidth = 1.1f;
+    // Owner 27.12.2026 12:20: with the radar switched off (passive) the overlay circle/sector is dimmer.
+    private const float PassiveFovAlphaFactor = 0.45f;
     private const int OverlayFontSize = 12;
     private const int PanelFontSize = 9;
     private const float ContactHitRadius = 24f;
@@ -109,6 +124,7 @@ internal static class RadarGui
             // A new GameGui means a new game/load: drop stale widget caches of the old GUI/runtime.
             InstalledByGui.Clear();
             SilhouetteCache.Clear();
+            TextMeasureCache.Clear();
             var overlay = new LayoutBox
             {
                 NineSlice = { Flags = NineSliceFlags.None },
@@ -246,16 +262,18 @@ internal static class RadarGui
             }
             RadarTuning tuning = runtime.Tuning;
             double time = SimTime(game);
+            WorldVector2 ownWorld = LiveOwnPosition(runtime, observer);
             float viewWidth = ViewWidthMeters(game);
             float fade = RadarView.OverlayFade(viewWidth, CameraToOwnShipDistance(game, runtime, observer), tuning, out _);
             if (fade <= 0.001f)
             {
                 return;
             }
-            List<RadarContact> contacts = VisibleContacts(observer);
+            List<RadarContact> contacts = VisibleScratch;
+            FillVisibleContacts(observer, contacts);
             RadarContact? selected = FindSelected(contacts, runtime.SelectedContactKey);
             if (fade > 0.05f && selected != null && TryGetContactPos(game, runtime, observer, selected, tuning, time, out Vector2 selAnchor, out _)
-                && TryBuildCard(selected, tuning, out CardModel? card, out _)
+                && TryBuildCard(selected, tuning, ownWorld, time, out CardModel? card, out _)
                 && card != null)
             {
                 Rect view = ViewUiRect(game);
@@ -271,7 +289,9 @@ internal static class RadarGui
             for (int i = 0; i < contacts.Count; i++)
             {
                 RadarContact c = contacts[i];
-                if (!TryGetContactPos(game, runtime, observer, c, tuning, time, out Vector2 pos, out bool onScreen) || !onScreen)
+                // Offscreen contacts are clamped to the view edge and drawn as chevrons; clicking the
+                // chevron selects the contact too (same clamped anchor as the overlay/card).
+                if (!TryGetContactPos(game, runtime, observer, c, tuning, time, out Vector2 pos, out _))
                 {
                     continue;
                 }
@@ -342,16 +362,31 @@ internal static class RadarGui
         }
     }
 
-    private static List<RadarContact> VisibleContacts(RadarObserver observer)
+    private static void FillVisibleContacts(RadarObserver observer, List<RadarContact> list)
     {
-        var list = new List<RadarContact>();
+        list.Clear();
         foreach (KeyValuePair<string, RadarContact> kv in observer.Contacts)
         {
             RadarContact c = kv.Value;
             if (!RadarView.IsVisibleOnPanel(c)) continue;
             list.Add(c);
         }
-        return list;
+    }
+
+    /// <summary>Live distance from own ship to the contact world point (same as the panel); snapshot fallback.</summary>
+    private static float LiveContactRange(WorldVector2 ownWorld, RadarContact c, float fallbackRange, RadarTuning tuning, double time)
+    {
+        if (c.State == ContactState.Tracked && RadarView.ContactWorldPosition(c, time, tuning, out float wx, out float wy))
+        {
+            float dx = wx - ownWorld.X;
+            float dy = wy - ownWorld.Y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 > 1e-4f && !float.IsNaN(d2) && !float.IsInfinity(d2))
+            {
+                return MathF.Sqrt(d2);
+            }
+        }
+        return fallbackRange;
     }
 
     private static RadarContact? FindSelected(List<RadarContact> contacts, string? key)
@@ -445,21 +480,28 @@ internal static class RadarGui
                 float cy = uiScreenRect.Y + height * 0.5f + 8f;
                 float radius = MathF.Min(width, height) * 0.38f;
                 Vector2 center = new Vector2(cx, cy);
-                DrawCircleOutlineImmediate(gfx, center, radius, 0.9f, new Color(0.72f, 0.76f, 0.80f, 0.62f), 56);
+                float circleAlpha = observer.BestActive ? 0.62f : 0.62f * PassiveFovAlphaFactor;
+                DrawCircleOutlineImmediate(gfx, center, radius, 0.9f, new Color(0.72f, 0.76f, 0.80f, circleAlpha), 56);
 
                 // Best radar ship silhouette (green, nose up), behind contact markers.
                 DrawSilhouette(gfx, runtime, center, 40f);
 
                 // Sweep bar: 1.5 s per 90 deg, ship-relative frame, logical time (stops on pause).
+                // Passive radar does not sweep (owner 27.12.2026 12:20).
                 float ownHeadingDeg = RadarGeometry.NormalizeDegrees(LiveOwnHeadingRadians(runtime, observer) * (180f / MathF.PI)) + 90f;
-                float sweep = RadarSystem.SweepDegreesAt(time, tuning) - ownHeadingDeg;
-                float sweepRad = sweep * (MathF.PI / 180f);
-                Vector2 sweepEnd = new Vector2(cx + MathF.Cos(sweepRad) * radius, cy + MathF.Sin(sweepRad) * radius);
-                DrawLineImmediate(gfx, center, sweepEnd, 1.0f, new Color(0.90f, 0.93f, 0.96f, 0.72f));
+                if (observer.BestActive)
+                {
+                    float sweep = RadarSystem.SweepDegreesAt(time, tuning) - ownHeadingDeg;
+                    float sweepRad = sweep * (MathF.PI / 180f);
+                    Vector2 sweepEnd = new Vector2(cx + MathF.Cos(sweepRad) * radius, cy + MathF.Sin(sweepRad) * radius);
+                    DrawLineImmediate(gfx, center, sweepEnd, 1.0f, new Color(0.90f, 0.93f, 0.96f, 0.72f));
+                }
 
                 float displayRange = MathF.Max(1000f, observer.BestRangeMeters);
-                List<RadarContact> contacts = VisibleContacts(observer);
-                var labelItems = new List<(Vector2 Pos, float Range, Color Color, bool Selected)>();
+                List<RadarContact> contacts = VisibleScratch;
+                FillVisibleContacts(observer, contacts);
+                List<(Vector2 Pos, float Range, Color Color, bool Selected)> labelItems = PanelLabelsScratch;
+                labelItems.Clear();
                 for (int i = 0; i < contacts.Count; i++)
                 {
                     RadarContact c = contacts[i];
@@ -533,7 +575,10 @@ internal static class RadarGui
                 string kmUnit = T("GlobalWar/Radar/UnitKm");
                 float labelHeight = MathF.Max(10f, MeasureText("Ag", PanelFontSize).Y) + 2f;
                 Rect labelBounds = Rect.FromEdges(uiScreenRect.Left + 4f, modeRect.Bottom + 4f, uiScreenRect.Right - 4f, uiScreenRect.Bottom - 4f);
-                var occupied = new List<Rect> { modeRect, passiveRect };
+                List<Rect> occupied = OccupiedScratch;
+                occupied.Clear();
+                occupied.Add(modeRect);
+                occupied.Add(passiveRect);
                 labelItems.Sort((a, b) =>
                 {
                     if (a.Selected != b.Selected) return a.Selected ? -1 : 1;
@@ -578,32 +623,66 @@ internal static class RadarGui
         }
         string key = runtime.BestShipKey;
         long signature = SilhouetteSignature(ship);
-        if (!SilhouetteCache.TryGetValue(key, out SilhouetteEntry? entry) || entry == null || entry.Signature != signature)
+        if (!SilhouetteCache.TryGetValue(key, out SilhouetteEntry? entry) || entry == null)
         {
             if (SilhouetteCache.Count > 64) SilhouetteCache.Clear();
-            entry = new SilhouetteEntry { Rects = BuildSilhouetteRects(ship), Signature = signature };
+            entry = new SilhouetteEntry();
+            FillSilhouetteEntry(entry, ship, signature);
             SilhouetteCache[key] = entry;
         }
-        List<Rect> rects = entry.Rects;
-        if (rects.Count == 0) return;
+        else if (entry.Signature != signature)
+        {
+            // Rebuild in place (reuses the Prepared list) when parts change or the ship turns enough
+            // to change the 2-degree heading bucket included in the signature.
+            FillSilhouetteEntry(entry, ship, signature);
+        }
+        List<(float Cx, float Cy, float W, float H)> prepared = entry.Prepared;
+        if (prepared.Count == 0) return;
+        float delta = entry.Delta;
+        float w = MathF.Max(1f, entry.MaxX - entry.MinX);
+        float h = MathF.Max(1f, entry.MaxY - entry.MinY);
+        float scale = maxSize / MathF.Max(w, h);
+        float ox = center.X - (entry.MinX + entry.MaxX) * 0.5f * scale;
+        float oy = center.Y - (entry.MinY + entry.MaxY) * 0.5f * scale;
+        gfx.SetToMaterial(null);
+        for (int i = 0; i < prepared.Count; i++)
+        {
+            (float pcx, float pcy, float pw, float ph) = prepared[i];
+            float px = ox + pcx * scale;
+            float py = oy + pcy * scale;
+            float hw = pw * scale * 0.5f;
+            float hh = ph * scale * 0.5f;
+            Quad q = new Quad(Rect.FromEdges(px - hw, py - hh, px + hw, py + hh), delta, SilhouetteColor);
+            gfx.Draw(in q);
+        }
+        DrawLineImmediate(gfx, new Vector2(center.X, oy - 4f), new Vector2(center.X, oy - 1f), 1.4f, SilhouetteColor);
+    }
+
+    private static void FillSilhouetteEntry(SilhouetteEntry entry, Ship ship, long signature)
+    {
+        entry.Signature = signature;
+        entry.Prepared.Clear();
+        List<Rect> rects = SilhouetteRectsScratch;
+        rects.Clear();
+        FillSilhouetteRects(ship, rects);
+        if (rects.Count == 0)
+        {
+            entry.Delta = 0f;
+            entry.MinX = entry.MinY = entry.MaxX = entry.MaxY = 0f;
+            return;
+        }
         // Ship-local cells use the same Y-down frame as the UI; the nose points at FlightDirection.
-        // Rotate the blueprint so the nose points up on the panel.
-        float flight;
-        try
-        {
-            flight = (float)ship.FlightDirection;
-        }
-        catch
-        {
-            flight = -(MathF.PI / 2f);
-        }
+        // Rotate the blueprint so the nose points up on the panel (rebuilt when the heading bucket
+        // in the signature changes, see SilhouetteSignature).
+        float flight = ReadFlightDirection(ship);
         float delta = -(MathF.PI / 2f) - flight;
+        entry.Delta = delta;
         float cos = MathF.Cos(delta);
         float sin = MathF.Sin(delta);
         float absCos = MathF.Abs(cos);
         float absSin = MathF.Abs(sin);
         float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
-        var prepared = new List<(float Cx, float Cy, float W, float H)>(rects.Count);
+        List<(float Cx, float Cy, float W, float H)> prepared = entry.Prepared;
         for (int i = 0; i < rects.Count; i++)
         {
             Rect r = rects[i];
@@ -619,23 +698,31 @@ internal static class RadarGui
             if (rx + ex > maxX) maxX = rx + ex;
             if (ry + ey > maxY) maxY = ry + ey;
         }
-        float w = MathF.Max(1f, maxX - minX);
-        float h = MathF.Max(1f, maxY - minY);
-        float scale = maxSize / MathF.Max(w, h);
-        float ox = center.X - (minX + maxX) * 0.5f * scale;
-        float oy = center.Y - (minY + maxY) * 0.5f * scale;
-        gfx.SetToMaterial(null);
-        for (int i = 0; i < prepared.Count; i++)
+        entry.MinX = minX;
+        entry.MinY = minY;
+        entry.MaxX = maxX;
+        entry.MaxY = maxY;
+    }
+
+    /// <summary>Ship heading in radians normalized to [0, 2*PI); non-finite values fall back to "up".</summary>
+    private static float ReadFlightDirection(Ship ship)
+    {
+        float flight;
+        try
         {
-            (float pcx, float pcy, float pw, float ph) = prepared[i];
-            float px = ox + pcx * scale;
-            float py = oy + pcy * scale;
-            float hw = pw * scale * 0.5f;
-            float hh = ph * scale * 0.5f;
-            Quad q = new Quad(Rect.FromEdges(px - hw, py - hh, px + hw, py + hh), delta, SilhouetteColor);
-            gfx.Draw(in q);
+            flight = (float)ship.FlightDirection;
         }
-        DrawLineImmediate(gfx, new Vector2(center.X, oy - 4f), new Vector2(center.X, oy - 1f), 1.4f, SilhouetteColor);
+        catch
+        {
+            flight = -(MathF.PI / 2f);
+        }
+        if (!float.IsFinite(flight))
+        {
+            flight = -(MathF.PI / 2f);
+        }
+        const float twoPi = MathF.PI * 2f;
+        flight -= twoPi * MathF.Floor(flight / twoPi);
+        return flight;
     }
 
     private static long SilhouetteSignature(Ship ship)
@@ -643,6 +730,11 @@ internal static class RadarGui
         long hash = 17;
         try
         {
+            // Heading is part of the signature (2-degree buckets over the normalized [0, 2*PI) angle):
+            // the cached silhouette is rotated by FlightDirection, so a turning ship must rebuild it
+            // (reused Prepared list, no alloc).
+            float flight = ReadFlightDirection(ship);
+            hash = hash * 31 + (long)MathF.Round(flight * 28.64789f);
             for (int i = 0; i < ship.Parts.Count; i++)
             {
                 Part part = ship.Parts[i];
@@ -662,9 +754,8 @@ internal static class RadarGui
         return hash;
     }
 
-    private static List<Rect> BuildSilhouetteRects(Ship ship)
+    private static void FillSilhouetteRects(Ship ship, List<Rect> rects)
     {
-        var rects = new List<Rect>();
         try
         {
             for (int i = 0; i < ship.Parts.Count; i++)
@@ -678,9 +769,8 @@ internal static class RadarGui
         }
         catch
         {
-            return rects;
+            // Keep whatever was collected so far (same behavior as the old list-returning helper).
         }
-        return rects;
     }
 
     // ---------------------------------------------------------------- overlay
@@ -726,8 +816,10 @@ internal static class RadarGui
                 if (radiusUi < 4f) return;
 
                 // ---------------- collect contacts / selected card before raw drawing
-                List<RadarContact> contacts = VisibleContacts(observer);
-                var items = new List<ContactDraw>(contacts.Count);
+                List<RadarContact> contacts = VisibleScratch;
+                FillVisibleContacts(observer, contacts);
+                List<ContactDraw> items = ItemsScratch;
+                items.Clear();
                 for (int i = 0; i < contacts.Count; i++)
                 {
                     RadarContact c = contacts[i];
@@ -746,7 +838,7 @@ internal static class RadarGui
                 Color selectedColor = WhiteColor;
                 if (selected != null && fade > 0.05f
                     && TryGetContactPos(game, runtime, observer, selected, tuning, time, out selectedPos, out _)
-                    && TryBuildCard(selected, tuning, out card, out selectedColor) && card != null)
+                    && TryBuildCard(selected, tuning, ownWorld, time, out card, out selectedColor) && card != null)
                 {
                     Rect view = ViewUiRect(game);
                     cardRect = PlaceCard(selectedPos, view, card.Width, card.Height);
@@ -759,11 +851,13 @@ internal static class RadarGui
                 Rect viewRect = ViewUiRect(game);
 
                 // ---------------- phase 1: raw geometry
+                bool radarActive = observer.BestActive;
                 float alpha = Math.Clamp(tuning.OverlayAlpha, 0.05f, 0.5f) * fade;
+                if (!radarActive) alpha *= PassiveFovAlphaFactor;
                 Color fovColor = new Color(0.92f, 0.95f, 0.98f, alpha);
                 RadarMode mode = observer.BestMode;
                 float headingDeg = RadarGeometry.NormalizeDegrees(LiveOwnHeadingRadians(runtime, observer) * (180f / MathF.PI));
-                DrawFov(gfx, game, ownWorld, mode, headingDeg, radiusUi, fovColor, tuning, time);
+                DrawFov(gfx, game, ownWorld, mode, headingDeg, radiusUi, fovColor, tuning, time, radarActive);
 
                 // RWR arcs around the ship (white/yellow/red, enemy radars only, fade with overlay).
                 DrawRwrAround(gfx, shipUi, observer, tuning, time, 0f, fade);
@@ -822,12 +916,14 @@ internal static class RadarGui
                     // Greedy declutter: hovered first, then nearest contacts; a label that would overlap
                     // the card or an already placed label is moved to another side or skipped.
                     Rect labelBounds = Rect.FromEdges(viewRect.Left + 6f, viewRect.Top + 62f, viewRect.Right - 6f, viewRect.Bottom - 6f);
-                    var occupied = new List<Rect>();
+                    List<Rect> occupied = OccupiedScratch;
+                    occupied.Clear();
                     if (showCard && card != null)
                     {
                         occupied.Add(cardRect);
                     }
-                    var order = new List<int>(items.Count);
+                    List<int> order = OrderScratch;
+                    order.Clear();
                     for (int i = 0; i < items.Count; i++)
                     {
                         if (showCard && selectedOk && selected != null && items[i].Contact.TargetKey == selected.TargetKey)
@@ -842,7 +938,9 @@ internal static class RadarGui
                         bool hb = hoveredKey != null && items[b].Contact.TargetKey == hoveredKey;
                         if (ha != hb) return ha ? -1 : 1;
                         if (items[a].OnScreen != items[b].OnScreen) return items[a].OnScreen ? -1 : 1;
-                        return items[a].Contact.RangeMeters.CompareTo(items[b].Contact.RangeMeters);
+                        float ra = LiveContactRange(ownWorld, items[a].Contact, items[a].Contact.RangeMeters, tuning, time);
+                        float rb = LiveContactRange(ownWorld, items[b].Contact, items[b].Contact.RangeMeters, tuning, time);
+                        return ra.CompareTo(rb);
                     });
                     float labelH = lineH * 2f + 2f;
                     for (int k = 0; k < order.Count; k++)
@@ -852,7 +950,8 @@ internal static class RadarGui
                         bool hovered = hoveredKey != null && c.TargetKey == hoveredKey;
                         float cAlpha = MathF.Max(0.55f, RadarView.ContactAlpha(c, tuning)) * fade;
                         Color color = ColorForContact(c, cAlpha);
-                        string dist = RadarView.FormatDistance(c.RangeMeters, kmUnit);
+                        float liveRange = LiveContactRange(ownWorld, c, c.RangeMeters, tuning, time);
+                        string dist = RadarView.FormatDistance(liveRange, kmUnit);
                         string speed = speedLine.Replace("{0}", RadarView.FormatSpeed(c.SpeedMetersPerSecond, mpsUnit));
                         float labelW = MathF.Max(MeasureText(dist, OverlayFontSize).X, MeasureText(speed, OverlayFontSize).X) + 2f;
                         if (!TryPlaceLabel(labelBounds, labelW, labelH, item.Pos, 9f, occupied, hovered, out Vector2 topLeft))
@@ -896,7 +995,7 @@ internal static class RadarGui
         return hovered;
     }
 
-    private static void DrawFov(GraphicsManager gfx, GameRoot game, WorldVector2 ownWorld, RadarMode mode, float headingDeg, float radiusUi, Color color, RadarTuning tuning, double time)
+    private static void DrawFov(GraphicsManager gfx, GameRoot game, WorldVector2 ownWorld, RadarMode mode, float headingDeg, float radiusUi, Color color, RadarTuning tuning, double time, bool radarActive)
     {
         Vector2 shipUi = Vector2.Zero;
         if (!TryWorldToUi(game, ownWorld.X, ownWorld.Y, out shipUi))
@@ -911,6 +1010,11 @@ internal static class RadarGui
         else
         {
             DrawSector(gfx, game, ownWorld, headingDeg - half, headingDeg + half, radiusUi, OverlayLineWidth, color);
+        }
+        // Passive radar (switched off) does not sweep: no moving beam (owner 27.12.2026 12:20).
+        if (!radarActive)
+        {
+            return;
         }
         // Single moving sweep line inside the sector (owner 27.12.2026: the old -14 deg afterglow
         // looked like a second real beam). One line = one sweep.
@@ -1127,7 +1231,7 @@ internal static class RadarGui
 
     // ---------------------------------------------------------------- contact card
 
-    private static bool TryBuildCard(RadarContact contact, RadarTuning tuning, out CardModel? model, out Color titleColor)
+    private static bool TryBuildCard(RadarContact contact, RadarTuning tuning, WorldVector2 ownWorld, double time, out CardModel? model, out Color titleColor)
     {
         model = null;
         titleColor = WhiteColor;
@@ -1149,7 +1253,8 @@ internal static class RadarGui
             string kmUnit = T("GlobalWar/Radar/UnitKm");
             string mpsUnit = T("GlobalWar/Radar/UnitMps");
             var rows = new List<(string Label, string Value)>();
-            rows.Add((T("GlobalWar/Radar/Distance"), RadarView.FormatDistance(contact.RangeMeters, kmUnit)));
+            float liveRange = LiveContactRange(ownWorld, contact, contact.RangeMeters, tuning, time);
+            rows.Add((T("GlobalWar/Radar/Distance"), RadarView.FormatDistance(liveRange, kmUnit)));
             rows.Add((T("GlobalWar/Radar/Speed"), RadarView.FormatSpeed(contact.SpeedMetersPerSecond, mpsUnit)));
             if (wreck)
             {
@@ -1389,6 +1494,12 @@ internal static class RadarGui
 
     private static Vector2 MeasureText(string text, int pixelSize)
     {
+        if (text == null) text = "";
+        (string, int) key = (text, pixelSize);
+        if (TextMeasureCache.TryGetValue(key, out Vector2 cached))
+        {
+            return cached;
+        }
         Font font = Font.Default;
         float maxWidth = 0f;
         for (int pass = 0; pass < font.PassCount; pass++)
@@ -1404,7 +1515,13 @@ internal static class RadarGui
             }
             if (width > maxWidth) maxWidth = width;
         }
-        return new Vector2(MathF.Max(0f, maxWidth), font.GetLineHeight(pixelSize, FontStyle.Regular));
+        var result = new Vector2(MathF.Max(0f, maxWidth), font.GetLineHeight(pixelSize, FontStyle.Regular));
+        if (TextMeasureCache.Count > 1024)
+        {
+            TextMeasureCache.Clear();
+        }
+        TextMeasureCache[key] = result;
+        return result;
     }
 
     private static string Ellipsize(string text, float maxWidth, int pixelSize)

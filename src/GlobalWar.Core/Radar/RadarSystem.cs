@@ -64,6 +64,7 @@ public sealed class RadarSystem
         if (observer == null) throw new ArgumentNullException(nameof(observer));
         if (ctx == null) throw new ArgumentNullException(nameof(ctx));
         RadarTuning t = Tuning;
+        observer.Migrations.Clear();
         float dt = Math.Max(0f, ctx.Dt);
         float sweep = SweepDegreesAt(ctx.Time, t);
         // A backward time jump (load/rewind) must not sweep a huge fake arc and reveal contacts.
@@ -147,6 +148,9 @@ public sealed class RadarSystem
         {
             RadarContact c = kv.Value;
             if (string.IsNullOrEmpty(c.RecordKey)) continue;
+            // Only far strategic-record contacts (fleet/convoy markers) turn into real ships. A contact
+            // that was already a real ship (Kind=Ship) must not inherit a sibling's contact when it dies.
+            if (c.Kind != RadarTargetKind.Fleet && c.Kind != RadarTargetKind.Convoy) continue;
             if (FindEntity(entities, c.TargetKey) != null) continue;
             for (int i = 0; i < entities.Count; i++)
             {
@@ -183,6 +187,15 @@ public sealed class RadarSystem
             moved.ShipCount = newTarget.ShipCount;
             moved.PartCountEstimate = newTarget.PartCount;
             observer.Contacts[newKey] = moved;
+            observer.Migrations[oldKey] = newKey;
+            // A player lock taken on the record marker follows the migrated contact to the real ship.
+            for (int l = 0; l < observer.Locks.Count; l++)
+            {
+                if (observer.Locks[l].TargetKey == oldKey)
+                {
+                    observer.Locks[l].TargetKey = newKey;
+                }
+            }
         }
 
         // Existing contacts: progress, classification, degradation, snapshots.
@@ -406,7 +419,8 @@ public sealed class RadarSystem
             RadarLock l = observer.Locks[i];
             bool valid = false;
             RadarEntity? target = null;
-            if (observer.BestActive && observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out RadarContact? c) && c.Kind != RadarTargetKind.Wreck && c.State == ContactState.Tracked && c.Classified && c.Identity == RadarIdentity.Enemy)
+            RadarContact? c = null;
+            if (observer.BestActive && observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out c) && c.Kind != RadarTargetKind.Wreck && c.State == ContactState.Tracked && c.Classified && c.Identity == RadarIdentity.Enemy)
             {
                 target = FindEntity(entities, l.TargetKey);
                 if (target != null && target.IsAlive)
@@ -420,10 +434,17 @@ public sealed class RadarSystem
                     }
                 }
             }
-            if (valid && target != null)
+            if (valid && target != null && c != null)
             {
-                float nebClarity = RadarGeometry.EffectiveClarity(bestProfile, inNebula(target.Position) || inNebula(best.Position), t);
-                l.Progress = MathF.Min(1f, l.Progress + dt * nebClarity / t.LockSeconds);
+                // Same start delay as the enemy RWR lock: a fresh track must persist TrackSeconds
+                // plus LockStartDelaySeconds before lock progress begins to build. While the target
+                // stays valid but has not matured yet the lock is held (not decayed, not grown), so a
+                // lock engaged right at TrackSeconds is not lost during the start delay.
+                if (c.Progress >= t.TrackSeconds + t.LockStartDelaySeconds)
+                {
+                    float nebClarity = RadarGeometry.EffectiveClarity(bestProfile, inNebula(target.Position) || inNebula(best.Position), t);
+                    l.Progress = MathF.Min(1f, l.Progress + dt * nebClarity / t.LockSeconds);
+                }
             }
             else
             {

@@ -34,11 +34,14 @@ internal sealed class RadarRuntime
     private readonly Dictionary<string, RecordPos> _recordPositions = new Dictionary<string, RecordPos>(StringComparer.Ordinal);
     private readonly Dictionary<string, ContactLogState> _contactLog = new Dictionary<string, ContactLogState>(StringComparer.Ordinal);
     private readonly Dictionary<string, RwrState> _rwrLog = new Dictionary<string, RwrState>(StringComparer.Ordinal);
+    private readonly HashSet<string> _contactSeen = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> _rwrSeen = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<string> _staleLogKeys = new List<string>();
+    private readonly List<RadarCoverageCircle> _coverage = new List<RadarCoverageCircle>();
     private readonly List<float> _tickMs = new List<float>(1024);
     private StrategyState? _recordInfoStrategy;
     private long _recordInfoTick = -1;
     private Dictionary<string, ShipRecordInfo>? _recordInfoCache;
-    private HashSet<int> _recordMaterializedCache = new HashSet<int>();
     private WorldModel? _staticWorldRef;
     private StrategyState? _staticStrategyRef;
     private long _staticTick = -1;
@@ -119,7 +122,12 @@ internal sealed class RadarRuntime
         _recordInfoStrategy = null;
         _recordInfoTick = -1;
         _recordInfoCache = null;
-        _recordMaterializedCache = new HashSet<int>();
+        _contactSeen.Clear();
+        _rwrSeen.Clear();
+        _staleLogKeys.Clear();
+        _coverage.Clear();
+        _enabled = false;
+        _disabledLogged = false;
         _staticWorldRef = null;
         _staticStrategyRef = null;
         _staticTick = -1;
@@ -135,6 +143,7 @@ internal sealed class RadarRuntime
         _modes.Clear();
         _passive.Clear();
         _observer.Contacts.Clear();
+        _observer.Migrations.Clear();
         _observer.Locks.Clear();
         _observer.Rwr.Clear();
         _observer.EnemyTracks.Clear();
@@ -171,7 +180,7 @@ internal sealed class RadarRuntime
         {
             return;
         }
-        if (game.NetManager == null || game.NetManager.IsMultiplayer)
+        if (game.NetManager != null && game.NetManager.IsMultiplayer)
         {
             _enabled = false;
             if (!_disabledLogged)
@@ -192,6 +201,8 @@ internal sealed class RadarRuntime
             _lastLogicalTime = time;
             _accumulator = 0.0;
             _farLastTime = -1.0;
+            _farStrategy = null;
+            _farTick = -1;
             _recordPositions.Clear();
         }
         double dtLogical = time - _lastLogicalTime;
@@ -366,7 +377,7 @@ internal sealed class RadarRuntime
         }
         else
         {
-            recordInfo = BuildRecordInfo(strategy, out _recordMaterializedCache);
+            recordInfo = BuildRecordInfo(strategy);
             _recordInfoStrategy = strategy;
             _recordInfoTick = strategy != null ? strategy.Tick : -1;
             _recordInfoCache = recordInfo;
@@ -578,13 +589,6 @@ internal sealed class RadarRuntime
         BestShip = bestShip;
         _enabled = true;
 
-        // Remember the selected contact's record key so a fleet/convoy record -> ship migration
-        // (fleet:N -> ship:uid) keeps the card/selection on the same contact.
-        string selectedRecordKey = "";
-        if (!string.IsNullOrEmpty(SelectedContactKey) && _observer.Contacts.TryGetValue(SelectedContactKey, out RadarContact? selectedBefore))
-        {
-            selectedRecordKey = selectedBefore.RecordKey;
-        }
         // Ensure best entity reflects current mode/passive state.
         var ctx = new RadarStepContext
         {
@@ -595,20 +599,22 @@ internal sealed class RadarRuntime
             Tuning = Cfg
         };
         _system.Step(_observer, ctx);
-        if (!string.IsNullOrEmpty(SelectedContactKey)
-            && !_observer.Contacts.ContainsKey(SelectedContactKey)
-            && !string.IsNullOrEmpty(selectedRecordKey)
-            && (SelectedContactKey.StartsWith("fleet:", StringComparison.Ordinal) || SelectedContactKey.StartsWith("convoy:", StringComparison.Ordinal)))
+        if (!string.IsNullOrEmpty(SelectedContactKey) && !_observer.Contacts.ContainsKey(SelectedContactKey))
         {
-            foreach (KeyValuePair<string, RadarContact> kv in _observer.Contacts)
+            // Selection lost its contact: follow the Core's record->ship migration when there is one,
+            // otherwise clear it (never guess a sibling ship, never keep a dead key).
+            string oldKey = SelectedContactKey;
+            if (_observer.Migrations.TryGetValue(oldKey, out string? migratedKey) && _observer.Contacts.ContainsKey(migratedKey))
             {
-                if (kv.Value.RecordKey == selectedRecordKey)
-                {
-                    string oldKey = SelectedContactKey;
-                    SelectedContactKey = kv.Key;
-                    ModEntry.Log("RADAR select remap old=" + oldKey + " new=" + kv.Key);
-                    break;
-                }
+                SelectedContactKey = migratedKey;
+                ModEntry.Log("RADAR select remap old=" + oldKey + " new=" + migratedKey);
+            }
+            else
+            {
+                // Migrated contact no longer exists (e.g. destroyed before the move): drop selection
+                // instead of jumping to a sibling ship that shares the same RecordKey.
+                SelectedContactKey = null;
+                ModEntry.Log("RADAR select clear old=" + oldKey);
             }
         }
 
@@ -743,14 +749,12 @@ internal sealed class RadarRuntime
         public string Name = "";
     }
 
-    private Dictionary<string, ShipRecordInfo> BuildRecordInfo(StrategyState? strategy, out HashSet<int> materializedRecords)
+    private Dictionary<string, ShipRecordInfo> BuildRecordInfo(StrategyState? strategy)
     {
         var map = new Dictionary<string, ShipRecordInfo>(StringComparer.Ordinal);
-        materializedRecords = new HashSet<int>();
         if (strategy == null) return map;
         foreach (FleetRecord fleet in strategy.Fleets)
         {
-            materializedRecords.Add(fleet.Id);
             float power = AutoBattle.RawStrength(fleet.Ships);
             float signal = Cfg.RecordSignal(power);
             foreach (ShipRecord ship in fleet.Ships)
@@ -769,7 +773,6 @@ internal sealed class RadarRuntime
         }
         foreach (ConvoyRecord convoy in strategy.Convoys)
         {
-            materializedRecords.Add(convoy.Id);
             float power = AutoBattle.RawStrength(convoy.Ships);
             float signal = Cfg.RecordSignal(power);
             foreach (ShipRecord ship in convoy.Ships)
@@ -911,9 +914,10 @@ internal sealed class RadarRuntime
         return new WorldVector2(0f, 0f);
     }
 
+    /// <summary>Reused buffer: valid until the next radar step (callers must not retain it).</summary>
     public List<RadarCoverageCircle> FriendlyCoverage()
     {
-        var result = new List<RadarCoverageCircle>();
+        _coverage.Clear();
         for (int i = 0; i < _entities.Count; i++)
         {
             RadarEntity e = _entities[i];
@@ -921,16 +925,17 @@ internal sealed class RadarRuntime
             RadarProfile p = RadarGeometry.Profile(e, Cfg);
             if (p.RangeMeters > 0f)
             {
-                result.Add(new RadarCoverageCircle(e.Position, p.RangeMeters));
+                _coverage.Add(new RadarCoverageCircle(e.Position, p.RangeMeters));
             }
         }
-        return result;
+        return _coverage;
     }
 
     private void UpdateContactLog()
     {
         int logged = 0;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seen = _contactSeen;
+        seen.Clear();
         foreach (KeyValuePair<string, RadarContact> kv in _observer.Contacts)
         {
             RadarContact c = kv.Value;
@@ -956,7 +961,8 @@ internal sealed class RadarRuntime
         }
         if (_contactLog.Count > 64)
         {
-            var stale = new List<string>();
+            List<string> stale = _staleLogKeys;
+            stale.Clear();
             foreach (string key in _contactLog.Keys)
             {
                 if (!seen.Contains(key)) stale.Add(key);
@@ -967,7 +973,8 @@ internal sealed class RadarRuntime
 
     private void UpdateRwrLog()
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seen = _rwrSeen;
+        seen.Clear();
         for (int i = 0; i < _observer.Rwr.Count; i++)
         {
             RadarRwrBurst b = _observer.Rwr[i];
@@ -980,7 +987,8 @@ internal sealed class RadarRuntime
         }
         if (_rwrLog.Count > 32)
         {
-            var stale = new List<string>();
+            List<string> stale = _staleLogKeys;
+            stale.Clear();
             foreach (string key in _rwrLog.Keys)
             {
                 if (!seen.Contains(key)) stale.Add(key);

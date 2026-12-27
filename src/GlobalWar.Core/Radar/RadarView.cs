@@ -34,7 +34,7 @@ public static class RadarView
     }
 
     /// <summary>Project a contact into panel circle coordinates using its snapshot polar values (no per-frame jitter).</summary>
-    public static (float X, float Y) PanelPosition(RadarContact contact, float maxRangeMeters, float centerX, float centerY, float circleRadiusPx, RadarTuning tuning, double time, float ownHeadingDegrees = 0f)
+    public static (float X, float Y) PanelPosition(RadarContact contact, float maxRangeMeters, float centerX, float centerY, float circleRadiusPx, float ownHeadingDegrees = 0f)
     {
         if (contact == null) throw new ArgumentNullException(nameof(contact));
         return PanelPositionFromPolar(contact.BearingDegrees, contact.RangeMeters, maxRangeMeters, centerX, centerY, circleRadiusPx, ownHeadingDegrees);

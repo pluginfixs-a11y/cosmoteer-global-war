@@ -679,7 +679,12 @@ public class RadarTests
         Assert.Equal("locking", reason1);
         Assert.False(sys.TryTogglePlayerLock(obs, "e2", out string reason2));
         Assert.Equal("no_slot", reason2);
-        Run(sys, obs, entities, ref time, 0.1f, 6.5);
+        // LockStartDelaySeconds: a fresh lock does not build progress until the contact has been
+        // tracked for TrackSeconds + LockStartDelaySeconds (same gate as the enemy RWR lock).
+        float progressAtStart = obs.Locks[0].Progress;
+        Run(sys, obs, entities, ref time, 0.1f, 0.5);
+        Assert.True(obs.Locks[0].Progress <= progressAtStart + 1e-5f, "progress=" + obs.Locks[0].Progress);
+        Run(sys, obs, entities, ref time, 0.1f, 7.5);
         Assert.True(obs.Locks[0].Locked);
         // Target leaves cone -> lock decays and drops.
         e1.Position = new WorldVector2(-10_000f, 0f);
@@ -710,7 +715,7 @@ public class RadarTests
             Revealed = true,
             Classified = false
         };
-        (float x, float y) = RadarView.PanelPosition(c, 30_000f, 100f, 100f, 60f, t, 0.0);
+        (float x, float y) = RadarView.PanelPosition(c, 30_000f, 100f, 100f, 60f, 0f);
         Assert.Equal(130f, x, 1);
         Assert.Equal(100f, y, 1);
         Assert.Equal("25 km", RadarView.FormatDistance(25_000f, "km"));
@@ -956,6 +961,72 @@ public class RadarTests
         Assert.NotEmpty(bad7.Validate());
         var bad8 = new RadarTuning { DeadReckonMaxSeconds = 0f };
         Assert.NotEmpty(bad8.Validate());
+        var bad9 = new RadarTuning { RwrMinAlpha = 0.5f };
+        Assert.NotEmpty(bad9.Validate());
+        var ok9 = new RadarTuning { RwrMinAlpha = 0.75f };
+        Assert.Empty(ok9.Validate());
+    }
+
+    [Fact]
+    public void Step_Migration_RecordsTargetChosenByCore_EvenWithSiblingShips()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var record = Ship("fleet:7", 1, 10_000f, 0f, 0, kind: RadarTargetKind.Fleet, recordKey: "fleet:7", signal: 1.4f);
+        var entities = new List<RadarEntity> { own, record };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 12.0);
+        Assert.True(obs.Contacts.ContainsKey("fleet:7"));
+
+        // Two real ships share the fleet RecordKey; Core migrates to the first matching entity
+        // and records it in obs.Migrations so the runtime remap does not guess by dictionary order.
+        var shipB = Ship("ship:b", 1, 10_400f, 0f, 0, kind: RadarTargetKind.Ship, recordKey: "fleet:7", signal: 1.4f);
+        var shipA = Ship("ship:a", 1, 10_100f, 0f, 0, kind: RadarTargetKind.Ship, recordKey: "fleet:7", signal: 1.4f);
+        entities.Clear();
+        entities.Add(own);
+        entities.Add(shipB);
+        entities.Add(shipA);
+        time += 0.1;
+        sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = sys.Tuning });
+        Assert.False(obs.Contacts.ContainsKey("fleet:7"));
+        Assert.Equal("ship:b", obs.Migrations["fleet:7"]);
+        Assert.True(obs.Contacts.ContainsKey("ship:b"));
+        // Migrations are per-step: the next step starts with an empty map.
+        time += 0.1;
+        sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = sys.Tuning });
+        Assert.Empty(obs.Migrations);
+    }
+
+    [Fact]
+    public void Step_ShipDeathWithSiblingSameRecordKey_DoesNotMigrateContact()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var shipA = Ship("ship:a", 1, 10_000f, 0f, 0, kind: RadarTargetKind.Ship, recordKey: "fleet:7", signal: 1.4f);
+        var entities = new List<RadarEntity> { own, shipA };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 12.0);
+        Assert.True(obs.Contacts.ContainsKey("ship:a"));
+        Assert.True(obs.Contacts["ship:a"].Progress >= 10f);
+
+        // ship:a dies; its fleet sibling ship:b appears at the same place with the same RecordKey.
+        // A real-ship contact must never inherit the sibling's contact (no ghost, no migration).
+        var shipB = Ship("ship:b", 1, 10_300f, 0f, 0, kind: RadarTargetKind.Ship, recordKey: "fleet:7", signal: 1.4f);
+        entities.Remove(shipA);
+        entities.Add(shipB);
+        time += 0.1;
+        sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = sys.Tuning });
+        Assert.False(obs.Contacts.ContainsKey("ship:a"));
+        Assert.False(obs.Migrations.ContainsKey("ship:a"));
+        if (obs.Contacts.TryGetValue("ship:b", out RadarContact? fresh))
+        {
+            Assert.True(fresh.Progress < 2f, "progress=" + fresh.Progress);
+            Assert.Equal(RadarTargetKind.Ship, fresh.Kind);
+        }
     }
 }
 
