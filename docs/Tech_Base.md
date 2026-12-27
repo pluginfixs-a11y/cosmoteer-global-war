@@ -1,6 +1,8 @@
 # Tech_Base: база (Этап 1) - лимиты и сверх-разгон
 
-Обновлено: 25.12.2026. Код: `src/CosmoteerGlobalWar/`, `mod/`, `tests/`. План: `docs/plans/roadmap.md` (Этап 1), `docs/plans/base-boost.md`.
+Обновлено: 25.12.2026 (актуальное на 27.12.2026 - блок ниже; остальной текст - история этапа 1). Код: `src/CosmoteerGlobalWar/`, `mod/`, `tests/`. План: `docs/plans/roadmap.md` (Этап 1), `docs/plans/base-boost.md`.
+
+> **Актуальное на 27.12.2026 (007d):** радиус мира - пресеты 300 000 / 425 000 / 600 000 м, дефолт 425 000 (старые сейвы сохраняют свой радиус). `BoostManager.ApplyTurnCap`: каждый проход ставит `StoredBaseAngularVelocity * ActiveTurnRateFactor` от сохранённой ванильной базы (идемпотентно, мёртвая ветка восстановления удалена). `BoostGui` проверяет `NetManager` на null; `BoostPatches.AllowMPInput` postfix действует только на `GlobalWarGameModeManager`. Ошибки сохранения настроек показываются игроку строкой `SettingsApplyError` (`SettingsApplyErrorFmt` для валидации). `NetManager == null` = одиночная игра. Факты итераций 006-010 - `docs/Tech_Mode.md` §12, `docs/Tech_Radar.md`, `docs/Tech_Sim.md`, `docs/Tech_World.md`.
 
 ## Что реализовано
 

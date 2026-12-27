@@ -405,7 +405,7 @@ internal static class Program
             prevEventId = ev.Id;
             if (ev.Id > maxEventId) maxEventId = ev.Id;
         }
-        if (state.LastEventId < maxEventId) invariants = true;
+        if (state.LastEventId != maxEventId) invariants = true;
         string? prevPair = null;
         for (int i = 0; i < state.PendingPairs.Count; i++)
         {

@@ -1,6 +1,8 @@
 # Tech_Mode: API входа режима «Глобальная война» (Cosmoteer 0.30.5a)
 
-Обновлено: 25.12.2026. Источник фактов: декомпил `D:\Temp\decomp\cosmoteer` и `D:\Temp\decomp\halfling` (ILSpy), проверено чтением исходников; в игре проверяется на этапе 3.
+Обновлено: 25.12.2026 (дополнено 27.12.2026, см. §12). Источник фактов: декомпил `D:\Temp\decomp\cosmoteer` и `D:\Temp\decomp\halfling` (ILSpy), проверено чтением исходников; в игре проверяется на этапе 3.
+
+> Актуальные правила режимов, профиля и репутации на 27.12.2026 - §12. Разделы §8-§11 - история итераций 25-26.12.2026 (числа и описания в них могут быть устаревшими: пресеты радиуса, версии схемы, состав патчей).
 
 ## 1. Одиночный режим (SP): регистрация и меню
 
@@ -111,3 +113,14 @@
 - Миграция логируется: `STATE migrated vN->v3 world=kept|generated strategy=init spawn=true|false`. Старые v2-сейвы открываются этой сборкой, но НЕ открываются старой (schema > 2); перед установкой - бэкап `Auto-Save 2026-12-26_14-42-05.savedgame` (`D:\Temp\old-autosave-v2-backup.savedgame`).
 - Сохранение: `WriteTo` (фон) подставляет кэш `StateJson` из главного потока (пересобирается префиксом `GameSaveHandler.TrySaveAsAsync` перед `Task.Run`); `FillSaveHeaderInfo` берёт Credits/Fame из кэша профиля главного потока; `SyncProfileFromGame` вызывается только в `Update()`. Патчей стало 18 (17-й - `strategy.GameModeManager.AllowMPInput`, 18-й - `strategy.GameSaveHandler.TrySaveAsAsync`).
 - Проверено: копия старого v2-автосейва владельца в изолированном профиле - `STATE migrated v2->v3 world=kept strategy=init spawn=true`, `WORLD loaded ... ships=103`, `STRAT blueprints ok=44 missing=0`, материализация у дома, QuickSave/Load - `adopt tagged=66 stale=0`, `WORLD loaded ... ships=169` без дублей и ошибок; тесты `GlobalWarStateTests`/`WorldGeneratorTests` обновлены на v3 (legacy-тесты ставят schemaVersion=2 вручную). JSON с `StateBytes` - в `docs/Tech_Sim.md` §5.
+
+## 12. Актуальное на 27.12.2026 (007d): режимы, профиль, репутация, патчи
+
+- **Режимы:** Main / Observer / DevShow (SP), плюс MP-вход заготовкой (`MPStrategyInputV1`, `AllowMPInput`, `GlobalWarProtocol`), в MP стратегия/радар/тик выключены (`STRAT disabled reason=multiplayer`, `RADAR disabled reason=multiplayer`). `NetManager == null` трактуется как одиночная игра во всех подсистемах (`WarMapPatches`, `WarMapGui.Install`, `StrategyRuntime`, `RadarRuntime`, `AsteroidFieldLod`, `WorldSpawner`) - раньше часть из них при null отключалась.
+- **Профиль и деньги (контракт):** `PlayerState.Money` - рантайм-канон; `State.Profile.Money` - зеркало, обновляется в `Update`/`OnGameStarting`/`FillSaveHeaderInfo`/`WriteTo`. Main: 100 000; Observer/DevShow: 0. `ForceObserverEconomy()` вызывается в `FinishInitNewGame` и в `OnGameStarting` после `SyncProfileFromGame` (загрузка старого Observer-сейва с ненулевыми деньгами обнуляет их; в игре 27.12.2026 не проверялось - Observer-сейва в `.test-run` нет, только код/ревью).
+- **Репутация:** поле `Profile.Reputation` стартует с 0 и пока информационное (на 27.12.2026 ни один тик/событие её не меняет; контракт репутации - этап 6+); в `IntegrityHash` входит, в `ValidateState` не ограничивается.
+- **Якоря мира:** `WorldAnchors` - Observer видит мир только вокруг камеры, остальные режимы - все живые локальные корабли (fallback камера); см. `docs/Tech_World.md` §8.5.
+- **Схема:** v3 (26.12.2026), миграции v1->v2->v3; 007d ужесточил `ValidateStrategy` (см. `docs/Tech_Sim.md` §12), при этом `StateBytes=null` с `StateBytesVersion>0` - легальное состояние материализованных/прореженных записей (старый сейв владельца без этого правила не грузился).
+- **Патчи:** 18 (`PATCHES applied=18 failed=0`); `strategy.GameModeManager.AllowMPInput` (17-й), `strategy.GameSaveHandler.TrySaveAsAsync` (18-й), `gui.OnToggleMapClicked` (карта войны вместо галактической). `BoostPatches.AllowMPInput` postfix срабатывает только для `GlobalWarGameModeManager` (вне GW не вмешивается).
+- **Настройки:** ошибка применения показывается игроку строкой `SettingsApplyError` («Не удалось сохранить настройки. Подробности в логе.» / EN), сырой текст исключения остаётся только в логе; `BoostGui` проверяет `NetManager` на null.
+- **Сборка/тесты:** 272/272 xUnit (27.12.2026), `SimHarness --determinism` ok; список изменений - `specs/010-cleanup-007d/plan.md` §4 и `audit.md`.

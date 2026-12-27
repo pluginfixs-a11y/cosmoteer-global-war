@@ -47,7 +47,7 @@ internal static class WarMapPatches
         // Global War: never fall through to the vanilla galaxy map (replay/spectator included).
         try
         {
-            if (game.NetManager == null || game.NetManager.IsViewingReplay || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0))
+            if (game.NetManager != null && (game.NetManager.IsViewingReplay || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0)))
             {
                 return false;
             }
@@ -66,9 +66,16 @@ internal static class WarMapPatches
                 {
                     App.Director.PopState(open);
                 }
+                else
+                {
+                    // Map is open under another state (dialog): do not toggle blindly, just note it.
+                    ModEntry.LogOnce("WORLD map buried under another state");
+                }
             }
             else
             {
+                // NetManager == null (no sim network context): the map still opens read-only; IssueOrder
+                // rejects orders with reason=no-netmanager.
                 App.Director.PushState(new WarMapGui(game));
             }
         }
