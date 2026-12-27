@@ -49,6 +49,12 @@ public sealed class RadarTuning
     public float BearingErrorDegrees { get; set; } = 2.0f;
     public float RangeErrorFraction { get; set; } = 0.10f;
     public float SpeedErrorFraction { get; set; } = 0.25f;
+    /// <summary>Owner 27.12.2026 14:15: no position noise closer than this range (0.5 km must be exact).</summary>
+    public float CloseRangeNoiseFreeMeters { get; set; } = 2_000f;
+    /// <summary>Full bearing/range/speed noise from this range outward (smoothstep in between).</summary>
+    public float FullNoiseRangeMeters { get; set; } = 12_000f;
+    /// <summary>Targets slower than this are stationary: the snapshot keeps their estimated point fixed.</summary>
+    public float StationarySpeedThresholdMps { get; set; } = 1.0f;
 
     public float LockSeconds { get; set; } = 6.0f;
     public float LockDecaySeconds { get; set; } = 3.0f;
@@ -67,7 +73,16 @@ public sealed class RadarTuning
     public float OverlayPanStartWidths { get; set; } = 0.30f;
     public float OverlayPanEndWidths { get; set; } = 0.70f;
     public float BearingLineAlpha { get; set; } = 0.30f;
-    public float RwrMinAlpha { get; set; } = 0.75f;
+    /// <summary>Owner 27.12.2026 14:15: RWR more transparent (was 0.75).</summary>
+    public float RwrMinAlpha { get; set; } = 0.45f;
+    /// <summary>Fixed range scale for RWR arc distance from the ship (full arc at this emitter range).</summary>
+    public float RwrArcFullRangeMeters { get; set; } = 60_000f;
+    /// <summary>Two RWR bursts in the same bearing/state merge only when their source ranges are this close.</summary>
+    public float RwrMergeRangeMeters { get; set; } = 2_000f;
+    /// <summary>Owner 27.12.2026 14:15: contacts closer than this to the own ship are hidden.</summary>
+    public float HideContactRangeMeters { get; set; } = 750f;
+    /// <summary>Owner 27.12.2026 14:15: quick-info speed row is hidden below this speed.</summary>
+    public float SpeedLabelMinMps { get; set; } = 10f;
     public float FalseContactChance { get; set; } = 0f;
 
     public float TickIntervalSeconds { get; set; } = 0.10f;
@@ -115,6 +130,9 @@ public sealed class RadarTuning
         if (DetectSeconds <= 0 || TrackSeconds <= DetectSeconds || ClassifySeconds <= 0 || DecaySeconds <= 0) errors.Add("Radar contact timings invalid");
         if (SweepSecondsPer90 <= 0) errors.Add("Radar.SweepSecondsPer90 must be > 0");
         if (BearingErrorDegrees < 0 || RangeErrorFraction < 0 || SpeedErrorFraction < 0) errors.Add("Radar error values must be >= 0");
+        if (!float.IsFinite(CloseRangeNoiseFreeMeters) || CloseRangeNoiseFreeMeters < 0) errors.Add("Radar.CloseRangeNoiseFreeMeters must be >= 0");
+        if (!float.IsFinite(FullNoiseRangeMeters) || FullNoiseRangeMeters <= CloseRangeNoiseFreeMeters) errors.Add("Radar.FullNoiseRangeMeters must be > CloseRangeNoiseFreeMeters");
+        if (!float.IsFinite(StationarySpeedThresholdMps) || StationarySpeedThresholdMps < 0) errors.Add("Radar.StationarySpeedThresholdMps must be >= 0");
         if (SnapshotBlendSeconds < 0) errors.Add("Radar.SnapshotBlendSeconds must be >= 0");
         if (DeadReckonMaxSeconds <= 0) errors.Add("Radar.DeadReckonMaxSeconds must be > 0");
         if (LockSeconds <= 0 || LockDecaySeconds <= 0 || LockStartDelaySeconds < 0) errors.Add("Radar lock timings must be > 0");
@@ -124,7 +142,11 @@ public sealed class RadarTuning
         if (OverlayAlpha < 0 || OverlayAlpha > 1 || BearingLineAlpha < 0 || BearingLineAlpha > 1) errors.Add("Radar line alphas must be in [0, 1]");
         if (OverlayFadeStartViewMeters <= 0 || OverlayFadeEndViewMeters <= OverlayFadeStartViewMeters) errors.Add("Radar overlay fade view thresholds invalid");
         if (OverlayPanStartWidths < 0 || OverlayPanStartWidths >= 1f || OverlayPanEndWidths <= OverlayPanStartWidths || OverlayPanEndWidths > 2f) errors.Add("Radar overlay pan thresholds invalid");
-        if (RwrMinAlpha < 0.75f || RwrMinAlpha > 1f) errors.Add("Radar.RwrMinAlpha must be in [0.75, 1]");
+        if (!float.IsFinite(RwrMinAlpha) || RwrMinAlpha < 0.2f || RwrMinAlpha > 1f) errors.Add("Radar.RwrMinAlpha must be in [0.2, 1]");
+        if (!float.IsFinite(RwrArcFullRangeMeters) || RwrArcFullRangeMeters <= 0f) errors.Add("Radar.RwrArcFullRangeMeters must be > 0");
+        if (!float.IsFinite(RwrMergeRangeMeters) || RwrMergeRangeMeters < 0f) errors.Add("Radar.RwrMergeRangeMeters must be >= 0");
+        if (!float.IsFinite(HideContactRangeMeters) || HideContactRangeMeters < 0f) errors.Add("Radar.HideContactRangeMeters must be >= 0");
+        if (!float.IsFinite(SpeedLabelMinMps) || SpeedLabelMinMps < 0f) errors.Add("Radar.SpeedLabelMinMps must be >= 0");
         if (TickIntervalSeconds <= 0) errors.Add("Radar.TickIntervalSeconds must be > 0");
         if (LabelViewFactor <= 0) errors.Add("Radar.LabelViewFactor must be > 0");
         if (MaxViewWidthMeters <= 0) errors.Add("Radar.MaxViewWidthMeters must be > 0");

@@ -7,6 +7,8 @@ namespace GlobalWar;
 
 public sealed class GlobalWarConfig
 {
+    /// <summary>Config schema version. 0/absent = legacy (before 007e); current = 1. Written by Save/LoadOrCreate.</summary>
+    public int ConfigVersion { get; set; }
     public LimitsConfig Limits { get; set; } = new LimitsConfig();
     public BoostTuning Boost { get; set; } = new BoostTuning();
     public GlobalWar.Core.Radar.RadarTuning Radar { get; set; } = new GlobalWar.Core.Radar.RadarTuning();
@@ -55,6 +57,8 @@ public sealed class BoostTuning
 
 public static class GlobalWarConfigIO
 {
+    public const int CurrentConfigVersion = 1;
+
     private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
     {
         WriteIndented = true,
@@ -80,16 +84,27 @@ public static class GlobalWarConfigIO
         {
             throw new InvalidDataException("Config JSON is malformed in " + path + ": " + ex.Message, ex);
         }
-        // Legacy configs may carry RwrMinAlpha below 0.75 (validated as [0.75, 1] since 007d, the GUI
-        // already clamped it). Clamp such values instead of refusing to boot the mod; out-of-range
-        // values outside [0, 0.75) (e.g. > 1) are still reported by ValidateAll.
         if (config.Radar == null)
         {
             config.Radar = new GlobalWar.Core.Radar.RadarTuning();
         }
-        else if (config.Radar.RwrMinAlpha >= 0f && config.Radar.RwrMinAlpha < 0.75f)
+        // 007e (owner 27.12.2026 14:15): RWR became more transparent (default 0.75 -> 0.45) and the valid
+        // range widened to [0.2, 1]. Legacy configs (ConfigVersion 0) are migrated once: the old default
+        // 0.75 becomes 0.45, values below 0.2 are clamped to 0.2; other values in [0.2, 1] are kept.
+        // Explicitly chosen values in a version 1 config are never rewritten. Invalid versions (negative
+        // or > current) and out-of-range/non-finite alphas are reported by ValidateAll.
+        if (config.ConfigVersion == 0)
         {
-            config.Radar.RwrMinAlpha = 0.75f;
+            float alpha = config.Radar.RwrMinAlpha;
+            if (float.IsFinite(alpha) && MathF.Abs(alpha - 0.75f) <= 1e-4f)
+            {
+                config.Radar.RwrMinAlpha = 0.45f;
+            }
+            else if (float.IsFinite(alpha) && alpha >= 0f && alpha < 0.2f)
+            {
+                config.Radar.RwrMinAlpha = 0.2f;
+            }
+            config.ConfigVersion = CurrentConfigVersion;
         }
         var errors = ValidateAll(config);
         if (errors.Count > 0)
@@ -108,7 +123,7 @@ public static class GlobalWarConfigIO
         }
         else
         {
-            config = new GlobalWarConfig();
+            config = new GlobalWarConfig { ConfigVersion = CurrentConfigVersion };
             File.WriteAllText(path, Serialize(config));
             log("CONFIG created defaults at " + path);
         }
@@ -124,6 +139,7 @@ public static class GlobalWarConfigIO
         {
             throw new InvalidDataException("Invalid config: " + string.Join("; ", errors));
         }
+        config.ConfigVersion = CurrentConfigVersion;
         string full = Path.GetFullPath(path);
         string? dir = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(dir))
@@ -146,6 +162,10 @@ public static class GlobalWarConfigIO
     public static List<string> ValidateAll(GlobalWarConfig config)
     {
         var errors = new List<string>();
+        if (config.ConfigVersion < 0 || config.ConfigVersion > CurrentConfigVersion)
+        {
+            errors.Add("ConfigVersion must be in [0, " + CurrentConfigVersion + "]");
+        }
         if (config.Limits == null)
         {
             errors.Add("Limits section missing");

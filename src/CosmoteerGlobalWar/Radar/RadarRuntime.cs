@@ -49,6 +49,7 @@ internal sealed class RadarRuntime
     private readonly List<RadarEntity> _staticEntities = new List<RadarEntity>();
     private readonly Dictionary<string, RadarEntity> _shipEntities = new Dictionary<string, RadarEntity>(StringComparer.Ordinal);
     private readonly HashSet<string> _seenShipKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> _liveRecordKeys = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> _pruneShipKeys = new List<string>();
     private readonly List<(RadarEntity Entity, int[] ShipIds)> _farRecords = new List<(RadarEntity, int[])>();
     private StrategyState? _farStrategy;
@@ -135,6 +136,7 @@ internal sealed class RadarRuntime
         _staticEntities.Clear();
         _shipEntities.Clear();
         _seenShipKeys.Clear();
+        _liveRecordKeys.Clear();
         _pruneShipKeys.Clear();
         _farRecords.Clear();
         _farStrategy = null;
@@ -384,21 +386,9 @@ internal sealed class RadarRuntime
         }
         // Far strategic records (no materialized ships yet) as single contacts; rebuilt once per
         // 1 Hz strategy tick and reused between radar ticks (avoids ~300 entities/allocations at 10 Hz).
+        // Added after the ship loop below so a live ship entity with the same RecordKey suppresses
+        // the far record (no duplicate source/contact/RWR during materialization desync).
         UpdateFarRecords(strategy, time, dt);
-        for (int i = 0; i < _farRecords.Count; i++)
-        {
-            (RadarEntity far, int[] shipIds) = _farRecords[i];
-            bool materialized = false;
-            for (int k = 0; k < shipIds.Length; k++)
-            {
-                if (_strategyMaterialized.ContainsKey(shipIds[k]))
-                {
-                    materialized = true;
-                    break;
-                }
-            }
-            if (!materialized) _entities.Add(far);
-        }
 
         // Static stations/towers from strategy + neutral world points.
         if (world != null)
@@ -441,6 +431,7 @@ internal sealed class RadarRuntime
         float bestClarity = -1f;
         float bestCameraDistance = float.MaxValue;
         _seenShipKeys.Clear();
+        _liveRecordKeys.Clear();
         foreach (Ship ship in sim.Ships)
         {
             if (ship == null) continue;
@@ -519,6 +510,7 @@ internal sealed class RadarRuntime
             entity.Velocity = new WorldVector2(vel.X, vel.Y);
             entity.Signal = signal;
             entity.RecordKey = recordKey;
+            if (!string.IsNullOrEmpty(recordKey)) _liveRecordKeys.Add(recordKey);
             entity.Name = name;
             entity.ClassName = className;
             entity.PartCount = partCount;
@@ -564,6 +556,23 @@ internal sealed class RadarRuntime
                 if (!_seenShipKeys.Contains(cachedKey)) _pruneShipKeys.Add(cachedKey);
             }
             for (int i = 0; i < _pruneShipKeys.Count; i++) _shipEntities.Remove(_pruneShipKeys[i]);
+        }
+
+        // Far strategic records not represented by a live ship entity in this tick.
+        for (int i = 0; i < _farRecords.Count; i++)
+        {
+            (RadarEntity far, int[] shipIds) = _farRecords[i];
+            if (_liveRecordKeys.Contains(far.Key)) continue;
+            bool materialized = false;
+            for (int k = 0; k < shipIds.Length; k++)
+            {
+                if (_strategyMaterialized.ContainsKey(shipIds[k]))
+                {
+                    materialized = true;
+                    break;
+                }
+            }
+            if (!materialized) _entities.Add(far);
         }
 
         if (bestShip == null || string.IsNullOrEmpty(bestKey))
@@ -755,6 +764,7 @@ internal sealed class RadarRuntime
         if (strategy == null) return map;
         foreach (FleetRecord fleet in strategy.Fleets)
         {
+            if (fleet.Ships == null) continue;
             float power = AutoBattle.RawStrength(fleet.Ships);
             float signal = Cfg.RecordSignal(power);
             foreach (ShipRecord ship in fleet.Ships)
@@ -773,6 +783,7 @@ internal sealed class RadarRuntime
         }
         foreach (ConvoyRecord convoy in strategy.Convoys)
         {
+            if (convoy.Ships == null) continue;
             float power = AutoBattle.RawStrength(convoy.Ships);
             float signal = Cfg.RecordSignal(power);
             foreach (ShipRecord ship in convoy.Ships)
@@ -832,12 +843,14 @@ internal sealed class RadarRuntime
         _farRecords.Clear();
         foreach (FleetRecord fleet in strategy.Fleets)
         {
+            // A fleet record without ships is a phantom (would emit a hostile radar picture / RWR).
+            if (fleet.Ships == null || fleet.Ships.Count == 0) continue;
             float power = AutoBattle.RawStrength(fleet.Ships);
             float signal = Cfg.RecordSignal(power);
             string key = "fleet:" + fleet.Id.ToString(CultureInfo.InvariantCulture);
             WorldVector2 pos = new WorldVector2(fleet.Position.X, fleet.Position.Y);
             WorldVector2 vel = EstimateRecordVelocity(key, pos, fleet.Ships, time, step);
-            float heading = fleet.Ships.Count > 0 ? fleet.Ships[0].RotationRadians : 0f;
+            float heading = fleet.Ships[0].RotationRadians;
             var ids = new int[fleet.Ships.Count];
             for (int i = 0; i < ids.Length; i++) ids[i] = fleet.Ships[i].Id;
             _farRecords.Add((new RadarEntity
@@ -863,12 +876,14 @@ internal sealed class RadarRuntime
         }
         foreach (ConvoyRecord convoy in strategy.Convoys)
         {
+            // Same phantom guard for convoys (see fleets above).
+            if (convoy.Ships == null || convoy.Ships.Count == 0) continue;
             float power = AutoBattle.RawStrength(convoy.Ships);
             float signal = Cfg.RecordSignal(power);
             string key = "convoy:" + convoy.Id.ToString(CultureInfo.InvariantCulture);
             WorldVector2 pos = new WorldVector2(convoy.Position.X, convoy.Position.Y);
             WorldVector2 vel = EstimateRecordVelocity(key, pos, convoy.Ships, time, step);
-            float heading = convoy.Ships.Count > 0 ? convoy.Ships[0].RotationRadians : 0f;
+            float heading = convoy.Ships[0].RotationRadians;
             var ids = new int[convoy.Ships.Count];
             for (int i = 0; i < ids.Length; i++) ids[i] = convoy.Ships[i].Id;
             _farRecords.Add((new RadarEntity

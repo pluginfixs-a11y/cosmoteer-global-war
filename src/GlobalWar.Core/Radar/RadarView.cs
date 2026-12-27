@@ -127,6 +127,48 @@ public static class RadarView
         return panAway >= 0.5f || LabelsVisible(viewWidthMeters, bestRangeMeters, tuning);
     }
 
+    /// <summary>
+    /// Zoom fade for the FOV sector/circle and the moving sweep line only (independent of panAway):
+    /// at close camera zoom the sweep line is hidden while contact dots stay visible (owner 27.12.2026 14:15).
+    /// </summary>
+    public static float FovFade(float viewWidthMeters, RadarTuning tuning)
+    {
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        if (!float.IsFinite(viewWidthMeters) || viewWidthMeters <= 0f)
+        {
+            return 0f;
+        }
+        float span = MathF.Max(1f, tuning.OverlayFadeEndViewMeters - tuning.OverlayFadeStartViewMeters);
+        return Math.Clamp((viewWidthMeters - tuning.OverlayFadeStartViewMeters) / span, 0f, 1f);
+    }
+
+    /// <summary>
+    /// RWR arc distance factor from the own ship: farther emitters draw farther out on the circle,
+    /// normalized against a fixed range scale (no exact distance is ever shown).
+    /// </summary>
+    public static float RwrArcFactor(float sourceRangeMeters, float fullRangeMeters)
+    {
+        float full = float.IsFinite(fullRangeMeters) && fullRangeMeters > 0f ? fullRangeMeters : 1f;
+        float range = float.IsFinite(sourceRangeMeters) ? MathF.Max(0f, sourceRangeMeters) : 0f;
+        return 0.35f + 0.65f * Math.Clamp(range / full, 0f, 1f);
+    }
+
+    /// <summary>Owner 27.12.2026 14:15: contacts closer than HideContactRangeMeters to the own ship are hidden.</summary>
+    public static bool IsHiddenNearContact(bool hasWorldPoint, float liveRangeMeters, RadarTuning tuning)
+    {
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        if (!hasWorldPoint) return false;
+        float range = float.IsFinite(liveRangeMeters) ? MathF.Max(0f, liveRangeMeters) : 0f;
+        return range < tuning.HideContactRangeMeters;
+    }
+
+    /// <summary>Owner 27.12.2026 14:15: quick-info speed row is only shown at >= SpeedLabelMinMps.</summary>
+    public static bool ShowSpeedLabel(float speedMetersPerSecond, RadarTuning tuning)
+    {
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        return speedMetersPerSecond >= tuning.SpeedLabelMinMps;
+    }
+
     public static string? CardTitleKey(RadarContact contact)
     {
         if (contact == null) return null;

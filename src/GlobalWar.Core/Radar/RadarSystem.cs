@@ -47,6 +47,76 @@ public sealed class RadarSystem
         return (float)(frac * 360.0);
     }
 
+    /// <summary>
+    /// Unfolded sector sweep phase q = (time * degPerSec) mod (4 * halfWidth): [0, 2*half) is the
+    /// forward pass from the left wall to the right wall, [2*half, 4*half) is the return pass.
+    /// </summary>
+    public static float SweepPhaseDegrees(double time, RadarTuning tuning, float halfWidthDeg)
+    {
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        if (halfWidthDeg <= 1e-4f || tuning.SweepSecondsPer90 <= 1e-6f) return 0f;
+        double period = 4.0 * halfWidthDeg;
+        double q = time * (90.0 / tuning.SweepSecondsPer90);
+        if (double.IsNaN(q) || double.IsInfinity(q)) return 0f;
+        q -= Math.Floor(q / period) * period;
+        return (float)q;
+    }
+
+    /// <summary>
+    /// Owner 27.12.2026 15:04: in Cone/Hemisphere the beam bounces between the sector walls
+    /// (left-right-left like a fighter radar). Offset in degrees relative to the nose heading,
+    /// in [-halfWidth, +halfWidth]; speed stays 90 deg per SweepSecondsPer90.
+    /// </summary>
+    public static float SweepOffsetDegrees(double time, RadarTuning tuning, float halfWidthDeg)
+    {
+        float q = SweepPhaseDegrees(time, tuning, halfWidthDeg);
+        float twice = 2f * halfWidthDeg;
+        return q < twice ? -halfWidthDeg + q : 3f * halfWidthDeg - q;
+    }
+
+    /// <summary>World bearing of the sweep beam for the given mode: bouncing inside a sector, circular for Sphere.</summary>
+    public static float SweepDegreesFor(float headingRadians, RadarMode mode, double time, RadarTuning tuning)
+    {
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        if (mode == RadarMode.Sphere)
+        {
+            return SweepDegreesAt(time, tuning);
+        }
+        float headingDeg = RadarGeometry.NormalizeDegrees(headingRadians * (180f / MathF.PI));
+        float half = RadarGeometry.HalfWidthDegrees(mode);
+        return RadarGeometry.NormalizeDegrees(headingDeg + SweepOffsetDegrees(time, tuning, half));
+    }
+
+    /// <summary>
+    /// True when a bouncing sector beam crosses the bearing (offset relative to the nose, in
+    /// [-halfWidth, +halfWidth]) during (prevTime, time]. Handles the wall bounce inside a step.
+    /// </summary>
+    public static bool SectorBeamCrossed(double prevTime, double time, float bearingOffsetDeg, RadarTuning tuning, float halfWidthDeg)
+    {
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        if (halfWidthDeg <= 1e-4f || tuning.SweepSecondsPer90 <= 1e-6f) return false;
+        if (double.IsNaN(prevTime) || double.IsNaN(time) || time <= prevTime) return false;
+        if (float.IsNaN(bearingOffsetDeg) || MathF.Abs(bearingOffsetDeg) > halfWidthDeg + 1e-3f) return false;
+        float period = 4f * halfWidthDeg;
+        double span = (time - prevTime) * (90.0 / tuning.SweepSecondsPer90);
+        if (span >= period) return true;
+        float q0 = SweepPhaseDegrees(prevTime, tuning, halfWidthDeg);
+        double end = q0 + span;
+        float x = Math.Clamp(bearingOffsetDeg, -halfWidthDeg, halfWidthDeg);
+        // Forward pass reaches offset x at unfolded position x + half; the return pass at 3*half - x.
+        double forward = x + halfWidthDeg;
+        double backward = 3.0 * halfWidthDeg - x;
+        for (int copy = 0; copy < 2; copy++)
+        {
+            double basePos = copy * (double)period;
+            double f = basePos + forward;
+            if (f > q0 && f <= end) return true;
+            double b = basePos + backward;
+            if (b > q0 && b <= end) return true;
+        }
+        return false;
+    }
+
     public static bool BeamCrossed(float previousDeg, float currentDeg, float bearingDeg)
     {
         float p = RadarGeometry.NormalizeDegrees(previousDeg);
@@ -66,16 +136,8 @@ public sealed class RadarSystem
         RadarTuning t = Tuning;
         observer.Migrations.Clear();
         float dt = Math.Max(0f, ctx.Dt);
-        float sweep = SweepDegreesAt(ctx.Time, t);
         // A backward time jump (load/rewind) must not sweep a huge fake arc and reveal contacts.
         bool timeRewind = !double.IsNaN(observer.LastStepTime) && ctx.Time < observer.LastStepTime - 1e-9;
-        float prevSweep = timeRewind ? sweep : observer.SweepDegrees;
-        observer.PreviousSweepDegrees = prevSweep;
-        observer.SweepDegrees = sweep;
-        if (timeRewind)
-        {
-            dt = 0f;
-        }
 
         RadarEntity? best = null;
         List<RadarEntity> entities = ctx.Entities;
@@ -90,6 +152,9 @@ public sealed class RadarSystem
         }
         if (best == null || !best.IsAlive || best.Kind == RadarTargetKind.Wreck)
         {
+            float idleSweep = SweepDegreesAt(ctx.Time, t);
+            observer.PreviousSweepDegrees = idleSweep;
+            observer.SweepDegrees = idleSweep;
             observer.HasBestShip = false;
             observer.Contacts.Clear();
             observer.Locks.Clear();
@@ -99,6 +164,19 @@ public sealed class RadarSystem
             return;
         }
         RadarProfile bestProfile = RadarGeometry.Profile(best, t);
+        // Owner 27.12.2026 15:04: in Cone/Hemisphere the sweep beam bounces between the sector walls
+        // (left-right-left, like a fighter radar); Sphere keeps the circular 360 degree sweep.
+        bool bouncing = bestProfile.Mode != RadarMode.Sphere;
+        float halfSweep = bouncing ? RadarGeometry.HalfWidthDegrees(bestProfile.Mode) : 0f;
+        float sweep = SweepDegreesFor(best.HeadingRadians, bestProfile.Mode, ctx.Time, t);
+        float prevSweep = timeRewind ? sweep : observer.SweepDegrees;
+        double prevSweepTime = double.IsNaN(observer.LastStepTime) ? ctx.Time - dt : observer.LastStepTime;
+        observer.PreviousSweepDegrees = prevSweep;
+        observer.SweepDegrees = sweep;
+        if (timeRewind)
+        {
+            dt = 0f;
+        }
         observer.HasBestShip = true;
         observer.BestPosition = best.Position;
         observer.BestHeadingRadians = best.HeadingRadians;
@@ -278,7 +356,18 @@ public sealed class RadarSystem
             float bearing = RadarGeometry.AngleDegrees(best.Position, target.Position);
             // A zero-dt step (pause or a paused mode/passive toggle) must not count as a beam crossing:
             // prevSweep == sweep there, and an exact bearing == sweep would fake a reveal/snapshot.
-            bool crossed = !timeRewind && dt > 0f && BeamCrossed(prevSweep, sweep, bearing);
+            bool crossed;
+            if (bouncing)
+            {
+                float headingDeg = RadarGeometry.NormalizeDegrees(best.HeadingRadians * (180f / MathF.PI));
+                float bearingOffset = RadarGeometry.AngleDiffDegrees(bearing, headingDeg);
+                crossed = !timeRewind && dt > 0f
+                    && SectorBeamCrossed(prevSweepTime, ctx.Time, bearingOffset, t, halfSweep);
+            }
+            else
+            {
+                crossed = !timeRewind && dt > 0f && BeamCrossed(prevSweep, sweep, bearing);
+            }
             // Contact appears only after DetectSeconds and once the sweep beam has passed its bearing;
             // the snapshot (bearing/range/speed and their errors) refreshes only on beam crossings (once per 6 s).
             if (crossed && c.Progress >= t.DetectSeconds)
@@ -349,8 +438,7 @@ public sealed class RadarSystem
             State = ContactState.BearingOnly,
             Revealed = false,
             CreatedSweep = observer.SweepDegrees,
-            SnapshotIndex = 0,
-            NoisePhase = Noise01(target.Key, 7) * 360f
+            SnapshotIndex = 0
         };
     }
 
@@ -360,20 +448,59 @@ public sealed class RadarSystem
         float trueBearing = RadarGeometry.AngleDegrees(observerPos, target.Position);
         float trueRange = observerPos.DistanceTo(target.Position);
         float trueSpeed = MathF.Sqrt(target.Velocity.X * target.Velocity.X + target.Velocity.Y * target.Velocity.Y);
+        bool stationary = trueSpeed < t.StationarySpeedThresholdMps;
+        // Owner 27.12.2026 14:15: no position noise close to the own ship (0.5 km must be exact);
+        // noise scales in smoothly from CloseRangeNoiseFreeMeters to FullNoiseRangeMeters.
+        float noiseSpan = MathF.Max(1f, t.FullNoiseRangeMeters - t.CloseRangeNoiseFreeMeters);
+        float noiseScale = Math.Clamp((trueRange - t.CloseRangeNoiseFreeMeters) / noiseSpan, 0f, 1f);
+        noiseScale = noiseScale * noiseScale * (3f - 2f * noiseScale);
+        if (stationary && c.HasSnapshotPosition && noiseScale > 0f)
+        {
+            // Owner 27.12.2026 14:15: a stationary target stays where it is. Freeze the current
+            // estimated marker position instead of rolling a new noisy point; the previous path
+            // starts at the same frozen point so RadarView.ContactWorldPosition does not jump.
+            // Close range (noiseScale == 0) falls through to the exact branch below: a contact first
+            // seen far away and then approached must become exact at 0.5 km, not keep its old noise.
+            double age = Math.Clamp(time - c.SnapshotTime, 0.0, t.DeadReckonMaxSeconds);
+            float frozenX = c.SnapshotWorldX + c.SnapshotVelocityX * (float)age;
+            float frozenY = c.SnapshotWorldY + c.SnapshotVelocityY * (float)age;
+            c.PrevSnapshotWorldX = frozenX;
+            c.PrevSnapshotWorldY = frozenY;
+            c.PrevSnapshotVelocityX = 0f;
+            c.PrevSnapshotVelocityY = 0f;
+            c.PrevSnapshotTime = (float)time;
+            c.SnapshotWorldX = frozenX;
+            c.SnapshotWorldY = frozenY;
+            c.SnapshotVelocityX = target.Velocity.X;
+            c.SnapshotVelocityY = target.Velocity.Y;
+            c.SnapshotTime = (float)time;
+            c.SnapshotIndex++;
+            c.SpeedMetersPerSecond = trueSpeed;
+            c.SnapshotBearingErrorDeg = 0f;
+            c.SnapshotRangeErrorMeters = 0f;
+            c.SnapshotSpeedError = 0f;
+            WorldVector2 frozen = new WorldVector2(frozenX, frozenY);
+            c.BearingDegrees = RadarGeometry.AngleDegrees(observerPos, frozen);
+            c.RangeMeters = observerPos.DistanceTo(frozen);
+            SyncSnapshotLabels(c, target);
+            return;
+        }
         int idx = c.SnapshotIndex++;
         float n1 = Noise01(c.TargetKey, idx * 3 + 1);
         float n2 = Noise01(c.TargetKey, idx * 3 + 2);
         float n3 = Noise01(c.TargetKey, idx * 3 + 3);
-        float bearingErr = (n1 * 2f - 1f) * (t.BearingErrorDegrees / q);
+        float bearingErr = (n1 * 2f - 1f) * (t.BearingErrorDegrees / q) * noiseScale;
         // Bound noisy multipliers so a live target can never collapse to 0 range or negative speed.
-        float rangeFactor = Math.Clamp(1f + (n2 * 2f - 1f) * (t.RangeErrorFraction / q), 0.35f, 2.5f);
-        float speedFactor = Math.Clamp(1f + (n3 * 2f - 1f) * (t.SpeedErrorFraction / q), 0.35f, 2.5f);
+        float rangeFactor = Math.Clamp(1f + (n2 * 2f - 1f) * (t.RangeErrorFraction / q) * noiseScale, 0.35f, 2.5f);
+        float speedFactor = Math.Clamp(1f + (n3 * 2f - 1f) * (t.SpeedErrorFraction / q) * noiseScale, 0.35f, 2.5f);
         c.BearingDegrees = RadarGeometry.NormalizeDegrees(trueBearing + bearingErr);
         c.RangeMeters = trueRange * rangeFactor;
-        c.SpeedMetersPerSecond = MathF.Max(0f, trueSpeed * speedFactor + (n3 * 2f - 1f) * 5f);
+        // No flat +/-5 m/s on top of the speed: a stationary target shows trueSpeed (rounded 0), a moving
+        // one gets only the range-scaled multiplicative noise.
+        c.SpeedMetersPerSecond = stationary ? trueSpeed : MathF.Max(0f, trueSpeed * speedFactor);
         c.SnapshotBearingErrorDeg = MathF.Abs(bearingErr);
         c.SnapshotRangeErrorMeters = trueRange * MathF.Abs(rangeFactor - 1f);
-        c.SnapshotSpeedError = trueSpeed * MathF.Abs(speedFactor - 1f) + 5f;
+        c.SnapshotSpeedError = stationary ? 0f : trueSpeed * MathF.Abs(speedFactor - 1f);
         // Noisy snapshot point in world meters: fixed in space until the next snapshot, dead-reckoned
         // by the target velocity and smoothly blended from the previous snapshot path in RadarView.
         float rad = c.BearingDegrees * (MathF.PI / 180f);
@@ -401,6 +528,11 @@ public sealed class RadarSystem
         c.SnapshotVelocityY = target.Velocity.Y;
         c.SnapshotTime = (float)time;
         c.HasSnapshotPosition = true;
+        SyncSnapshotLabels(c, target);
+    }
+
+    private static void SyncSnapshotLabels(RadarContact c, RadarEntity target)
+    {
         if (c.State == ContactState.Tracked && c.Classified)
         {
             c.Name = target.Name;
@@ -536,7 +668,8 @@ public sealed class RadarSystem
             }
             if (illuminates)
             {
-                entry.TrackProgress += dt * clarity;
+                // Cap TrackProgress: an uncapped tracker kept RWR alive for minutes after a long illumination ended.
+                entry.TrackProgress = MathF.Min(t.TrackSeconds + t.LockStartDelaySeconds, entry.TrackProgress + dt * clarity);
                 entry.StillIlluminated = true;
             }
             else
@@ -571,7 +704,8 @@ public sealed class RadarSystem
                     SourceKey = enemy.Key,
                     BearingDegrees = RadarGeometry.AngleDegrees(best.Position, enemy.Position),
                     State = state,
-                    Progress = state == RwrState.Locking || state == RwrState.Locked ? entry.LockProgress : entry.TrackProgress / t.TrackSeconds
+                    Progress = Math.Clamp(state == RwrState.Locking || state == RwrState.Locked ? entry.LockProgress : entry.TrackProgress / t.TrackSeconds, 0f, 1f),
+                    SourceRangeMeters = dist
                 });
             }
         }
@@ -597,7 +731,9 @@ public sealed class RadarSystem
             for (int j = 0; j < observer.Rwr.Count; j++)
             {
                 RadarRwrBurst existing = observer.Rwr[j];
-                if (existing.State == b.State && MathF.Abs(RadarGeometry.AngleDiffDegrees(existing.BearingDegrees, b.BearingDegrees)) <= t.RwrMergeDegrees)
+                if (existing.State == b.State
+                    && MathF.Abs(RadarGeometry.AngleDiffDegrees(existing.BearingDegrees, b.BearingDegrees)) <= t.RwrMergeDegrees
+                    && MathF.Abs(existing.SourceRangeMeters - b.SourceRangeMeters) <= t.RwrMergeRangeMeters)
                 {
                     merged = true;
                     break;

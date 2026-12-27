@@ -246,14 +246,14 @@ public class RadarTests
         obs.BestShipKey = own.Key;
         var entities = new List<RadarEntity> { own, target };
         double time = 0.0;
-        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        Run(sys, obs, entities, ref time, 0.1f, 1.0);
         Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c1));
         Assert.Equal(ContactState.BearingOnly, c1!.State);
-        Assert.True(c1.Detected);
-        Assert.False(c1.Revealed); // bearing 0 crossed before DetectSeconds; next pass is at 6 s
-        Run(sys, obs, entities, ref time, 0.1f, 3.2);
-        Assert.True(obs.Contacts["t"].Revealed);
-        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        Assert.False(c1.Revealed); // the cone bounce crossed bearing 0 at 0.75 s, before DetectSeconds (2 s)
+        Run(sys, obs, entities, ref time, 0.1f, 2.0);
+        Assert.True(obs.Contacts["t"].Detected);
+        Assert.True(obs.Contacts["t"].Revealed); // bounce crossed again at 2.25 s, after DetectSeconds
+        Run(sys, obs, entities, ref time, 0.1f, 6.2);
         RadarContact c2 = obs.Contacts["t"];
         Assert.Equal(ContactState.Tracked, c2.State);
         Assert.True(c2.Classified);
@@ -518,7 +518,9 @@ public class RadarTests
     {
         var sys = new RadarSystem(new RadarTuning());
         var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
-        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        // Sphere: the circular sweep has not reached bearing 0 again within 2.5 s (cone now bounces
+        // and would cross it at 0.75 s; rewind semantics are mode independent).
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
         var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
         obs.BestShipKey = own.Key;
         var entities = new List<RadarEntity> { own, target };
@@ -961,10 +963,343 @@ public class RadarTests
         Assert.NotEmpty(bad7.Validate());
         var bad8 = new RadarTuning { DeadReckonMaxSeconds = 0f };
         Assert.NotEmpty(bad8.Validate());
-        var bad9 = new RadarTuning { RwrMinAlpha = 0.5f };
+        var bad9 = new RadarTuning { RwrMinAlpha = 0.1f };
         Assert.NotEmpty(bad9.Validate());
-        var ok9 = new RadarTuning { RwrMinAlpha = 0.75f };
+        var bad9b = new RadarTuning { RwrMinAlpha = float.NaN };
+        Assert.NotEmpty(bad9b.Validate());
+        var bad9c = new RadarTuning { RwrMinAlpha = 1.2f };
+        Assert.NotEmpty(bad9c.Validate());
+        var ok9 = new RadarTuning { RwrMinAlpha = 0.45f };
         Assert.Empty(ok9.Validate());
+        var ok9b = new RadarTuning { RwrMinAlpha = 0.2f };
+        Assert.Empty(ok9b.Validate());
+        var ok9c = new RadarTuning { RwrMinAlpha = 1.0f };
+        Assert.Empty(ok9c.Validate());
+        // 007e noise/label fields validate.
+        Assert.NotEmpty(new RadarTuning { CloseRangeNoiseFreeMeters = -1f }.Validate());
+        Assert.NotEmpty(new RadarTuning { CloseRangeNoiseFreeMeters = 5_000f, FullNoiseRangeMeters = 4_000f }.Validate());
+        Assert.NotEmpty(new RadarTuning { StationarySpeedThresholdMps = -0.1f }.Validate());
+        Assert.NotEmpty(new RadarTuning { RwrArcFullRangeMeters = 0f }.Validate());
+        Assert.NotEmpty(new RadarTuning { RwrMergeRangeMeters = -1f }.Validate());
+        Assert.NotEmpty(new RadarTuning { HideContactRangeMeters = -1f }.Validate());
+        Assert.NotEmpty(new RadarTuning { SpeedLabelMinMps = -1f }.Validate());
+    }
+
+    [Fact]
+    public void Snapshot_CloseRange_HasNoPositionOrSpeedNoise()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
+        // Stationary target at 0.5 km and a moving target at 0.5 km: exact bearing/range/speed.
+        var stopped = Ship("stopped", 1, 500f, 0f, 0, signal: 0.8f);
+        var moving = Ship("moving", 1, 0f, 500f, 0, signal: 0.8f, vx: 100f, vy: 0f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, stopped, moving };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.25f, 30.0);
+        Assert.True(obs.Contacts.TryGetValue("stopped", out RadarContact? s));
+        Assert.True(s!.Revealed);
+        Assert.Equal(0f, s.SnapshotBearingErrorDeg);
+        Assert.Equal(0f, s.SnapshotRangeErrorMeters);
+        Assert.Equal(0f, s.SnapshotSpeedError);
+        Assert.Equal(500f, s.RangeMeters, 1);
+        Assert.Equal(0f, s.SpeedMetersPerSecond, 2);
+        Assert.Equal(500f, s.SnapshotWorldX, 1);
+        Assert.Equal(0f, s.SnapshotWorldY, 1);
+        Assert.True(obs.Contacts.TryGetValue("moving", out RadarContact? m));
+        Assert.True(m!.Revealed);
+        Assert.Equal(0f, m.SnapshotBearingErrorDeg);
+        Assert.Equal(0f, m.SnapshotRangeErrorMeters);
+        Assert.Equal(0f, m.SnapshotSpeedError);
+        Assert.Equal(500f, m.RangeMeters, 1);
+        Assert.Equal(100f, m.SpeedMetersPerSecond, 1);
+        Assert.Equal(0f, m.SnapshotWorldX, 1);
+        Assert.Equal(500f, m.SnapshotWorldY, 1);
+    }
+
+    [Fact]
+    public void Snapshot_FullNoiseFromFullRange_AndScaledInBetween()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 2, RadarMode.Cone, 0f, 0.57f, own: true);
+        var near = Ship("near", 1, 2_000f, 0f, 0, signal: 0.8f, vx: 200f);
+        var far = Ship("far", 1, 30_000f, 0f, 0, signal: 0.8f, vx: 200f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, near, far };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.25f, 30.0);
+        Assert.True(obs.Contacts.TryGetValue("near", out RadarContact? n));
+        Assert.True(n!.Revealed);
+        Assert.Equal(0f, n.SnapshotBearingErrorDeg);
+        Assert.Equal(0f, n.SnapshotRangeErrorMeters);
+        Assert.Equal(200f, n.SpeedMetersPerSecond, 1);
+        Assert.True(obs.Contacts.TryGetValue("far", out RadarContact? f));
+        Assert.True(f!.Revealed);
+        // At >= FullNoiseRangeMeters the noise is the pre-007e full noise (no flat +5 m/s anymore).
+        Assert.True(f.SnapshotRangeErrorMeters > 0f);
+        Assert.True(f.SpeedMetersPerSecond > 0f);
+        Assert.True(f.SnapshotSpeedError <= 200f * 0.25f + 0.01f, "speedErr=" + f.SnapshotSpeedError);
+    }
+
+    [Fact]
+    public void Snapshot_StationaryTarget_StaysFixed_AndMovingToStopDoesNotJump()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 4, RadarMode.Cone, 0f, 0.57f, own: true);
+        var target = Ship("t", 1, 15_000f, 0f, 0, signal: 0.8f, vx: 150f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 20.0);
+        Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
+        Assert.True(c!.Revealed);
+        Assert.True(c.SnapshotRangeErrorMeters > 0f, "far moving target still has noise");
+        int idxBefore = c.SnapshotIndex;
+
+        // The target stops: until the next beam crossing the contact is still dead-reckoned by its last
+        // snapshot velocity (150 m/s = 15 m per 0.1 s step, no jump), then the snapshot freezes the marker
+        // at that point and later snapshots keep it fixed.
+        target.Velocity = new WorldVector2(0f, 0f);
+        float prevX = 0f, prevY = 0f;
+        bool havePrev = false;
+        float frozenX = 0f, frozenY = 0f;
+        bool snapshottedAfterStop = false;
+        int stationarySnapshots = 0;
+        for (int i = 0; i < 400; i++)
+        {
+            time += 0.1;
+            sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = sys.Tuning });
+            Assert.True(RadarView.ContactWorldPosition(c, time, t, out float x, out float y));
+            if (havePrev)
+            {
+                Assert.True(MathF.Abs(x - prevX) <= 15.01f && MathF.Abs(y - prevY) <= 0.01f, $"marker jumped at t={time:0.0}: ({prevX:0.00},{prevY:0.00}) -> ({x:0.00},{y:0.00})");
+            }
+            if (snapshottedAfterStop)
+            {
+                Assert.Equal(frozenX, x, 2);
+                Assert.Equal(frozenY, y, 2);
+            }
+            if (!snapshottedAfterStop && c.SnapshotIndex > idxBefore)
+            {
+                snapshottedAfterStop = true;
+                frozenX = x;
+                frozenY = y;
+                stationarySnapshots++;
+            }
+            else if (snapshottedAfterStop && c.SnapshotIndex > idxBefore + stationarySnapshots)
+            {
+                stationarySnapshots++;
+            }
+            prevX = x;
+            prevY = y;
+            havePrev = true;
+        }
+        Assert.True(snapshottedAfterStop);
+        Assert.True(stationarySnapshots >= 2, "expected at least two stationary snapshots, got " + stationarySnapshots);
+        Assert.Equal(frozenX, prevX, 2);
+        Assert.Equal(frozenY, prevY, 2);
+        Assert.Equal(0f, c.SpeedMetersPerSecond, 2);
+        Assert.Equal(0f, c.SnapshotBearingErrorDeg);
+        Assert.Equal(0f, c.SnapshotRangeErrorMeters);
+        Assert.Equal(0f, c.SnapshotSpeedError);
+    }
+
+    [Fact]
+    public void UpdateRwr_TrackProgressIsCapped_AndRwrDecaysAfterIlluminationEnds()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 0, signal: 0.57f, own: true);
+        // Enemy 2 blocks faces the own ship (heading PI from (4000,0) points to (0,0)).
+        var enemy = Ship("e", 1, 4_000f, 0f, 2, RadarMode.Cone, MathF.PI, signal: 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, enemy };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.25f, 600.0);
+        Assert.NotEmpty(obs.Rwr);
+        Assert.True(obs.EnemyTracks.Count > 0);
+        foreach (EnemyTrackEntry e in obs.EnemyTracks.Values)
+        {
+            Assert.True(e.TrackProgress <= t.TrackSeconds + t.LockStartDelaySeconds + 0.01f, "track=" + e.TrackProgress);
+        }
+        RadarRwrBurst burst = obs.Rwr[0];
+        Assert.Equal(4_000f, burst.SourceRangeMeters, 1);
+        Assert.InRange(burst.Progress, 0f, 1f);
+
+        // Enemy turns away: no illumination. RWR must fade within the capped decay time, not minutes.
+        enemy.HeadingRadians = 0f;
+        Run(sys, obs, entities, ref time, 0.25f, t.TrackSeconds + t.LockStartDelaySeconds + 2f);
+        Assert.Empty(obs.Rwr);
+    }
+
+    [Fact]
+    public void UpdateRwr_DifferentSourceRanges_SameBearingAndState_DoNotMerge()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        // Large own signal so the 45 km enemy radar detects it at 40 km (range * signal).
+        var own = Ship("own", 0, 0f, 0f, 0, signal: 1.4f, own: true);
+        var near = Ship("e-near", 1, 3_000f, 0f, 2, RadarMode.Cone, MathF.PI, signal: 0.8f);
+        var far = Ship("e-far", 1, 40_000f, 0f, 2, RadarMode.Cone, MathF.PI, signal: 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, near, far };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.25f, 4.0);
+        Assert.Equal(2, obs.Rwr.Count);
+        Assert.NotEqual(obs.Rwr[0].SourceRangeMeters, obs.Rwr[1].SourceRangeMeters, 0);
+    }
+
+    [Fact]
+    public void Sweep_ConeAndHemisphereBounceBetweenWalls_SphereRotates()
+    {
+        var t = new RadarTuning();
+        // Cone (half 45): sweeps 60 deg/s from the left wall to the right wall and back.
+        Assert.Equal(-45f, RadarSystem.SweepOffsetDegrees(0.0, t, 45f), 3);
+        Assert.Equal(0f, RadarSystem.SweepOffsetDegrees(0.75, t, 45f), 3);
+        Assert.Equal(30f, RadarSystem.SweepOffsetDegrees(1.25, t, 45f), 3);
+        Assert.Equal(45f, RadarSystem.SweepOffsetDegrees(1.5, t, 45f), 3);
+        Assert.Equal(30f, RadarSystem.SweepOffsetDegrees(1.75, t, 45f), 3);
+        Assert.Equal(0f, RadarSystem.SweepOffsetDegrees(2.25, t, 45f), 3);
+        Assert.Equal(-45f, RadarSystem.SweepOffsetDegrees(3.0, t, 45f), 3);
+        // Hemisphere (half 90): 3 s to the wall, 6 s full cycle.
+        Assert.Equal(-90f, RadarSystem.SweepOffsetDegrees(0.0, t, 90f), 3);
+        Assert.Equal(0f, RadarSystem.SweepOffsetDegrees(1.5, t, 90f), 3);
+        Assert.Equal(90f, RadarSystem.SweepOffsetDegrees(3.0, t, 90f), 3);
+        Assert.Equal(-90f, RadarSystem.SweepOffsetDegrees(6.0, t, 90f), 3);
+        // World bearing for heading 90 deg: the cone beam stays within [45, 135].
+        float heading90 = 90f * MathF.PI / 180f;
+        Assert.Equal(45f, RadarSystem.SweepDegreesFor(heading90, RadarMode.Cone, 0.0, t), 3);
+        Assert.Equal(90f, RadarSystem.SweepDegreesFor(heading90, RadarMode.Cone, 0.75, t), 3);
+        Assert.Equal(135f, RadarSystem.SweepDegreesFor(heading90, RadarMode.Cone, 1.5, t), 3);
+        // Sphere keeps the 360 degree circular sweep.
+        Assert.Equal(90f, RadarSystem.SweepDegreesFor(0f, RadarMode.Sphere, 1.5, t), 3);
+
+        // Crossing: offset 0 is crossed forward at 0.75 s and backward at 2.25 s.
+        Assert.False(RadarSystem.SectorBeamCrossed(0.0, 0.5, 0f, t, 45f));
+        Assert.True(RadarSystem.SectorBeamCrossed(0.70, 0.80, 0f, t, 45f));
+        Assert.False(RadarSystem.SectorBeamCrossed(1.0, 1.4, 0f, t, 45f));
+        Assert.True(RadarSystem.SectorBeamCrossed(2.20, 2.30, 0f, t, 45f));
+        // Near the right wall (offset 44): forward at ~1.483 s, back at ~1.517 s; a step spanning the bounce hits it.
+        Assert.True(RadarSystem.SectorBeamCrossed(1.49, 1.52, 44f, t, 45f));
+        // Outside the sector never crosses.
+        Assert.False(RadarSystem.SectorBeamCrossed(0.0, 3.0, 60f, t, 45f));
+        Assert.False(RadarSystem.SectorBeamCrossed(1.0, 1.0, 0f, t, 45f));
+    }
+
+    [Fact]
+    public void Step_ConeBounce_RefreshesSnapshotsTwicePerCycle()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 4.0);
+        Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
+        Assert.True(c!.Revealed);
+        // Crossings at offset 0: forward 0.75 s, back 2.25 s, forward 3.75 s (after DetectSeconds 2 s
+        // the first eligible ones are 2.25 s and 3.75 s): at least two snapshots in 4 s.
+        Assert.True(c.SnapshotIndex >= 2, "snapshots=" + c.SnapshotIndex);
+    }
+
+    [Fact]
+    public void Snapshot_StationaryTarget_ApproachedToCloseRange_BecomesExact()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 4, RadarMode.Cone, 0f, 0.57f, own: true);
+        var target = Ship("t", 1, 15_000f, 0f, 0, signal: 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        // First snapshot at 15 km (bounce crossing at 2.25 s, after DetectSeconds 2 s): noisy.
+        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
+        Assert.True(c!.Revealed);
+        Assert.True(c.SnapshotRangeErrorMeters > 0f, "far first snapshot has noise");
+        Assert.True(MathF.Abs(c.SnapshotWorldX - 15_000f) > 1f || MathF.Abs(c.SnapshotWorldY) > 1f, "far noisy point differs from the true one");
+        // 20 more seconds of stationary snapshots keep the same frozen (noisy) point.
+        Run(sys, obs, entities, ref time, 0.1f, 20.0);
+        Assert.Equal(0f, c.SnapshotRangeErrorMeters);
+
+        // Own ship approaches to 0.5 km: the frozen far noisy point must be replaced by the exact point.
+        own.Position = new WorldVector2(14_500f, 0f);
+        Run(sys, obs, entities, ref time, 0.1f, 6.0);
+        Assert.Equal(0f, c.SnapshotBearingErrorDeg);
+        Assert.Equal(0f, c.SnapshotRangeErrorMeters);
+        Assert.Equal(0f, c.SnapshotSpeedError);
+        Assert.Equal(500f, c.RangeMeters, 1);
+        Assert.Equal(15_000f, c.SnapshotWorldX, 1);
+        Assert.Equal(0f, c.SnapshotWorldY, 1);
+        Assert.Equal(0f, c.SpeedMetersPerSecond, 2);
+    }
+
+    [Fact]
+    public void Snapshot_MidRange_NoiseScaledBySmoothstep()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        // At 7 km noiseScale = smoothstep((7000-2000)/(12000-2000)) = smoothstep(0.5) = 0.5.
+        var target = Ship("t", 1, 7_000f, 0f, 0, signal: 0.8f, vx: 10f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
+        Assert.True(c!.Revealed);
+        // Half of the full noise at most: bearing 2 deg * 0.54, range 10% * 0.54, speed 25% * 0.54.
+        Assert.True(c.SnapshotBearingErrorDeg > 0f && c.SnapshotBearingErrorDeg <= 1.1f, "bearingErr=" + c.SnapshotBearingErrorDeg);
+        Assert.True(c.SnapshotRangeErrorMeters > 0f && c.SnapshotRangeErrorMeters <= 400f, "rangeErr=" + c.SnapshotRangeErrorMeters);
+        Assert.True(c.SnapshotSpeedError <= 2f, "speedErr=" + c.SnapshotSpeedError);
+        Assert.InRange(c.SpeedMetersPerSecond, 8.5f, 11.5f);
+    }
+
+    [Fact]
+    public void View_FovFade_RwrArcFactor_HideNearContact_ShowSpeedLabel()
+    {
+        var t = new RadarTuning();
+        Assert.Equal(0f, RadarView.FovFade(3_000f, t));
+        Assert.Equal(0.5f, RadarView.FovFade(21_000f, t), 3);
+        Assert.Equal(1f, RadarView.FovFade(40_000f, t));
+        Assert.Equal(0f, RadarView.FovFade(float.NaN, t));
+        Assert.Equal(0f, RadarView.FovFade(float.PositiveInfinity, t));
+        Assert.Equal(0f, RadarView.FovFade(0f, t));
+
+        Assert.Equal(0.35f, RadarView.RwrArcFactor(0f, t.RwrArcFullRangeMeters), 3);
+        Assert.Equal(0.35f, RadarView.RwrArcFactor(float.NaN, t.RwrArcFullRangeMeters), 3);
+        Assert.Equal(1f, RadarView.RwrArcFactor(60_000f, t.RwrArcFullRangeMeters), 3);
+        Assert.Equal(1f, RadarView.RwrArcFactor(500_000f, t.RwrArcFullRangeMeters), 3);
+        // Invalid full range falls back to 1, so a positive range saturates at the far end (factor 1).
+        Assert.Equal(1f, RadarView.RwrArcFactor(1_000f, 0f), 3);
+        float f10 = RadarView.RwrArcFactor(10_000f, t.RwrArcFullRangeMeters);
+        float f40 = RadarView.RwrArcFactor(40_000f, t.RwrArcFullRangeMeters);
+        Assert.True(f10 > 0.35f && f40 > f10 && f40 < 1f, $"f10={f10} f40={f40}");
+
+        Assert.True(RadarView.IsHiddenNearContact(true, 700f, t));
+        Assert.False(RadarView.IsHiddenNearContact(true, 750f, t));
+        Assert.False(RadarView.IsHiddenNearContact(true, 800f, t));
+        Assert.False(RadarView.IsHiddenNearContact(false, 0f, t));
+        Assert.True(RadarView.IsHiddenNearContact(true, 0f, t));
+
+        Assert.False(RadarView.ShowSpeedLabel(9.9f, t));
+        Assert.True(RadarView.ShowSpeedLabel(10f, t));
+        Assert.True(RadarView.ShowSpeedLabel(10.1f, t));
+        Assert.False(RadarView.ShowSpeedLabel(float.NaN, t));
+        Assert.Equal("450 м/с", RadarView.FormatSpeed(450.4f, "м/с"));
     }
 
     [Fact]

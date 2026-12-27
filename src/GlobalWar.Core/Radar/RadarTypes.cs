@@ -98,7 +98,6 @@ public sealed class RadarContact
     public float SnapshotBearingErrorDeg { get; set; }
     public float SnapshotRangeErrorMeters { get; set; }
     public float SnapshotSpeedError { get; set; }
-    public float NoisePhase { get; set; }
     /// <summary>Noisy snapshot point in world meters (observer position at snapshot time + noisy bearing/range).</summary>
     public bool HasSnapshotPosition { get; set; }
     public float SnapshotWorldX { get; set; }
@@ -126,6 +125,8 @@ public sealed class RadarRwrBurst
     public float BearingDegrees { get; set; }
     public RwrState State { get; set; }
     public float Progress { get; set; }
+    /// <summary>Range from the own ship to the emitter (meters); only positions the RWR arc, never shown as a number.</summary>
+    public float SourceRangeMeters { get; set; }
 }
 
 public sealed class EnemyTrackEntry

@@ -263,16 +263,10 @@ internal static class RadarGui
             RadarTuning tuning = runtime.Tuning;
             double time = SimTime(game);
             WorldVector2 ownWorld = LiveOwnPosition(runtime, observer);
-            float viewWidth = ViewWidthMeters(game);
-            float fade = RadarView.OverlayFade(viewWidth, CameraToOwnShipDistance(game, runtime, observer), tuning, out _);
-            if (fade <= 0.001f)
-            {
-                return;
-            }
             List<RadarContact> contacts = VisibleScratch;
-            FillVisibleContacts(observer, contacts);
+            FillVisibleContacts(observer, contacts, ownWorld, tuning, time);
             RadarContact? selected = FindSelected(contacts, runtime.SelectedContactKey);
-            if (fade > 0.05f && selected != null && TryGetContactPos(game, runtime, observer, selected, tuning, time, out Vector2 selAnchor, out _)
+            if (selected != null && TryGetContactPos(game, runtime, observer, selected, tuning, time, out Vector2 selAnchor, out _)
                 && TryBuildCard(selected, tuning, ownWorld, time, out CardModel? card, out _)
                 && card != null)
             {
@@ -362,13 +356,26 @@ internal static class RadarGui
         }
     }
 
-    private static void FillVisibleContacts(RadarObserver observer, List<RadarContact> list)
+    private static void FillVisibleContacts(RadarObserver observer, List<RadarContact> list, WorldVector2 ownWorld, RadarTuning tuning, double time)
     {
         list.Clear();
         foreach (KeyValuePair<string, RadarContact> kv in observer.Contacts)
         {
             RadarContact c = kv.Value;
             if (!RadarView.IsVisibleOnPanel(c)) continue;
+            // Owner 27.12.2026 14:15: contacts closer than 0.75 km to the own ship are hidden (they are
+            // plainly visible in space). Bearing-only contacts without a snapshot have no world point and
+            // their synthetic marker sits at BestRangeMeters (>= 1 km), so they are never near.
+            bool hasPoint = RadarView.ContactWorldPosition(c, time, tuning, out float wx, out float wy);
+            float distance = 0f;
+            if (hasPoint)
+            {
+                float dx = wx - ownWorld.X;
+                float dy = wy - ownWorld.Y;
+                float d2 = dx * dx + dy * dy;
+                distance = d2 <= 1e-4f || !float.IsFinite(d2) ? 0f : MathF.Sqrt(d2);
+            }
+            if (RadarView.IsHiddenNearContact(hasPoint, distance, tuning)) continue;
             list.Add(c);
         }
     }
@@ -491,7 +498,19 @@ internal static class RadarGui
                 float ownHeadingDeg = RadarGeometry.NormalizeDegrees(LiveOwnHeadingRadians(runtime, observer) * (180f / MathF.PI)) + 90f;
                 if (observer.BestActive)
                 {
-                    float sweep = RadarSystem.SweepDegreesAt(time, tuning) - ownHeadingDeg;
+                    // Owner 27.12.2026 15:04: in Cone/Hemisphere the sweep bounces between the sector walls
+                    // (left-right-left); Sphere keeps the circular sweep.
+                    RadarMode panelMode = observer.BestMode;
+                    float sweep;
+                    if (panelMode == RadarMode.Sphere)
+                    {
+                        sweep = RadarSystem.SweepDegreesAt(time, tuning) - ownHeadingDeg;
+                    }
+                    else
+                    {
+                        float panelOffset = RadarSystem.SweepOffsetDegrees(time, tuning, RadarGeometry.HalfWidthDegrees(panelMode));
+                        sweep = panelOffset - 90f;
+                    }
                     float sweepRad = sweep * (MathF.PI / 180f);
                     Vector2 sweepEnd = new Vector2(cx + MathF.Cos(sweepRad) * radius, cy + MathF.Sin(sweepRad) * radius);
                     DrawLineImmediate(gfx, center, sweepEnd, 1.0f, new Color(0.90f, 0.93f, 0.96f, 0.72f));
@@ -499,7 +518,7 @@ internal static class RadarGui
 
                 float displayRange = MathF.Max(1000f, observer.BestRangeMeters);
                 List<RadarContact> contacts = VisibleScratch;
-                FillVisibleContacts(observer, contacts);
+                FillVisibleContacts(observer, contacts, ownWorld, tuning, time);
                 List<(Vector2 Pos, float Range, Color Color, bool Selected)> labelItems = PanelLabelsScratch;
                 labelItems.Clear();
                 for (int i = 0; i < contacts.Count; i++)
@@ -796,15 +815,12 @@ internal static class RadarGui
                 DrawMinimapRwr(gfx, game.Gui.Minimap, observer, tuning, time, ownWorld);
             }
 
-            // Owner correction 27.12.2026: the overlay disappears only when the camera is zoomed in
-            // AND centered on the OWN ship. Zoomed in at an enemy (camera panned away) keeps it visible.
+            // Owner 27.12.2026 14:15: contact dots, labels and the card stay visible at any zoom; the FOV
+            // sector/circle and the moving sweep line fade out only by zoom (FovFade, no panAway).
             float viewWidth = ViewWidthMeters(game);
             float cameraDistance = CameraToOwnShipDistance(game, runtime, observer);
             float fade = RadarView.OverlayFade(viewWidth, cameraDistance, tuning, out float panAway);
-            if (fade <= 0.001f)
-            {
-                return;
-            }
+            float fovFade = RadarView.FovFade(viewWidth, tuning);
             using (gfx.PushClipperIntersect(pixelRect))
             {
                 gfx.SetToMaterial(null);
@@ -817,7 +833,7 @@ internal static class RadarGui
 
                 // ---------------- collect contacts / selected card before raw drawing
                 List<RadarContact> contacts = VisibleScratch;
-                FillVisibleContacts(observer, contacts);
+                FillVisibleContacts(observer, contacts, ownWorld, tuning, time);
                 List<ContactDraw> items = ItemsScratch;
                 items.Clear();
                 for (int i = 0; i < contacts.Count; i++)
@@ -836,7 +852,7 @@ internal static class RadarGui
                 CardModel? card = null;
                 Rect cardRect = default;
                 Color selectedColor = WhiteColor;
-                if (selected != null && fade > 0.05f
+                if (selected != null
                     && TryGetContactPos(game, runtime, observer, selected, tuning, time, out selectedPos, out _)
                     && TryBuildCard(selected, tuning, ownWorld, time, out card, out selectedColor) && card != null)
                 {
@@ -852,32 +868,34 @@ internal static class RadarGui
 
                 // ---------------- phase 1: raw geometry
                 bool radarActive = observer.BestActive;
-                float alpha = Math.Clamp(tuning.OverlayAlpha, 0.05f, 0.5f) * fade;
+                float alpha = Math.Clamp(tuning.OverlayAlpha, 0.05f, 0.5f) * fovFade;
                 if (!radarActive) alpha *= PassiveFovAlphaFactor;
                 Color fovColor = new Color(0.92f, 0.95f, 0.98f, alpha);
                 RadarMode mode = observer.BestMode;
                 float headingDeg = RadarGeometry.NormalizeDegrees(LiveOwnHeadingRadians(runtime, observer) * (180f / MathF.PI));
-                DrawFov(gfx, game, ownWorld, mode, headingDeg, radiusUi, fovColor, tuning, time, radarActive);
+                if (fovFade > 0.01f)
+                {
+                    DrawFov(gfx, game, ownWorld, mode, headingDeg, radiusUi, fovColor, tuning, time, radarActive);
+                }
 
                 // RWR arcs around the ship (white/yellow/red, enemy radars only, fade with overlay).
-                DrawRwrAround(gfx, shipUi, observer, tuning, time, 0f, fade);
+                DrawRwrAround(gfx, shipUi, observer, tuning, time, fade, 0f, 0f);
 
-                bool labels = fade > 0.05f && RadarView.OverlayLabelsVisible(viewWidth, observer.BestRangeMeters, tuning, panAway);
+                bool labels = RadarView.OverlayLabelsVisible(viewWidth, observer.BestRangeMeters, tuning, panAway);
                 string kmUnit = T("GlobalWar/Radar/UnitKm");
                 string mpsUnit = T("GlobalWar/Radar/UnitMps");
-                string speedLine = T("GlobalWar/Radar/SpeedLine");
 
                 for (int i = 0; i < items.Count; i++)
                 {
                     ContactDraw item = items[i];
                     RadarContact c = item.Contact;
-                    float cAlpha = MathF.Max(0.45f, RadarView.ContactAlpha(c, tuning)) * fade;
+                    float cAlpha = MathF.Max(0.55f, RadarView.ContactAlpha(c, tuning));
                     Color color = ColorForContact(c, cAlpha);
                     bool isSelected = selectedOk && selected != null && c.TargetKey == selected.TargetKey;
                     bool isHovered = hoveredKey != null && c.TargetKey == hoveredKey;
                     if (item.BearingOnly)
                     {
-                        Color lineColor = ColorForContact(c, MathF.Max(tuning.BearingLineAlpha, 0.35f) * fade);
+                        Color lineColor = ColorForContact(c, MathF.Max(tuning.BearingLineAlpha, 0.35f));
                         DrawLineImmediate(gfx, shipUi, item.Pos, 1.0f, lineColor);
                         DrawDiamondImmediate(gfx, item.Pos, 5.2f, MarkerHalo);
                         DrawDiamondImmediate(gfx, item.Pos, c.Kind == RadarTargetKind.Wreck ? 2.8f : 3.5f, color);
@@ -942,25 +960,31 @@ internal static class RadarGui
                         float rb = LiveContactRange(ownWorld, items[b].Contact, items[b].Contact.RangeMeters, tuning, time);
                         return ra.CompareTo(rb);
                     });
-                    float labelH = lineH * 2f + 2f;
                     for (int k = 0; k < order.Count; k++)
                     {
                         ContactDraw item = items[order[k]];
                         RadarContact c = item.Contact;
                         bool hovered = hoveredKey != null && c.TargetKey == hoveredKey;
-                        float cAlpha = MathF.Max(0.55f, RadarView.ContactAlpha(c, tuning)) * fade;
+                        float cAlpha = MathF.Max(0.55f, RadarView.ContactAlpha(c, tuning));
                         Color color = ColorForContact(c, cAlpha);
                         float liveRange = LiveContactRange(ownWorld, c, c.RangeMeters, tuning, time);
                         string dist = RadarView.FormatDistance(liveRange, kmUnit);
-                        string speed = speedLine.Replace("{0}", RadarView.FormatSpeed(c.SpeedMetersPerSecond, mpsUnit));
-                        float labelW = MathF.Max(MeasureText(dist, OverlayFontSize).X, MeasureText(speed, OverlayFontSize).X) + 2f;
+                        // Owner 27.12.2026 14:15: quick info shows the speed value only (no "скорость:" prefix),
+                        // and hides the speed row entirely below 10 m/s.
+                        bool showSpeed = RadarView.ShowSpeedLabel(c.SpeedMetersPerSecond, tuning);
+                        string speed = RadarView.FormatSpeed(c.SpeedMetersPerSecond, mpsUnit);
+                        float labelW = MathF.Max(MeasureText(dist, OverlayFontSize).X, showSpeed ? MeasureText(speed, OverlayFontSize).X : 0f) + 2f;
+                        float labelH = lineH * (showSpeed ? 2f : 1f) + 2f;
                         if (!TryPlaceLabel(labelBounds, labelW, labelH, item.Pos, 9f, occupied, hovered, out Vector2 topLeft))
                         {
                             continue;
                         }
                         occupied.Add(Rect.FromEdges(topLeft.X, topLeft.Y, topLeft.X + labelW, topLeft.Y + labelH));
                         Font.Default.DrawText(gfx, dist, topLeft, color, LabelBackdrop, OverlayFontSize, 1f, FontStyle.Regular, 0f, orthographic: false);
-                        Font.Default.DrawText(gfx, speed, new Vector2(topLeft.X, topLeft.Y + lineH), color, LabelBackdrop, OverlayFontSize, 1f, FontStyle.Regular, 0f, orthographic: false);
+                        if (showSpeed)
+                        {
+                            Font.Default.DrawText(gfx, speed, new Vector2(topLeft.X, topLeft.Y + lineH), color, LabelBackdrop, OverlayFontSize, 1f, FontStyle.Regular, 0f, orthographic: false);
+                        }
                     }
                 }
 
@@ -1016,15 +1040,18 @@ internal static class RadarGui
         {
             return;
         }
-        // Single moving sweep line inside the sector (owner 27.12.2026: the old -14 deg afterglow
-        // looked like a second real beam). One line = one sweep.
-        float sweepDeg = RadarSystem.SweepDegreesAt(time, tuning);
-        float diff = RadarGeometry.AngleDiffDegrees(sweepDeg, headingDeg);
-        bool inSector = mode == RadarMode.Sphere || MathF.Abs(diff) <= half;
-        if (inSector)
+        // Single moving sweep line. Owner 27.12.2026 15:04: in Cone/Hemisphere the beam bounces
+        // between the sector walls (left-right-left like a fighter radar); Sphere rotates 360 deg.
+        float sweepDeg;
+        if (mode == RadarMode.Sphere)
         {
-            DrawWorldRay(gfx, game, ownWorld, sweepDeg, radiusUi, 1.1f, new Color(color.R, color.G, color.B, Math.Min(0.55f, color.A * 2.4f)));
+            sweepDeg = RadarSystem.SweepDegreesAt(time, tuning);
         }
+        else
+        {
+            sweepDeg = RadarGeometry.NormalizeDegrees(headingDeg + RadarSystem.SweepOffsetDegrees(time, tuning, half));
+        }
+        DrawWorldRay(gfx, game, ownWorld, sweepDeg, radiusUi, 1.1f, new Color(color.R, color.G, color.B, Math.Min(0.55f, color.A * 2.4f)));
     }
 
     private static void DrawSector(GraphicsManager gfx, GameRoot game, WorldVector2 center, float startDeg, float endDeg, float radiusUi, float thickness, Color color)
@@ -1114,17 +1141,18 @@ internal static class RadarGui
         center = new Vector2(
             Math.Clamp(center.X, mm.X + margin, MathF.Max(mm.X + margin, mm.Right - margin)),
             Math.Clamp(center.Y, mm.Y + margin, MathF.Max(mm.Y + margin, mm.Bottom - margin)));
-        DrawRwrAround(gfx, center, observer, tuning, time, radius, 1f, -rotation * (180f / MathF.PI));
+        DrawRwrAround(gfx, center, observer, tuning, time, 1f, radius, -rotation * (180f / MathF.PI));
     }
 
     private static readonly System.Reflection.FieldInfo? MinimapWorldRectField =
         typeof(Minimap).GetField("_minimapWorldRect", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
-    private static void DrawRwrAround(GraphicsManager gfx, Vector2 center, RadarObserver observer, RadarTuning tuning, double time, float radiusOverride = 0f, float fade = 1f, float bearingOffsetDeg = 0f)
+    private static void DrawRwrAround(GraphicsManager gfx, Vector2 center, RadarObserver observer, RadarTuning tuning, double time, float fade, float radiusOverride = 0f, float bearingOffsetDeg = 0f)
     {
         if (observer.Rwr.Count == 0) return;
-        float radius = radiusOverride > 0f ? radiusOverride : 78f;
-        float minAlpha = Math.Clamp(tuning.RwrMinAlpha, 0.75f, 1f);
+        bool minimap = radiusOverride > 0f;
+        float radius = minimap ? radiusOverride : 78f;
+        float minAlpha = Math.Clamp(tuning.RwrMinAlpha, 0.2f, 1f);
         for (int i = 0; i < observer.Rwr.Count; i++)
         {
             RadarRwrBurst b = observer.Rwr[i];
@@ -1136,11 +1164,18 @@ internal static class RadarGui
                 blink = 0.55f + 0.45f * s * s;
             }
             float alpha = Math.Clamp(minAlpha * blink * fade, 0f, 1f);
-            if (alpha <= 0.01f) continue;
+            if (!(alpha > 0.01f)) continue;
             Color color = ColorForRwr(b.State, alpha);
             float bRad = (b.BearingDegrees + bearingOffsetDeg) * (MathF.PI / 180f);
-            DrawArc(gfx, center, radius, bRad - 12f * MathF.PI / 180f, bRad + 12f * MathF.PI / 180f, 1.8f, color);
-            DrawArc(gfx, center, radius + 6f, bRad - 8f * MathF.PI / 180f, bRad + 8f * MathF.PI / 180f, 1.2f, color);
+            // Owner 27.12.2026 14:15: farther emitters draw farther from the ship on the circle (fixed scale,
+            // no exact distance shown). Factor maps to 0.35..0.88 of the base radius so the thinner second
+            // arc always fits inside the radius (no clamp collapse on the minimap for far sources).
+            float factor = RadarView.RwrArcFactor(b.SourceRangeMeters, tuning.RwrArcFullRangeMeters);
+            float scale = 0.35f + 0.53f * Math.Clamp((factor - 0.35f) / 0.65f, 0f, 1f);
+            float r = MathF.Max(MathF.Min(3f, radius), radius * scale);
+            float r2 = MathF.Min(radius, r + MathF.Max(2f, radius * 0.12f));
+            DrawArc(gfx, center, r, bRad - 12f * MathF.PI / 180f, bRad + 12f * MathF.PI / 180f, 1.8f, color);
+            DrawArc(gfx, center, r2, bRad - 8f * MathF.PI / 180f, bRad + 8f * MathF.PI / 180f, 1.2f, color);
         }
     }
 

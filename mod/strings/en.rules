@@ -203,7 +203,6 @@ GlobalWar
 		KindPirate = "Pirate"
 		KindTrade = "Trade"
 		KindMining = "Mining"
-		SpeedLine = "speed: {0}"
 	}
 }
 
