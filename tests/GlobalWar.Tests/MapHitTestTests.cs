@@ -42,8 +42,7 @@ public class MapHitTestTests
             RadiusMeters = 100_000f,
             SoftBorderRadiusMeters = 90_000f,
             PlayerFactionId = 0,
-            HomeSpawn = new WorldVector2(0f, 0f),
-            Radar = new RadarModel()
+            HomeSpawn = new WorldVector2(0f, 0f)
         };
         world.CelestialBodies.Add(new CelestialBody
         {

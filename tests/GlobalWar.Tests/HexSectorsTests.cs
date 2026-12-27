@@ -79,7 +79,7 @@ public class HexSectorsTests
             }
         }
         Assert.Equal(model.StrategicPoints.Count, seen.Count);
-        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true, requireRadar: true));
+        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true));
     }
 
     [Fact]
@@ -138,8 +138,7 @@ public class HexSectorsTests
             RadiusMeters = 425_000f,
             PlayerFactionId = 0,
             HomeSpawn = new WorldVector2(0f, 0f),
-            Sectors = new List<HexSectorState> { sectorNear, sectorFar },
-            Radar = new RadarModel()
+            Sectors = new List<HexSectorState> { sectorNear, sectorFar }
         };
         HexSectors.UpdatePlayerVisibility(model, new WorldVector2(0f, 0f), 40_000f);
         Assert.Equal(SectorVisibility.Visible, sectorNear.PlayerVisibility);
@@ -150,16 +149,12 @@ public class HexSectorsTests
         Assert.Equal(SectorVisibility.Explored, sectorNear.PlayerVisibility);
         Assert.Equal(SectorVisibility.Unknown, sectorFar.PlayerVisibility);
 
-        // Radar coverage turns Unknown into Explored, but does not make Visible.
-        model.Radar.AddSource(new RadarSource
+        // Friendly radar coverage (new shipborne/static model) turns Unknown into Explored, but does not make Visible.
+        var coverage = new List<GlobalWar.Core.Radar.RadarCoverageCircle>
         {
-            Id = 1,
-            FactionId = 0,
-            Position = new WorldVector2(100_000f, 0f),
-            RangeMeters = 10_000f,
-            Kind = RadarSourceKind.Tower
-        });
-        HexSectors.UpdatePlayerVisibility(model, new WorldVector2(300_000f, 0f), 40_000f);
+            new GlobalWar.Core.Radar.RadarCoverageCircle(new WorldVector2(100_000f, 0f), 10_000f)
+        };
+        HexSectors.UpdatePlayerVisibility(model, new WorldVector2(300_000f, 0f), 40_000f, coverage);
         Assert.Equal(SectorVisibility.Explored, sectorFar.PlayerVisibility);
         Assert.Equal(SectorVisibility.Explored, sectorNear.PlayerVisibility);
 

@@ -84,7 +84,7 @@ public static class MapDescriptions
         };
     }
 
-    public static MapDescription ForPoint(WorldModel world, StrategicPoint point, RadarSource? radar)
+    public static MapDescription ForPoint(WorldModel world, StrategicPoint point)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
         if (point == null) throw new ArgumentNullException(nameof(point));
@@ -106,20 +106,6 @@ public static class MapDescriptions
                 description.Key = P + "DescPointNeutral";
                 description.Args = new[] { kind, keyPointSuffix };
                 break;
-        }
-        if (radar != null)
-        {
-            string active = MapDescription.AsKey(P + (radar.IsActive ? "RadarActive" : "RadarInactive"));
-            if (radar.AntiRadarRangeMeters > 0f)
-            {
-                description.SecondKey = P + "DescPointRadarAnti";
-                description.SecondArgs = new[] { Km(radar.RangeMeters), Km(radar.AntiRadarRangeMeters), active };
-            }
-            else
-            {
-                description.SecondKey = P + "DescPointRadar";
-                description.SecondArgs = new[] { Km(radar.RangeMeters), active };
-            }
         }
         return description;
     }

@@ -59,6 +59,7 @@ public static class ModEntry
             throw new InvalidDataException("Boost.Hotkey is not a valid key name: " + config.Boost.Hotkey);
         }
         BoostManager.Configure(config);
+        RadarRuntime.Configure(config);
         BoostGui.RefreshHotkey();
         Log("CONFIG live applied: base=" + config.Boost.BaseMultiplier.ToString(CultureInfo.InvariantCulture) + " hotkey=" + config.Boost.Hotkey);
     }
@@ -83,6 +84,7 @@ public static class ModEntry
                 + " max=" + config.Boost.MaxMultiplier.ToString(CultureInfo.InvariantCulture));
             Limits.Configure(config);
             BoostManager.Configure(config);
+            RadarRuntime.Configure(config);
 
             var harmony = new Harmony("globalwar.cosmoteer_mod");
             var report = new PatchReport();

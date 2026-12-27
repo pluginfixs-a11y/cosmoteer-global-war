@@ -16,6 +16,44 @@ public class GlobalWarConfigTests
     }
 
     [Fact]
+    public void LegacyJsonWithoutRadar_GetsRadarDefaults()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string path = Path.Combine(dir, "globalwar.json");
+            File.WriteAllText(path, "{\"Limits\":{\"ForceUnlimitedLinearVelocity\":true},\"Boost\":{\"Hotkey\":\"K\"}}");
+            var loaded = GlobalWarConfigIO.Load(path);
+            Assert.NotNull(loaded.Radar);
+            Assert.Equal("O", loaded.Radar.ModeHotkey);
+            Assert.Equal("Shift+O", loaded.Radar.PassiveHotkey);
+            Assert.Equal(30_000f, loaded.Radar.RangeForBlocks(1), 3);
+            Assert.Equal(6.0f, loaded.Radar.TotalSweepSeconds, 3);
+            Assert.Empty(loaded.Radar.Validate());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void InvalidRadarTuning_IsRejectedByValidateAll()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string path = Path.Combine(dir, "globalwar.json");
+            File.WriteAllText(path, "{\"Limits\":{},\"Boost\":{},\"Radar\":{\"TrackSeconds\":1,\"DetectSeconds\":2}}");
+            Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SaveAndLoad_Roundtrip_AndLogs()
     {
         string dir = NewTempDir();

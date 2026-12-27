@@ -317,10 +317,14 @@ public static class HexSectors
         return info;
     }
 
-    public static void UpdatePlayerVisibility(WorldModel world, WorldVector2 observerPos, float sightRadiusMeters)
+    public static void UpdatePlayerVisibility(
+        WorldModel world,
+        WorldVector2 observerPos,
+        float sightRadiusMeters,
+        IReadOnlyList<GlobalWar.Core.Radar.RadarCoverageCircle>? friendlyRadarCoverage = null,
+        GlobalWar.Core.Strategy.StrategyState? strategy = null)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
-        float radius = world.RadiusMeters;
         float sightSq = sightRadiusMeters * sightRadiusMeters;
         for (int i = 0; i < world.Sectors.Count; i++)
         {
@@ -342,8 +346,7 @@ public static class HexSectors
                 sector.PlayerVisibility = SectorVisibility.Explored;
             }
             if (sector.PlayerVisibility == SectorVisibility.Unknown &&
-                world.Radar != null &&
-                world.Radar.CoverageAt(world, center, world.PlayerFactionId))
+                GlobalWar.Core.Radar.RadarScouting.IsCovered(world, strategy, center, world.PlayerFactionId, friendlyRadarCoverage))
             {
                 sector.PlayerVisibility = SectorVisibility.Explored;
             }

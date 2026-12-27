@@ -60,7 +60,7 @@ public class WorldGeneratorTests
     {
         ulong seed = 424242UL + (ulong)radius;
         WorldModel model = WorldGenerator.Generate(seed, radius);
-        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true, requireRadar: true));
+        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true));
         Assert.Equal(radius, model.RadiusMeters, 3);
         Assert.Equal(0.9f * radius, model.SoftBorderRadiusMeters, 3);
         Assert.Equal(0, model.PlayerFactionId);
@@ -152,12 +152,11 @@ public class WorldGeneratorTests
         WorldModel copy = Clone(model);
         int before = WorldGenerator.StaticHash(model);
         copy.Sectors[0].ControlByFaction[0] = 0.77f;
-        copy.Radar.Sources[0].IsActive = false;
         Assert.Equal(before, WorldGenerator.StaticHash(copy));
     }
 
     [Fact]
-    public void GeneratedTunnels_EndsInsideMidRing_AndAntiRadarCoversBothCoalitions()
+    public void GeneratedTunnels_EndsInsideMidRing()
     {
         float radius = 425_000f;
         WorldModel model = WorldGenerator.Generate(777UL, radius);
@@ -166,9 +165,6 @@ public class WorldGeneratorTests
             Assert.InRange(pair.A.Length, 0.2f * radius, 0.8f * radius);
             Assert.InRange(pair.B.Length, 0.2f * radius, 0.8f * radius);
         }
-        var antiFactions = model.Radar.Sources.Where(s => s.AntiRadarRangeMeters > 0f).Select(s => s.FactionId).Distinct().ToList();
-        Assert.Contains(0, antiFactions);
-        Assert.Contains(1, antiFactions);
     }
 
     [Theory]
@@ -176,13 +172,13 @@ public class WorldGeneratorTests
     [InlineData(5UL)]
     [InlineData(5141UL)]
     [InlineData(193204UL)]
-    public void RadarTowerDistribution_AlwaysHasTwoAntiRadarTowersPerCoalition(ulong seed)
+    public void RadarTowers_TenPointsAndCoalitionsCovered(ulong seed)
     {
         WorldModel model = WorldGenerator.Generate(seed, 425_000f);
-        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true, requireRadar: true));
-        var anti = model.Radar.Sources.Where(s => s.AntiRadarRangeMeters > 0f).ToList();
-        Assert.Equal(2, anti.Count(s => s.FactionId == 0));
-        Assert.Equal(2, anti.Count(s => s.FactionId == 1));
+        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true));
+        Assert.Equal(10, model.StrategicPoints.Count(p => p.Kind == StrategicPointKind.RadarTower));
+        Assert.Contains(model.StrategicPoints, p => p.Kind == StrategicPointKind.RadarTower && p.FactionId == 0);
+        Assert.Contains(model.StrategicPoints, p => p.Kind == StrategicPointKind.RadarTower && p.FactionId == 1);
     }
 
     [Fact]
@@ -190,15 +186,15 @@ public class WorldGeneratorTests
     {
         WorldModel model = WorldGenerator.Generate(777UL, 425_000f);
         model.Sectors = null!;
-        Assert.NotEmpty(WorldGenerator.Validate(model, requireSectors: true, requireRadar: true));
+        Assert.NotEmpty(WorldGenerator.Validate(model, requireSectors: true));
 
         model = WorldGenerator.Generate(777UL, 425_000f);
         model.Sectors[0].StrategicPointIds = null!;
-        Assert.NotEmpty(WorldGenerator.Validate(model, requireSectors: true, requireRadar: true));
+        Assert.NotEmpty(WorldGenerator.Validate(model, requireSectors: true));
 
         model = WorldGenerator.Generate(777UL, 425_000f);
-        model.Radar.Sources[0] = null!;
-        Assert.NotEmpty(WorldGenerator.Validate(model, requireSectors: true, requireRadar: true));
+        model.StrategicPoints[0] = null!;
+        Assert.NotEmpty(WorldGenerator.Validate(model, requireSectors: true));
     }
 
     [Fact]
@@ -219,7 +215,7 @@ public class WorldGeneratorTests
         Assert.Equal(555UL, loaded.World!.Seed);
         Assert.Equal(600_000f, loaded.World.RadiusMeters, 3);
         Assert.False(loaded.WorldSpawned);
-        Assert.Empty(WorldGenerator.Validate(loaded.World, requireSectors: true, requireRadar: true));
+        Assert.Empty(WorldGenerator.Validate(loaded.World, requireSectors: true));
     }
 
     [Fact]
@@ -253,7 +249,7 @@ public class WorldGeneratorTests
         const float R = 425_000f;
         WorldModel model = WorldGenerator.Generate(seed, R);
         Assert.Equal(34, model.AsteroidFields.Count);
-        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true, requireRadar: true));
+        Assert.Empty(WorldGenerator.Validate(model, requireSectors: true));
         float margin = 0.005f * R;
         StrategicPoint homeHub = model.StrategicPoints.Single(p => p.IsKeyPoint && p.Kind == StrategicPointKind.Hub && p.FactionId == 0);
         foreach (AsteroidFieldRecord field in model.AsteroidFields)
@@ -333,11 +329,11 @@ public class WorldGeneratorTests
             FactionId = -1
         };
         world.AsteroidFields.Add(legacy);
-        List<string> legacyErrors = WorldGenerator.Validate(world, requireSectors: true, requireRadar: true);
+        List<string> legacyErrors = WorldGenerator.Validate(world, requireSectors: true);
         Assert.DoesNotContain(legacyErrors, e => e.Contains("tunnel"));
 
         legacy.RadiusMeters = 0.0105f * R;
-        List<string> bigErrors = WorldGenerator.Validate(world, requireSectors: true, requireRadar: true);
+        List<string> bigErrors = WorldGenerator.Validate(world, requireSectors: true);
         Assert.Contains(bigErrors, e => e.Contains("tunnel"));
     }
 
@@ -368,7 +364,7 @@ public class WorldGeneratorTests
     {
         WorldModel world = WorldGenerator.Generate(555UL, radius);
         Assert.Equal(34, world.AsteroidFields.Count);
-        Assert.Empty(WorldGenerator.Validate(world, requireSectors: true, requireRadar: true));
+        Assert.Empty(WorldGenerator.Validate(world, requireSectors: true));
         foreach (AsteroidFieldRecord field in world.AsteroidFields)
         {
             Assert.InRange(field.RadiusMeters, 0.010f * radius - 1f, 0.012f * radius + 1f);

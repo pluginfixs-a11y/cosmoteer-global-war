@@ -85,7 +85,7 @@ internal static class WorldSpawner
             StrategicPoints = world.StrategicPoints.Count,
             TunnelCandidates = world.TunnelCandidates.Count,
             Sectors = world.Sectors.Count,
-            RadarSources = world.Radar != null ? world.Radar.Sources.Count : 0
+            RadarSources = GlobalWar.Core.Radar.WorldRadarSources.Build(world, state.Strategy).Count
         };
 
         for (int i = 0; i < world.CelestialBodies.Count; i++)

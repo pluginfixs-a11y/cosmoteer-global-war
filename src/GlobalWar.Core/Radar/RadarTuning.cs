@@ -1,0 +1,124 @@
+using System;
+using System.Collections.Generic;
+
+namespace GlobalWar.Core.Radar;
+
+/// <summary>
+/// All radar/RWR tunables. Defaults marked * in specs/007-radar/plan.md; owner answers fix
+/// the range table (1-30, 2-45, 3-55, 4-60), mode widths, sweep 1.5 s per 90 deg and fog cap 5/10 km.
+/// </summary>
+public sealed class RadarTuning
+{
+    public float ConeRangeFactor { get; set; } = 1.00f;
+    public float HemisphereRangeFactor { get; set; } = 0.85f;
+    public float SphereRangeFactor { get; set; } = 0.70f;
+    public float ConeClarity { get; set; } = 1.00f;
+    public float HemisphereClarity { get; set; } = 0.65f;
+    public float SphereClarity { get; set; } = 0.40f;
+    public float MinConeRangeMeters { get; set; } = 20_000f;
+    public int StrongRadarBlocks { get; set; } = 3;
+
+    public float CabinRangeMeters { get; set; } = 5_000f;
+    public float CabinClarity { get; set; } = 0.50f;
+    public float StationRangeMeters { get; set; } = 35_000f;
+    public float TowerRangeMeters { get; set; } = 50_000f;
+
+    public float NebulaRangeCapMeters { get; set; } = 5_000f;
+    public float StrongNebulaRangeCapMeters { get; set; } = 10_000f;
+    public float NebulaClarityFactor { get; set; } = 0.60f;
+
+    public float SignalSmall { get; set; } = 0.57f;
+    public float SignalMedium { get; set; } = 0.80f;
+    public float SignalLarge { get; set; } = 1.00f;
+    public float SignalTransport { get; set; } = 0.60f;
+    public float SignalEscort { get; set; } = 0.80f;
+    public float SignalMiner { get; set; } = 0.55f;
+    public float SignalStation { get; set; } = 1.20f;
+    public float SignalTower { get; set; } = 1.00f;
+    public float RecordSignalBase { get; set; } = 0.80f;
+    public float RecordSignalPerPower { get; set; } = 0.80f;
+    public float RecordPowerForMaxSignal { get; set; } = 40f;
+    public float MaxSignal { get; set; } = 1.60f;
+
+    public float DetectSeconds { get; set; } = 2.0f;
+    public float TrackSeconds { get; set; } = 8.0f;
+    public float ClassifySeconds { get; set; } = 4.0f;
+    public float DecaySeconds { get; set; } = 20.0f;
+
+    public float SweepSecondsPer90 { get; set; } = 1.5f;
+    public float BearingErrorDegrees { get; set; } = 2.0f;
+    public float RangeErrorFraction { get; set; } = 0.10f;
+    public float SpeedErrorFraction { get; set; } = 0.25f;
+
+    public float LockSeconds { get; set; } = 6.0f;
+    public float LockDecaySeconds { get; set; } = 3.0f;
+    public float LockStartDelaySeconds { get; set; } = 2.0f;
+    public float PassiveSignalFactor { get; set; } = 0.50f;
+
+    public int MaxRwrBursts { get; set; } = 8;
+    public float RwrMergeDegrees { get; set; } = 4.0f;
+
+    public float OverlayAlpha { get; set; } = 0.20f;
+    /// <summary>Owner correction 26.12.2026 23:50: radar overlay fades in only when the camera zooms out.</summary>
+    public float OverlayFadeStartViewMeters { get; set; } = 12_000f;
+    public float OverlayFadeEndViewMeters { get; set; } = 30_000f;
+    public float BearingLineAlpha { get; set; } = 0.30f;
+    public float RwrMinAlpha { get; set; } = 0.75f;
+    public float FalseContactChance { get; set; } = 0f;
+
+    public float TickIntervalSeconds { get; set; } = 0.10f;
+    public float LabelViewFactor { get; set; } = 2.2f;
+    public float MaxViewWidthMeters { get; set; } = 96_000f;
+
+    public string ModeHotkey { get; set; } = "O";
+    public string PassiveHotkey { get; set; } = "Shift+O";
+
+    public float TotalSweepSeconds => SweepSecondsPer90 * 4f;
+
+    public float RangeForBlocks(int blocks)
+    {
+        if (blocks <= 0) return CabinRangeMeters;
+        if (blocks == 1) return 30_000f;
+        if (blocks == 2) return 45_000f;
+        if (blocks == 3) return 55_000f;
+        if (blocks == 4) return 60_000f;
+        return MathF.Min(90_000f, 60_000f + 3_000f * (blocks - 4));
+    }
+
+    public float RecordSignal(float power)
+    {
+        float t = Math.Clamp(power / RecordPowerForMaxSignal, 0f, 1f);
+        return Math.Clamp(RecordSignalBase + RecordSignalPerPower * t, 0.01f, MaxSignal);
+    }
+
+    public List<string> Validate()
+    {
+        var errors = new List<string>();
+        if (ConeRangeFactor <= 0 || HemisphereRangeFactor <= 0 || SphereRangeFactor <= 0) errors.Add("Radar mode range factors must be > 0");
+        if (ConeClarity <= 0 || HemisphereClarity <= 0 || SphereClarity <= 0) errors.Add("Radar mode clarity factors must be > 0");
+        if (MinConeRangeMeters < 0) errors.Add("Radar.MinConeRangeMeters must be >= 0");
+        if (StrongRadarBlocks < 1) errors.Add("Radar.StrongRadarBlocks must be >= 1");
+        if (CabinRangeMeters <= 0 || StationRangeMeters <= 0 || TowerRangeMeters <= 0) errors.Add("Radar platform ranges must be > 0");
+        if (NebulaRangeCapMeters <= 0 || StrongNebulaRangeCapMeters < NebulaRangeCapMeters) errors.Add("Radar nebula range caps invalid");
+        if (NebulaClarityFactor <= 0 || NebulaClarityFactor > 1) errors.Add("Radar.NebulaClarityFactor must be in (0, 1]");
+        if (SignalSmall <= 0 || SignalMedium <= 0 || SignalLarge <= 0 || SignalTransport <= 0 || SignalEscort <= 0 || SignalMiner <= 0 || SignalStation <= 0 || SignalTower <= 0) errors.Add("Radar signal strengths must be > 0");
+        if (RecordSignalBase <= 0 || RecordSignalPerPower < 0 || RecordPowerForMaxSignal <= 0) errors.Add("Radar record signal formula invalid");
+        if (MaxSignal < 1 || MaxSignal > 4) errors.Add("Radar.MaxSignal must be in [1, 4]");
+        if (DetectSeconds <= 0 || TrackSeconds <= DetectSeconds || ClassifySeconds <= 0 || DecaySeconds <= 0) errors.Add("Radar contact timings invalid");
+        if (SweepSecondsPer90 <= 0) errors.Add("Radar.SweepSecondsPer90 must be > 0");
+        if (BearingErrorDegrees < 0 || RangeErrorFraction < 0 || SpeedErrorFraction < 0) errors.Add("Radar error values must be >= 0");
+        if (LockSeconds <= 0 || LockDecaySeconds <= 0 || LockStartDelaySeconds < 0) errors.Add("Radar lock timings must be > 0");
+        if (PassiveSignalFactor <= 0 || PassiveSignalFactor > 1) errors.Add("Radar.PassiveSignalFactor must be in (0, 1]");
+        if (MaxRwrBursts < 1) errors.Add("Radar.MaxRwrBursts must be >= 1");
+        if (RwrMergeDegrees < 0) errors.Add("Radar.RwrMergeDegrees must be >= 0");
+        if (OverlayAlpha < 0 || OverlayAlpha > 1 || BearingLineAlpha < 0 || BearingLineAlpha > 1) errors.Add("Radar line alphas must be in [0, 1]");
+        if (OverlayFadeStartViewMeters <= 0 || OverlayFadeEndViewMeters <= OverlayFadeStartViewMeters) errors.Add("Radar overlay fade view thresholds invalid");
+        if (RwrMinAlpha < 0 || RwrMinAlpha > 1) errors.Add("Radar.RwrMinAlpha must be in [0, 1]");
+        if (TickIntervalSeconds <= 0) errors.Add("Radar.TickIntervalSeconds must be > 0");
+        if (LabelViewFactor <= 0) errors.Add("Radar.LabelViewFactor must be > 0");
+        if (MaxViewWidthMeters <= 0) errors.Add("Radar.MaxViewWidthMeters must be > 0");
+        if (string.IsNullOrWhiteSpace(ModeHotkey)) errors.Add("Radar.ModeHotkey must not be empty");
+        if (string.IsNullOrWhiteSpace(PassiveHotkey)) errors.Add("Radar.PassiveHotkey must not be empty");
+        return errors;
+    }
+}

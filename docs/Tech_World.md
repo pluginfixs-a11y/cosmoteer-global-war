@@ -49,11 +49,11 @@
 - Туман: обзор `UpdatePlayerVisibility(world, pos, 0.12R)` -> `Visible`; вне обзора `Visible -> Explored`, `Explored` не понижается; радар переводит `Unknown -> Explored` (не `Visible`). Начальная видимость - из `HomeSpawn` с 0.12R. ИИ: `GetFullSectorInfo` без тумана.
 - Обновление видимости в `GlobalWarGameModeManager.Update` не чаще 1 раза в 1 с по `Sim.LogicalTime`: Main - локальный корабль, Observer - `Sim.Camera.WorldLocation`.
 
-## 6. Радар/разведка (`RadarModel.cs`)
+## 6. Радар/разведка (`WorldRadarSources.cs`, этап 5.5)
 
-- `RadarRules` (доли радиуса, дефолты Этапа 4 `*`): `TowerRange=0.12R`, `StationRange=0.08R`, `ShipRange=0.03R`, `TowerAntiRadar=0.06R`; антирадарных вышек 2..4 (по факту 4).
-- Генерация вышек: первые 4 `RadarTower` жёстко принадлежат коалициям 2+2 (независимо от позиции), из остальных 6 ~20% нейтральны (-1), остальные делятся по сторонам (90/10). Поэтому в каждом новом мире есть минимум 2 вышки каждой коалиции, а антирадар получают ровно 2 вышки коалиции 0 и 2 вышки коалиции 1 (гарантия генератора, проверяется тестами). `Validate` проверяет суммарный антирадар 2..4 (не 2+2, чтобы старые v2-сейвы с прежним распределением вышек оставались загружаемыми). Регресс-тесты: сиды 1, 5, 5141, 193204 (ранее 5141 и 193204 падали с `anti-radar towers, got 1`).
-- Источники: `RadarTower` (Kind=Tower) и `Station` (Kind=Station). `CoverageAt(world, point, observerFaction)` = точка в радиусе активного источника наблюдателя и НЕ внутри антирадара активного источника другой фракции; свой антирадар не подавляет; `RemoveSource`/`IsActive=false` убирают покрытие; `GetCoveredSectors` согласован с `CoverageAt`. UI разведки - Этап 12.
+- Историческая заметка: `RadarModel`/`WorldModel.Radar`/`RadarSource`/антирадар этапа 4e удалены в 007a; поле `radar` в JSON игнорируется, схема остаётся v3. Генератор мира по-прежнему создаёт 10 вышек (`RadarTower`) и 30 станций (`Station`) в `StrategicPoint`, но старые доли радиуса/антирадар больше не используются.
+- Единый источник статики - `src/GlobalWar.Core/Radar/WorldRadarSources.cs`: `StrategyState.Stations` (вышка 50 км, станция 35 км, 360°, clarity 1.0, 1 лок) плюс нейтральные мировые точки `Station`/`RadarTower` (`FactionId=-1`) без дублей; старые `station`/`tower` числа в мире 425k - 40 источников.
+- Туман секторов: `HexSectors.UpdatePlayerVisibility(..., friendlyCoverage, strategy)` использует новые источники (кольца слоя «Радар» карты войны - на них же). Механика корабельных радаров/СПО, дальности от `sensor_array`, туман/шторм и UI - `docs/Tech_Radar.md`.
 
 ## 7. Интерактивная карта войны (`Gui/WarMapGui.cs`, этап 4.5, ранний срез 12a)
 

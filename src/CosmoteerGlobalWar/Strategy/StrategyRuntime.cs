@@ -46,6 +46,8 @@ internal sealed class StrategyRuntime
 
     public string CachedStateJson => _cachedStateJson;
 
+    public IReadOnlyDictionary<int, Ship> MaterializedShips => _shipsByRecordId;
+
     public void Bind(GlobalWarSaveState state)
     {
         _shipsByRecordId.Clear();

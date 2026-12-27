@@ -26,13 +26,6 @@ public enum SectorVisibility
     Visible = 2
 }
 
-public enum RadarSourceKind
-{
-    Tower = 0,
-    Station = 1,
-    Ship = 2
-}
-
 public sealed class CelestialBody
 {
     public int Id { get; set; }
@@ -86,23 +79,6 @@ public sealed class HexSectorState
     public SectorVisibility PlayerVisibility { get; set; } = SectorVisibility.Unknown;
 }
 
-public sealed class RadarSource
-{
-    public int Id { get; set; }
-    public int FactionId { get; set; } = -1;
-    public WorldVector2 Position { get; set; }
-    public float RangeMeters { get; set; }
-    public float AntiRadarRangeMeters { get; set; }
-    public RadarSourceKind Kind { get; set; }
-    public bool IsActive { get; set; } = true;
-}
-
-public sealed partial class RadarModel
-{
-    public List<RadarSource> Sources { get; set; } = new List<RadarSource>();
-    public float ShipRadarRangeMeters { get; set; }
-}
-
 public sealed class WorldModel
 {
     public int Version { get; set; } = 1;
@@ -116,7 +92,6 @@ public sealed class WorldModel
     public List<StrategicPoint> StrategicPoints { get; set; } = new List<StrategicPoint>();
     public List<TunnelPair> TunnelCandidates { get; set; } = new List<TunnelPair>();
     public List<HexSectorState> Sectors { get; set; } = new List<HexSectorState>();
-    public RadarModel Radar { get; set; } = new RadarModel();
 }
 
 public sealed class SectorFullInfo

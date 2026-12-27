@@ -70,7 +70,6 @@ internal sealed class WarMapGui : DialogBase
     private static readonly Color BorderRingColor = new Color(0.78f, 0.84f, 0.92f, 0.34f);
     private static readonly Color TunnelColor = new Color(0.95f, 0.70f, 0.34f, 0.85f);
     private static readonly Color RadarRingColor = new Color(0.40f, 0.72f, 0.92f, 0.55f);
-    private static readonly Color AntiRadarRingColor = new Color(0.95f, 0.48f, 0.36f, 0.62f);
     private static readonly Color FieldEdgeColor = new Color(0.82f, 0.74f, 0.55f, 0.58f);
     private static readonly Color RouteLineColor = new Color(0.85f, 0.90f, 1.0f, 0.55f);
     private static readonly Color OrderMarkerColor = new Color(0.95f, 0.85f, 0.45f, 0.92f);
@@ -305,6 +304,11 @@ internal sealed class WarMapGui : DialogBase
         return null;
     }
 
+    private GlobalWar.Core.Strategy.StrategyState? GetStrategy()
+    {
+        return (_game?.Mode as GlobalWarGameModeManager)?.State.Strategy;
+    }
+
     private Vector2 GetPlayerPosition(WorldModel world)
     {
         if (_game.Sim != null)
@@ -361,13 +365,6 @@ internal sealed class WarMapGui : DialogBase
             {
                 hash = unchecked(hash * 16777619) ^ pair.Key;
                 hash = unchecked(hash * 16777619) ^ BitConverter.SingleToInt32Bits(pair.Value);
-            }
-        }
-        if (world.Radar != null)
-        {
-            for (int i = 0; i < world.Radar.Sources.Count; i++)
-            {
-                hash = unchecked(hash * 16777619) ^ (world.Radar.Sources[i].IsActive ? 1 : 0);
             }
         }
         return hash;
@@ -1383,33 +1380,23 @@ internal sealed class WarMapGui : DialogBase
             }
         }
 
-        if (showRadar && world.Radar != null)
+        if (showRadar)
         {
-            for (int i = 0; i < world.Radar.Sources.Count; i++)
+            List<GlobalWar.Core.Radar.StaticRadarSource> sources = GlobalWar.Core.Radar.WorldRadarSources.Build(world, GetStrategy());
+            for (int i = 0; i < sources.Count; i++)
             {
-                RadarSource source = world.Radar.Sources[i];
-                if (!source.IsActive)
+                GlobalWar.Core.Radar.StaticRadarSource source = sources[i];
+                if (!source.IsAlive || source.FactionId != world.PlayerFactionId || source.RangeMeters <= 0f)
                 {
                     continue;
                 }
                 Vector2 pos = ToScreen(source.Position);
-                if (source.FactionId == world.PlayerFactionId && source.RangeMeters > 0f)
+                float radius = source.RangeMeters * scale;
+                if (radius > 2f)
                 {
-                    float radius = source.RangeMeters * scale;
-                    if (radius > 2f)
-                    {
-                        AddCircleOutline(worldQuads, pos, radius, 1.5f, RadarRingColor, CircleSegments(radius));
-                    }
-                    AddCircleFilled(worldQuads, pos, 2.5f, RadarRingColor, 8);
+                    AddCircleOutline(worldQuads, pos, radius, 1.5f, RadarRingColor, CircleSegments(radius));
                 }
-                if (source.AntiRadarRangeMeters > 0f && IsSectorExploredOrVisible(world, source.Position, hexRadius))
-                {
-                    float radius = source.AntiRadarRangeMeters * scale;
-                    if (radius > 2f)
-                    {
-                        AddDashedCircleOutline(worldQuads, pos, radius, 1.5f, AntiRadarRingColor, CircleSegments(radius));
-                    }
-                }
+                AddCircleFilled(worldQuads, pos, 2.5f, RadarRingColor, 8);
             }
         }
 

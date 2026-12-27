@@ -225,7 +225,7 @@ public sealed class MapSelectionInfo
             Q = sector.Q,
             R = sector.R,
             TitleKey = KindKey(point.Kind),
-            Description = MapDescriptions.ForPoint(world, point, FindRadarSource(world, point.Id))
+            Description = MapDescriptions.ForPoint(world, point)
         };
         return info;
     }
@@ -420,22 +420,6 @@ public sealed class MapSelectionInfo
             if (world.StrategicPoints[i].Id == id)
             {
                 return world.StrategicPoints[i];
-            }
-        }
-        return null;
-    }
-
-    public static RadarSource? FindRadarSource(WorldModel world, int id)
-    {
-        if (world.Radar == null)
-        {
-            return null;
-        }
-        for (int i = 0; i < world.Radar.Sources.Count; i++)
-        {
-            if (world.Radar.Sources[i].Id == id)
-            {
-                return world.Radar.Sources[i];
             }
         }
         return null;

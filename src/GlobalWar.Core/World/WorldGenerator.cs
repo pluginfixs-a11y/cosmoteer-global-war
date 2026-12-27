@@ -373,7 +373,6 @@ public static class WorldGenerator
         }
         model.TunnelCandidates = tunnels;
 
-        RadarModel.Populate(model);
         HexSectors.Populate(model);
         if (placeFields)
         {
@@ -383,7 +382,7 @@ public static class WorldGenerator
 
         if (validate)
         {
-            List<string> errors = Validate(model, requireSectors: true, requireRadar: true);
+            List<string> errors = Validate(model, requireSectors: true);
             if (errors.Count > 0)
             {
                 throw new InvalidOperationException("Generated world is invalid: " + string.Join("; ", errors));
@@ -614,10 +613,6 @@ public static class WorldGenerator
             int c = a.Q.CompareTo(b.Q);
             return c != 0 ? c : a.R.CompareTo(b.R);
         });
-        if (model.Radar != null)
-        {
-            model.Radar.Sources.Sort((a, b) => a.Id.CompareTo(b.Id));
-        }
     }
 
     public static string CanonicalJson(WorldModel model)
@@ -680,23 +675,7 @@ public static class WorldGenerator
                 s.CenterY,
                 s.StrategicPointIds,
                 PlayerVisibility = SectorVisibility.Unknown
-            }).ToList(),
-            Radar = model.Radar == null
-                ? null
-                : new
-                {
-                    Sources = model.Radar.Sources.Select(s => new
-                    {
-                        s.Id,
-                        s.FactionId,
-                        s.Position,
-                        s.RangeMeters,
-                        s.AntiRadarRangeMeters,
-                        s.Kind,
-                        IsActive = true
-                    }).ToList(),
-                    model.Radar.ShipRadarRangeMeters
-                }
+            }).ToList()
         };
         string json = JsonSerializer.Serialize(projection, JsonOptions);
         byte[] bytes = Encoding.UTF8.GetBytes(json);
@@ -709,7 +688,7 @@ public static class WorldGenerator
         return unchecked((int)hash);
     }
 
-    public static List<string> Validate(WorldModel? model, bool requireSectors = false, bool requireRadar = false)
+    public static List<string> Validate(WorldModel? model, bool requireSectors = false)
     {
         var errors = new List<string>();
         if (model == null)
@@ -1018,70 +997,6 @@ public static class WorldGenerator
             if (b != null && b.Position.DistanceTo(t.B) > 1f) errors.Add("tunnel pair " + t.Id + " B position mismatch");
             if (t.A.Length < minTunnelEnd || t.A.Length > maxTunnelEnd) errors.Add("tunnel pair " + t.Id + " endpoint A outside [0.2R..0.8R]");
             if (t.B.Length < minTunnelEnd || t.B.Length > maxTunnelEnd) errors.Add("tunnel pair " + t.Id + " endpoint B outside [0.2R..0.8R]");
-        }
-
-        // Radar.
-        if (requireRadar || model.Radar != null && model.Radar.Sources != null && model.Radar.Sources.Count > 0)
-        {
-            if (model.Radar == null)
-            {
-                errors.Add("radar is null");
-            }
-            else if (model.Radar.Sources == null)
-            {
-                errors.Add("radar.sources is null");
-            }
-            else
-            {
-                var radarIds = new HashSet<int>();
-                int towers = 0;
-                int antiRadar = 0;
-                if (!(model.Radar.ShipRadarRangeMeters > 0f) || float.IsNaN(model.Radar.ShipRadarRangeMeters) || float.IsInfinity(model.Radar.ShipRadarRangeMeters))
-                {
-                    errors.Add("radar.shipRadarRangeMeters must be > 0");
-                }
-                for (int i = 0; i < model.Radar.Sources.Count; i++)
-                {
-                    RadarSource s = model.Radar.Sources[i];
-                    if (s == null)
-                    {
-                        errors.Add("radar source at " + i + " is null");
-                        continue;
-                    }
-                    if (!radarIds.Add(s.Id)) errors.Add("duplicate radar source id " + s.Id);
-                    if (!(s.RangeMeters > 0f) || float.IsNaN(s.RangeMeters) || float.IsInfinity(s.RangeMeters))
-                    {
-                        errors.Add("radar source " + s.Id + " has invalid range");
-                    }
-                    if (s.AntiRadarRangeMeters < 0f || float.IsNaN(s.AntiRadarRangeMeters) || float.IsInfinity(s.AntiRadarRangeMeters))
-                    {
-                        errors.Add("radar source " + s.Id + " has invalid anti-radar range");
-                    }
-                    if (!FitsInside(s.Position, 0f, R))
-                    {
-                        errors.Add("radar source " + s.Id + " is outside bounds");
-                    }
-                    StrategicPoint? owner = model.StrategicPoints.FirstOrDefault(p => p.Id == s.Id);
-                    if (owner == null)
-                    {
-                        errors.Add("radar source " + s.Id + " has no matching strategic point");
-                    }
-                    else if (s.Kind == RadarSourceKind.Tower && owner.Kind != StrategicPointKind.RadarTower)
-                    {
-                        errors.Add("radar tower source " + s.Id + " does not match tower point");
-                    }
-                    if (s.Kind == RadarSourceKind.Tower) towers++;
-                    if (s.AntiRadarRangeMeters > 0f) antiRadar++;
-                }
-                if (towers < 1)
-                {
-                    errors.Add("radar must contain at least one tower source");
-                }
-                if (antiRadar < RadarRules.MinAntiRadarTowers || antiRadar > RadarRules.MaxAntiRadarTowers)
-                {
-                    errors.Add("expected " + RadarRules.MinAntiRadarTowers + "-" + RadarRules.MaxAntiRadarTowers + " anti-radar towers, got " + antiRadar);
-                }
-            }
         }
 
         // Hex sectors.

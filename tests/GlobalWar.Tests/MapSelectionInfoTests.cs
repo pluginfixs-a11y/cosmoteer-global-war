@@ -122,11 +122,10 @@ public class MapSelectionInfoTests
     }
 
     [Fact]
-    public void Point_Visible_MatchesModelAndJoinsRadarSourceById()
+    public void Point_Visible_MatchesModelWithoutOldRadarSentence()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
-        RadarSource source = world.Radar.Sources.First(s => s.Kind == RadarSourceKind.Tower);
-        StrategicPoint point = world.StrategicPoints.First(p => p.Id == source.Id);
+        StrategicPoint point = world.StrategicPoints.First(p => p.Kind == StrategicPointKind.RadarTower);
         SetSectorVisibility(world, point.Position, SectorVisibility.Visible);
         world.PlayerFactionId = point.FactionId;
 
@@ -139,19 +138,7 @@ public class MapSelectionInfoTests
         Assert.Equal(MapSelectionInfo.KeyPrefix + "DescPointOwn", info.Description.Key);
         Assert.Equal("@GlobalWar/WarMap/" + KindName(point.Kind), info.Description.Args[0]);
         Assert.Equal(point.IsKeyPoint ? "@GlobalWar/WarMap/DescKeyPointSuffix" : "", info.Description.Args[1]);
-
-        bool hasAnti = source.AntiRadarRangeMeters > 0f;
-        Assert.Equal(MapSelectionInfo.KeyPrefix + (hasAnti ? "DescPointRadarAnti" : "DescPointRadar"), info.Description.SecondKey);
-        Assert.Equal(MapDescriptions.Km(source.RangeMeters), info.Description.SecondArgs[0]);
-        if (hasAnti)
-        {
-            Assert.Equal(MapDescriptions.Km(source.AntiRadarRangeMeters), info.Description.SecondArgs[1]);
-            Assert.Equal("@GlobalWar/WarMap/" + (source.IsActive ? "RadarActive" : "RadarInactive"), info.Description.SecondArgs[2]);
-        }
-        else
-        {
-            Assert.Equal("@GlobalWar/WarMap/" + (source.IsActive ? "RadarActive" : "RadarInactive"), info.Description.SecondArgs[1]);
-        }
+        Assert.Equal("", info.Description.SecondKey);
         Assert.Contains("desc=GlobalWar/WarMap/DescPointOwn", info.DebugSummary());
     }
 
@@ -180,7 +167,7 @@ public class MapSelectionInfoTests
     }
 
     [Fact]
-    public void Point_WithoutRadarSource_HasNoRadarSentence()
+    public void Point_HasNoLegacyRadarSentence()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
         StrategicPoint point = world.StrategicPoints.First(p => p.Kind == StrategicPointKind.Deposit);

@@ -1,0 +1,857 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using Cosmoteer;
+using Cosmoteer.Data;
+using Cosmoteer.Game;
+using Cosmoteer.Generators.Simulation;
+using Cosmoteer.Input;
+using Cosmoteer.Ships;
+using Cosmoteer.Simulation;
+using GlobalWar.Core.Radar;
+using GlobalWar.Core.Strategy;
+using GlobalWar.Core.World;
+using Halfling;
+using Halfling.Geometry;
+using Halfling.Input;
+
+namespace GlobalWar;
+
+/// <summary>
+/// Game-side radar/RWR runtime (plan 007a): builds Core entities from real ships + strategic records
+/// and drives the deterministic RadarSystem for the local player's observer.
+/// </summary>
+internal sealed class RadarRuntime
+{
+    public static RadarTuning Cfg { get; private set; } = new RadarTuning();
+
+    private RadarSystem _system = new RadarSystem(Cfg);
+    private readonly RadarObserver _observer = new RadarObserver { Key = "player:0", FactionId = 0 };
+    private readonly List<RadarEntity> _entities = new List<RadarEntity>();
+    private readonly Dictionary<string, RadarMode> _modes = new Dictionary<string, RadarMode>(StringComparer.Ordinal);
+    private readonly HashSet<string> _passive = new HashSet<string>(StringComparer.Ordinal);
+    private readonly Dictionary<string, CachedScan> _scanCache = new Dictionary<string, CachedScan>(StringComparer.Ordinal);
+    private readonly Dictionary<string, RecordPos> _recordPositions = new Dictionary<string, RecordPos>(StringComparer.Ordinal);
+    private readonly Dictionary<string, ContactLogState> _contactLog = new Dictionary<string, ContactLogState>(StringComparer.Ordinal);
+    private readonly Dictionary<string, RwrState> _rwrLog = new Dictionary<string, RwrState>(StringComparer.Ordinal);
+    private readonly List<float> _tickMs = new List<float>(1024);
+    private StrategyState? _recordInfoStrategy;
+    private long _recordInfoTick = -1;
+    private Dictionary<string, ShipRecordInfo>? _recordInfoCache;
+    private HashSet<int> _recordMaterializedCache = new HashSet<int>();
+    private WorldModel? _staticWorldRef;
+    private StrategyState? _staticStrategyRef;
+    private long _staticTick = -1;
+    private readonly List<StaticRadarSource> _staticSources = new List<StaticRadarSource>();
+    private readonly List<(RadarEntity Entity, int[] ShipIds)> _farRecords = new List<(RadarEntity, int[])>();
+    private StrategyState? _farStrategy;
+    private long _farTick = -1;
+    private double _farLastTime = -1.0;
+
+    private CustomInput? _modeInput;
+    private CustomInput? _passiveInput;
+    private string _modeInputText = "";
+    private string _passiveInputText = "";
+
+    private bool _disabledLogged;
+    private bool _noObserverLogged;
+    private bool _initLogged;
+    private bool _enabled;
+    private bool _steppedOnce;
+    private double _lastLogicalTime = -1.0;
+    private double _accumulator;
+    private string _lastBestKey = "";
+    private bool _performanceLogged;
+    private double _nextPerfLogTime;
+    private float _tickMsSum;
+    private int _tickMsCount;
+
+    public bool Enabled => _enabled;
+    public RadarObserver Observer => _observer;
+    public IReadOnlyList<RadarEntity> Entities => _entities;
+    public RadarTuning Tuning => Cfg;
+    public Ship? BestShip { get; private set; }
+    public string BestShipKey => _observer.BestShipKey;
+    public string BestShipName { get; private set; } = "";
+    public RadarMode BestMode { get; private set; } = RadarMode.Cone;
+    public float BestRangeMeters => _observer.BestRangeMeters;
+    public bool BestHasRadar => _observer.BestRadarBlocks > 0;
+    public string? SelectedContactKey { get; set; }
+
+    private struct CachedScan
+    {
+        public ShipRadarScan Scan;
+        public double Time;
+    }
+
+    private struct RecordPos
+    {
+        public double Time;
+        public float X;
+        public float Y;
+    }
+
+    private struct ContactLogState
+    {
+        public ContactState State;
+        public RadarIdentity Identity;
+    }
+
+    public static void Configure(GlobalWarConfig config)
+    {
+        if (config?.Radar == null) return;
+        Cfg = config.Radar;
+    }
+
+    public void OnGameStarting(GameRoot? game, GlobalWarSaveState state, bool loaded)
+    {
+        _entities.Clear();
+        _scanCache.Clear();
+        _recordPositions.Clear();
+        _contactLog.Clear();
+        _rwrLog.Clear();
+        _tickMs.Clear();
+        _recordInfoStrategy = null;
+        _recordInfoTick = -1;
+        _recordInfoCache = null;
+        _recordMaterializedCache = new HashSet<int>();
+        _staticWorldRef = null;
+        _staticStrategyRef = null;
+        _staticTick = -1;
+        _staticSources.Clear();
+        _farRecords.Clear();
+        _farStrategy = null;
+        _farTick = -1;
+        _farLastTime = -1.0;
+        _modes.Clear();
+        _passive.Clear();
+        _observer.Contacts.Clear();
+        _observer.Locks.Clear();
+        _observer.Rwr.Clear();
+        _observer.EnemyTracks.Clear();
+        _observer.BestShipKey = "";
+        _observer.HasBestShip = false;
+        _lastLogicalTime = -1.0;
+        _accumulator = 0.0;
+        _steppedOnce = false;
+        _lastBestKey = "";
+        _initLogged = false;
+        _noObserverLogged = false;
+        _performanceLogged = false;
+        _tickMsSum = 0f;
+        _tickMsCount = 0;
+        _nextPerfLogTime = 0.0;
+        SelectedContactKey = null;
+        BestShip = null;
+        BestShipName = "";
+        _system = new RadarSystem(Cfg);
+        _modeInputText = "";
+        _passiveInputText = "";
+        _modeInput = null;
+        _passiveInput = null;
+        if (loaded)
+        {
+            ModEntry.Log("RADAR reset loaded=true tuning ranges=30/45/55/60 mode=" + Cfg.ModeHotkey + " passive=" + Cfg.PassiveHotkey);
+        }
+    }
+
+    public void Update(GameRoot game, GlobalWarSaveState state)
+    {
+        if (game == null || game.Sim == null || state == null)
+        {
+            return;
+        }
+        if (game.NetManager == null || game.NetManager.IsMultiplayer)
+        {
+            _enabled = false;
+            if (!_disabledLogged)
+            {
+                _disabledLogged = true;
+                ModEntry.Log("RADAR disabled reason=multiplayer");
+            }
+            return;
+        }
+        _disabledLogged = false;
+
+        double time = game.Sim.LogicalTime.Seconds;
+        double dtReal = _lastLogicalTime < 0.0 ? 0.0 : time - _lastLogicalTime;
+        if (dtReal < 0.0 || dtReal > 5.0)
+        {
+            dtReal = 0.0;
+        }
+        _lastLogicalTime = time;
+
+        EnsureInputs();
+        HandleHotkeys(game, state);
+
+        if (!_steppedOnce)
+        {
+            // Build the initial picture even when the game loads paused (dt=0), so the panel is visible.
+            _steppedOnce = true;
+            Step(game, state, time, 0f);
+            UpdateContactLog();
+            UpdateRwrLog();
+        }
+
+        _accumulator += dtReal;
+        float interval = Math.Max(0.02f, Cfg.TickIntervalSeconds);
+        int guard = 0;
+        while (_accumulator >= interval && guard < 4)
+        {
+            _accumulator -= interval;
+            guard++;
+            double stepTime = time - _accumulator;
+            Step(game, state, stepTime, (float)interval);
+        }
+        UpdateContactLog();
+        UpdateRwrLog();
+        LogPerformance(time);
+        RadarGui.TickInput(game, this);
+    }
+
+    private void EnsureInputs()
+    {
+        if (_modeInput == null || _modeInputText != Cfg.ModeHotkey)
+        {
+            _modeInputText = Cfg.ModeHotkey;
+            if (!RadarHotkey.TryCreate(Cfg.ModeHotkey, InputContexts.SIM, out _modeInput))
+            {
+                ModEntry.Log("RADAR hotkey error mode='" + Cfg.ModeHotkey + "'");
+                _modeInput = null;
+            }
+        }
+        if (_passiveInput == null || _passiveInputText != Cfg.PassiveHotkey)
+        {
+            _passiveInputText = Cfg.PassiveHotkey;
+            if (!RadarHotkey.TryCreate(Cfg.PassiveHotkey, InputContexts.SIM, out _passiveInput))
+            {
+                ModEntry.Log("RADAR hotkey error passive='" + Cfg.PassiveHotkey + "'");
+                _passiveInput = null;
+            }
+        }
+    }
+
+    private void HandleHotkeys(GameRoot game, GlobalWarSaveState state)
+    {
+        if (_modeInput == null && _passiveInput == null)
+        {
+            return;
+        }
+        if (BestShip == null || !_observer.HasBestShip)
+        {
+            return;
+        }
+        if (_modeInput != null && _modeInput.WasPressed)
+        {
+            string key = _observer.BestShipKey;
+            RadarMode current = _modes.TryGetValue(key, out RadarMode m) ? m : RadarMode.Cone;
+            RadarMode next = current == RadarMode.Cone ? RadarMode.Hemisphere : current == RadarMode.Hemisphere ? RadarMode.Sphere : RadarMode.Cone;
+            _modes[key] = next;
+            ModEntry.Log("RADAR mode ship=" + key + " mode=" + next + " range=" + FormatMeters(Cfg.RangeForBlocks(BestRadarBlocksFor(key)) * RadarGeometry.ModeRangeFactor(next, Cfg)));
+        }
+        if (_passiveInput != null && _passiveInput.WasPressed)
+        {
+            string key = _observer.BestShipKey;
+            bool nowPassive;
+            if (_passive.Contains(key))
+            {
+                _passive.Remove(key);
+                nowPassive = false;
+            }
+            else
+            {
+                _passive.Add(key);
+                nowPassive = true;
+            }
+            ModEntry.Log("RADAR passive ship=" + key + " on=" + (nowPassive ? "1" : "0"));
+        }
+    }
+
+    private int BestRadarBlocksFor(string key)
+    {
+        for (int i = 0; i < _entities.Count; i++)
+        {
+            RadarEntity e = _entities[i];
+            if (e.Key == key) return e.RadarBlocks;
+        }
+        return 0;
+    }
+
+    private void Step(GameRoot game, GlobalWarSaveState state, double time, float dt)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        SimRoot sim = game.Sim;
+        WorldModel? world = state.World;
+        StrategyState? strategy = state.Strategy;
+        if (!ReferenceEquals(_system.Tuning, Cfg))
+        {
+            _system = new RadarSystem(Cfg);
+        }
+        Vector2 camera = sim.Camera != null ? sim.Camera.WorldLocation : Vector2.Zero;
+
+        _entities.Clear();
+        // Caches keyed by the 1 Hz strategy tick: avoids rebuilding ~800 record infos and 40+ static
+        // sources 10 times per second (radar tick budget, docs/Tech_Radar.md).
+        Dictionary<string, ShipRecordInfo> recordInfo;
+        if (strategy != null && ReferenceEquals(_recordInfoStrategy, strategy) && _recordInfoTick == strategy.Tick && _recordInfoCache != null)
+        {
+            recordInfo = _recordInfoCache;
+        }
+        else
+        {
+            recordInfo = BuildRecordInfo(strategy, out _recordMaterializedCache);
+            _recordInfoStrategy = strategy;
+            _recordInfoTick = strategy != null ? strategy.Tick : -1;
+            _recordInfoCache = recordInfo;
+        }
+        // Far strategic records (no materialized ships yet) as single contacts; rebuilt once per
+        // 1 Hz strategy tick and reused between radar ticks (avoids ~300 entities/allocations at 10 Hz).
+        UpdateFarRecords(strategy, time, dt);
+        for (int i = 0; i < _farRecords.Count; i++)
+        {
+            (RadarEntity far, int[] shipIds) = _farRecords[i];
+            bool materialized = false;
+            for (int k = 0; k < shipIds.Length; k++)
+            {
+                if (_strategyMaterialized.ContainsKey(shipIds[k]))
+                {
+                    materialized = true;
+                    break;
+                }
+            }
+            if (!materialized) _entities.Add(far);
+        }
+
+        // Static stations/towers from strategy + neutral world points.
+        if (world != null)
+        {
+            long staticTick = strategy != null ? strategy.Tick : -1;
+            if (!ReferenceEquals(_staticWorldRef, world) || !ReferenceEquals(_staticStrategyRef, strategy) || _staticTick != staticTick)
+            {
+                _staticSources.Clear();
+                _staticSources.AddRange(WorldRadarSources.Build(world, strategy, Cfg));
+                _staticWorldRef = world;
+                _staticStrategyRef = strategy;
+                _staticTick = staticTick;
+            }
+            for (int i = 0; i < _staticSources.Count; i++)
+            {
+                StaticRadarSource src = _staticSources[i];
+                if (!src.IsAlive) continue;
+                RadarEntity e = WorldRadarSources.ToEntity(src, Cfg);
+                e.ClassName = src.IsTower ? "Tower" : "Station";
+                // Stage 007a deviation (documented in docs/Tech_Radar.md): static stations/towers feed
+                // fog coverage and enemy RWR but are not own contact sources yet. With 104 own stations
+                // the station network produced 178 contacts on the best ship's 5 km panel; sharing
+                // station pictures properly is stage 007b.
+                e.IsObserverOwn = false;
+                _entities.Add(e);
+            }
+        }
+
+        // Real ships in Sim (materialized strategic ships, player ships, stations-as-ships, etc.).
+        Ship? bestShip = null;
+        string bestKey = "";
+        int bestBlocks = -1;
+        float bestClarity = -1f;
+        float bestCameraDistance = float.MaxValue;
+        foreach (Ship ship in sim.Ships)
+        {
+            if (ship == null) continue;
+            bool alive;
+            try
+            {
+                alive = ship.ExistsInSim(sim);
+            }
+            catch
+            {
+                alive = false;
+            }
+            if (!alive) continue;
+            string key = EntityKey(ship);
+            ShipRadarScan scan = GetScan(ship, key, time);
+            int faction = FactionForShip(ship, recordInfo);
+            Vector2 pos = ship.DetWorldCenter;
+            // Nose direction in world radians (DetRotation alone misses the ship's FlightDirection,
+            // which is 90 deg for a standard up-facing blueprint; owner correction 27.12.2026).
+            float rotation = (float)ship.DetWorldFlightDirection;
+            Vector2 vel = Vector2.Zero;
+            try
+            {
+                if (ship.Physics?.Body != null) vel = ship.Physics.Body.LinearVelocity;
+            }
+            catch
+            {
+                vel = Vector2.Zero;
+            }
+            RadarMode mode = _modes.TryGetValue(key, out RadarMode storedMode) ? storedMode : RadarMode.Cone;
+            bool passive = _passive.Contains(key);
+            float signal;
+            string recordKey = "";
+            RadarTargetKind kind = RadarTargetKind.Ship;
+            string className = "Ship";
+            string name = scan.Name;
+            int partCount = scan.PartCount;
+            int shipCount = 1;
+            float power = 0f;
+            if (TryGetShipRecordInfo(ship, recordInfo, out ShipRecordInfo info))
+            {
+                signal = info.RecordSignal;
+                recordKey = info.RecordKey;
+                faction = info.FactionId;
+                className = info.ClassName;
+                name = info.Name;
+                power = info.RecordPower;
+            }
+            else
+            {
+                signal = RadarShipScanner.SignalForNonStrategicShip(ship, Cfg);
+            }
+            // Best radar/observer: only ships commandable by the local player (plan 007, answer 22),
+            // not allied faction ships (materialized fleets with PlayerIndex 300/301 etc.).
+            bool own = ship.IsLocalPlayerShip;
+            var entity = new RadarEntity
+            {
+                Key = key,
+                Kind = kind,
+                FactionId = faction,
+                Position = new WorldVector2(pos.X, pos.Y),
+                HeadingRadians = rotation,
+                Velocity = new WorldVector2(vel.X, vel.Y),
+                Signal = signal,
+                RecordKey = recordKey,
+                Name = name,
+                ClassName = className,
+                PartCount = partCount,
+                ShipCount = shipCount,
+                Power = power,
+                RadarBlocks = scan.RadarBlocks,
+                Mode = mode,
+                Active = !passive,
+                IsStation = false,
+                IsAlive = true,
+                IsObserverOwn = own
+            };
+            _entities.Add(entity);
+            if (own && scan.RadarBlocks >= 0)
+            {
+                int blocks = scan.RadarBlocks;
+                float clarity = blocks > 0 ? RadarGeometry.ModeClarityFactor(mode, Cfg) : Cfg.CabinClarity;
+                float camDist = (pos - camera).LengthSquared;
+                int baseline = Cfg.RangeForBlocks(blocks) > 0 ? (int)(Cfg.RangeForBlocks(blocks) * 1000f) : 0;
+                int bestBaseline = bestBlocks >= 0 ? (int)(Cfg.RangeForBlocks(bestBlocks) * 1000f) : -1;
+                bool better = blocks > bestBlocks
+                    || (blocks == bestBlocks && clarity > bestClarity + 1e-4f)
+                    || (blocks == bestBlocks && Math.Abs(clarity - bestClarity) <= 1e-4f && camDist < bestCameraDistance - 1f)
+                    || (blocks == bestBlocks && Math.Abs(clarity - bestClarity) <= 1e-4f && Math.Abs(camDist - bestCameraDistance) <= 1f && string.CompareOrdinal(key, bestKey) < 0);
+                if (better)
+                {
+                    bestBlocks = blocks;
+                    bestClarity = clarity;
+                    bestCameraDistance = camDist;
+                    bestKey = key;
+                    bestShip = ship;
+                }
+            }
+        }
+
+        if (bestShip == null || string.IsNullOrEmpty(bestKey))
+        {
+            _observer.BestShipKey = "";
+            _observer.HasBestShip = false;
+            _observer.Contacts.Clear();
+            _observer.Locks.Clear();
+            _observer.Rwr.Clear();
+            _observer.EnemyTracks.Clear();
+            BestShip = null;
+            BestShipName = "";
+            _enabled = false;
+            if (!_noObserverLogged)
+            {
+                _noObserverLogged = true;
+                ModEntry.Log("RADAR no observer (no local player ships)");
+            }
+            return;
+        }
+        _noObserverLogged = false;
+        _observer.BestShipKey = bestKey;
+        BestShip = bestShip;
+        _enabled = true;
+
+        // Ensure best entity reflects current mode/passive state.
+        var ctx = new RadarStepContext
+        {
+            Time = time,
+            Dt = dt,
+            Entities = _entities,
+            InNebula = p => RadarEnvironment.InNebula(sim, new Vector2(p.X, p.Y)),
+            Tuning = Cfg
+        };
+        _system.Step(_observer, ctx);
+
+        if (!_initLogged || _lastBestKey != bestKey)
+        {
+            BestShipName = _lastBestKey == bestKey ? BestShipName : BestNameForKey(_entities, bestKey);
+            BestMode = _observer.BestMode;
+            if (!_initLogged)
+            {
+                _initLogged = true;
+                ModEntry.Log("RADAR init observer=" + _observer.Key
+                    + " best=" + bestKey
+                    + " name=\"" + BestShipName + "\""
+                    + " blocks=" + _observer.BestRadarBlocks
+                    + " range=" + FormatMeters(_observer.BestRangeMeters)
+                    + " mode=" + _observer.BestMode
+                    + " entities=" + _entities.Count);
+            }
+            else
+            {
+                ModEntry.Log("RADAR best old=" + _lastBestKey + " new=" + bestKey
+                    + " name=\"" + BestShipName + "\""
+                    + " blocks=" + _observer.BestRadarBlocks
+                    + " range=" + FormatMeters(_observer.BestRangeMeters));
+            }
+            _lastBestKey = bestKey;
+        }
+        else
+        {
+            BestShipName = BestNameForKey(_entities, bestKey);
+            BestMode = _observer.BestMode;
+        }
+        long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+        float ms = (float)((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+        _tickMsAdd(ms);
+    }
+
+    private void _tickMsAdd(float ms)
+    {
+        _tickMsSum += ms;
+        _tickMsCount++;
+        if (_tickMs.Count < 600) _tickMs.Add(ms);
+    }
+
+    private void LogPerformance(double time)
+    {
+        if (_tickMsCount == 0) return;
+        if (time < _nextPerfLogTime) return;
+        _nextPerfLogTime = time + 30.0;
+        float avg = _tickMsCount > 0 ? _tickMsSum / _tickMsCount : 0f;
+        _tickMs.Sort();
+        float p99 = _tickMs.Count > 0 ? _tickMs[Math.Min(_tickMs.Count - 1, (int)(_tickMs.Count * 0.99))] : 0f;
+        ModEntry.Log("RADAR tick ms avg=" + avg.ToString("0.###", CultureInfo.InvariantCulture)
+            + " p99=" + p99.ToString("0.###", CultureInfo.InvariantCulture)
+            + " max=" + (_tickMs.Count > 0 ? _tickMs[_tickMs.Count - 1].ToString("0.###", CultureInfo.InvariantCulture) : "0")
+            + " n=" + _tickMsCount
+            + " contacts=" + _observer.Contacts.Count
+            + " rwr=" + _observer.Rwr.Count
+            + " entities=" + _entities.Count);
+        _tickMsSum = 0f;
+        _tickMsCount = 0;
+        _tickMs.Clear();
+    }
+
+    private ShipRadarScan GetScan(Ship ship, string key, double time)
+    {
+        int partCount = ship.Parts != null ? ship.Parts.Count : 0;
+        if (_scanCache.TryGetValue(key, out CachedScan cached)
+            && time - cached.Time < 0.5
+            && cached.Scan.PartSignature == partCount)
+        {
+            return cached.Scan;
+        }
+        ShipRadarScan scan = RadarShipScanner.Scan(ship);
+        _scanCache[key] = new CachedScan { Scan = scan, Time = time };
+        return scan;
+    }
+
+    private static string EntityKey(Ship ship)
+    {
+        return "ship:" + ship.UniqueID.ToString();
+    }
+
+    private static string BestNameForKey(List<RadarEntity> entities, string key)
+    {
+        for (int i = 0; i < entities.Count; i++)
+        {
+            if (entities[i].Key == key) return entities[i].Name;
+        }
+        return "";
+    }
+
+    private static int FactionForPlayerIndex(int playerIndex)
+    {
+        if (playerIndex == 0 || playerIndex == StrategyFactions.ImperiumMilitary || playerIndex == StrategyFactions.ImperiumCivilian) return StrategyFactions.CoalitionA;
+        if (playerIndex == StrategyFactions.CabalMilitary || playerIndex == StrategyFactions.CabalCivilian) return StrategyFactions.CoalitionB;
+        if (playerIndex == StrategyFactions.Barbarian) return StrategyFactions.Pirates;
+        if (playerIndex == StrategyFactions.MonolithCivilian) return StrategyFactions.Traders;
+        return StrategyFactions.Neutral;
+    }
+
+    private static int FactionForShip(Ship ship, Dictionary<string, ShipRecordInfo> recordInfo)
+    {
+        int playerIndex = ship.Metadata != null ? ship.Metadata.PlayerIndex : 0;
+        if (ship.IsLocalPlayerShip) return StrategyFactions.CoalitionA;
+        int faction = FactionForPlayerIndex(playerIndex);
+        // Player faction 0 includes player index 0; materialized coalition A ships use 300/301.
+        return faction;
+    }
+
+    private sealed class ShipRecordInfo
+    {
+        public int ShipRecordId;
+        public string RecordKey = "";
+        public int FactionId;
+        public float RecordSignal = 0.57f;
+        public float RecordPower;
+        public string ClassName = "Ship";
+        public string Name = "";
+    }
+
+    private Dictionary<string, ShipRecordInfo> BuildRecordInfo(StrategyState? strategy, out HashSet<int> materializedRecords)
+    {
+        var map = new Dictionary<string, ShipRecordInfo>(StringComparer.Ordinal);
+        materializedRecords = new HashSet<int>();
+        if (strategy == null) return map;
+        foreach (FleetRecord fleet in strategy.Fleets)
+        {
+            materializedRecords.Add(fleet.Id);
+            float power = AutoBattle.RawStrength(fleet.Ships);
+            float signal = Cfg.RecordSignal(power);
+            foreach (ShipRecord ship in fleet.Ships)
+            {
+                map[ShipRecordTag(ship.Id)] = new ShipRecordInfo
+                {
+                    ShipRecordId = ship.Id,
+                    RecordKey = "fleet:" + fleet.Id.ToString(CultureInfo.InvariantCulture),
+                    FactionId = fleet.FactionId,
+                    RecordSignal = signal,
+                    RecordPower = power,
+                    ClassName = ship.Role.ToString() + "/" + ship.Class,
+                    Name = ship.BlueprintId
+                };
+            }
+        }
+        foreach (ConvoyRecord convoy in strategy.Convoys)
+        {
+            materializedRecords.Add(convoy.Id);
+            float power = AutoBattle.RawStrength(convoy.Ships);
+            float signal = Cfg.RecordSignal(power);
+            foreach (ShipRecord ship in convoy.Ships)
+            {
+                map[ShipRecordTag(ship.Id)] = new ShipRecordInfo
+                {
+                    ShipRecordId = ship.Id,
+                    RecordKey = "convoy:" + convoy.Id.ToString(CultureInfo.InvariantCulture),
+                    FactionId = convoy.FactionId,
+                    RecordSignal = signal,
+                    RecordPower = power,
+                    ClassName = ship.Role.ToString() + "/" + ship.Class,
+                    Name = ship.BlueprintId
+                };
+            }
+        }
+        return map;
+    }
+
+    private static string ShipRecordTag(int shipRecordId)
+    {
+        return "globalwar.strat." + shipRecordId.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private bool TryGetShipRecordInfo(Ship ship, Dictionary<string, ShipRecordInfo> map, out ShipRecordInfo info)
+    {
+        info = null!;
+        if (ship.Tags != null)
+        {
+            foreach (ID<SimObjectSpawner> tag in ship.Tags)
+            {
+                string text = tag.ToString();
+                if (map.TryGetValue(text, out ShipRecordInfo? found))
+                {
+                    info = found;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void UpdateFarRecords(StrategyState? strategy, double time, float dt)
+    {
+        if (strategy == null)
+        {
+            _farRecords.Clear();
+            _farStrategy = null;
+            _farTick = -1;
+            return;
+        }
+        if (ReferenceEquals(_farStrategy, strategy) && _farTick == strategy.Tick) return;
+        _farStrategy = strategy;
+        _farTick = strategy.Tick;
+        float step = _farLastTime >= 0.0 ? (float)(time - _farLastTime) : dt;
+        _farLastTime = time;
+        _farRecords.Clear();
+        foreach (FleetRecord fleet in strategy.Fleets)
+        {
+            float power = AutoBattle.RawStrength(fleet.Ships);
+            float signal = Cfg.RecordSignal(power);
+            string key = "fleet:" + fleet.Id.ToString(CultureInfo.InvariantCulture);
+            WorldVector2 pos = new WorldVector2(fleet.Position.X, fleet.Position.Y);
+            WorldVector2 vel = EstimateRecordVelocity(key, pos, fleet.Ships, time, step);
+            float heading = fleet.Ships.Count > 0 ? fleet.Ships[0].RotationRadians : 0f;
+            var ids = new int[fleet.Ships.Count];
+            for (int i = 0; i < ids.Length; i++) ids[i] = fleet.Ships[i].Id;
+            _farRecords.Add((new RadarEntity
+            {
+                Key = key,
+                Kind = RadarTargetKind.Fleet,
+                FactionId = fleet.FactionId,
+                Position = pos,
+                HeadingRadians = heading,
+                Velocity = vel,
+                Signal = signal,
+                RecordKey = key,
+                Name = "",
+                ClassName = fleet.Kind.ToString(),
+                ShipCount = fleet.Ships.Count,
+                Power = power,
+                RadarBlocks = 0,
+                Active = true,
+                IsStation = false,
+                IsAlive = true,
+                IsObserverOwn = false
+            }, ids));
+        }
+        foreach (ConvoyRecord convoy in strategy.Convoys)
+        {
+            float power = AutoBattle.RawStrength(convoy.Ships);
+            float signal = Cfg.RecordSignal(power);
+            string key = "convoy:" + convoy.Id.ToString(CultureInfo.InvariantCulture);
+            WorldVector2 pos = new WorldVector2(convoy.Position.X, convoy.Position.Y);
+            WorldVector2 vel = EstimateRecordVelocity(key, pos, convoy.Ships, time, step);
+            float heading = convoy.Ships.Count > 0 ? convoy.Ships[0].RotationRadians : 0f;
+            var ids = new int[convoy.Ships.Count];
+            for (int i = 0; i < ids.Length; i++) ids[i] = convoy.Ships[i].Id;
+            _farRecords.Add((new RadarEntity
+            {
+                Key = key,
+                Kind = RadarTargetKind.Convoy,
+                FactionId = convoy.FactionId,
+                Position = pos,
+                HeadingRadians = heading,
+                Velocity = vel,
+                Signal = signal,
+                RecordKey = key,
+                Name = "",
+                ClassName = convoy.Kind.ToString(),
+                ShipCount = convoy.Ships.Count,
+                Power = power,
+                RadarBlocks = 0,
+                Active = true,
+                IsStation = false,
+                IsAlive = true,
+                IsObserverOwn = false
+            }, ids));
+        }
+    }
+
+    private IReadOnlyDictionary<int, Ship> _strategyMaterialized = new Dictionary<int, Ship>();
+
+    public void BindStrategy(StrategyRuntime runtime)
+    {
+        _strategyMaterialized = runtime.MaterializedShips;
+    }
+
+    private WorldVector2 EstimateRecordVelocity(string key, WorldVector2 pos, List<ShipRecord> ships, double time, float dt)
+    {
+        if (_recordPositions.TryGetValue(key, out RecordPos prev) && dt > 0.001f && time > prev.Time)
+        {
+            float seconds = (float)(time - prev.Time);
+            var vel = new WorldVector2((pos.X - prev.X) / seconds, (pos.Y - prev.Y) / seconds);
+            _recordPositions[key] = new RecordPos { Time = time, X = pos.X, Y = pos.Y };
+            return vel;
+        }
+        _recordPositions[key] = new RecordPos { Time = time, X = pos.X, Y = pos.Y };
+        return new WorldVector2(0f, 0f);
+    }
+
+    public List<RadarCoverageCircle> FriendlyCoverage()
+    {
+        var result = new List<RadarCoverageCircle>();
+        for (int i = 0; i < _entities.Count; i++)
+        {
+            RadarEntity e = _entities[i];
+            if (!e.IsObserverOwn || e.IsStation || !e.IsAlive) continue;
+            RadarProfile p = RadarGeometry.Profile(e, Cfg);
+            if (p.RangeMeters > 0f)
+            {
+                result.Add(new RadarCoverageCircle(e.Position, p.RangeMeters));
+            }
+        }
+        return result;
+    }
+
+    private void UpdateContactLog()
+    {
+        int logged = 0;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, RadarContact> kv in _observer.Contacts)
+        {
+            RadarContact c = kv.Value;
+            seen.Add(kv.Key);
+            bool changed = !_contactLog.TryGetValue(kv.Key, out ContactLogState prev)
+                || prev.State != c.State
+                || prev.Identity != c.Identity;
+            if (changed && logged < 8)
+            {
+                logged++;
+                _contactLog[kv.Key] = new ContactLogState { State = c.State, Identity = c.Identity };
+                ModEntry.Log("RADAR contact key=" + kv.Key
+                    + " kind=" + c.Kind
+                    + " state=" + c.State
+                    + " identity=" + c.Identity
+                    + " range=" + FormatMeters(c.RangeMeters)
+                    + " speed=" + c.SpeedMetersPerSecond.ToString("0", CultureInfo.InvariantCulture)
+                    + " revealed=" + (c.Revealed ? "1" : "0"));
+            }
+        }
+        if (_contactLog.Count > 64)
+        {
+            var stale = new List<string>();
+            foreach (string key in _contactLog.Keys)
+            {
+                if (!seen.Contains(key)) stale.Add(key);
+            }
+            for (int i = 0; i < stale.Count; i++) _contactLog.Remove(stale[i]);
+        }
+    }
+
+    private void UpdateRwrLog()
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < _observer.Rwr.Count; i++)
+        {
+            RadarRwrBurst b = _observer.Rwr[i];
+            seen.Add(b.SourceKey);
+            if (!_rwrLog.TryGetValue(b.SourceKey, out RwrState prev) || prev != b.State)
+            {
+                _rwrLog[b.SourceKey] = b.State;
+                ModEntry.Log("RADAR rwr source=" + b.SourceKey + " state=" + b.State + " bearing=" + b.BearingDegrees.ToString("0", CultureInfo.InvariantCulture));
+            }
+        }
+        if (_rwrLog.Count > 32)
+        {
+            var stale = new List<string>();
+            foreach (string key in _rwrLog.Keys)
+            {
+                if (!seen.Contains(key)) stale.Add(key);
+            }
+            for (int i = 0; i < stale.Count; i++) _rwrLog.Remove(stale[i]);
+        }
+    }
+
+    private static string FormatMeters(float meters)
+    {
+        return (meters / 1000f).ToString("0.#", CultureInfo.InvariantCulture) + "km";
+    }
+}

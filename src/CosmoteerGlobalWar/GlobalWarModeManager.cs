@@ -37,6 +37,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     public new GlobalWarInit Init => (GlobalWarInit)(base.Init ?? throw new InvalidDataException("Global War save has no init block"));
 
     private readonly StrategyRuntime _strategy = new StrategyRuntime();
+    private readonly RadarRuntime _radar = new RadarRuntime();
     private int _cachedMoney;
     private int _cachedReputation;
 
@@ -48,6 +49,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         _cachedMoney = State.Profile.Money;
         _cachedReputation = State.Profile.Reputation;
         _strategy.Bind(State);
+        _radar.BindStrategy(_strategy);
         ModEntry.Log("MODE new: seed=" + init.RandSeed
             + " difficulty=" + init.Difficulty
             + " worldRadius=" + init.WorldRadiusMeters.ToString(CultureInfo.InvariantCulture)
@@ -87,6 +89,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         _cachedMoney = State.Profile.Money;
         _cachedReputation = State.Profile.Reputation;
         _strategy.Bind(State);
+        _radar.BindStrategy(_strategy);
         ModEntry.Log("MODE loaded: schemaVersion=" + State.SchemaVersion
             + " seed=" + State.Seed
             + " difficulty=" + State.Difficulty
@@ -131,6 +134,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             WorldSpawner.Spawn(Game, State);
             State.WorldSpawned = true;
         }
+        _radar.OnGameStarting(Game, State, loaded: false);
         if (State.PlayMode == GlobalWarPlayMode.Observer)
         {
             Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true).Money = 0;
@@ -256,6 +260,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
         }
         _strategy.OnGameStarting(Game, State, loaded);
+        _radar.OnGameStarting(Game, State, loaded);
         ModEntry.Log("MODE START loaded=" + loaded
             + " mode=" + State.PlayMode
             + " seed=" + State.Seed
@@ -267,6 +272,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     {
         base.CreateModeSpecificGui();
         WarMapGui.Install(Game);
+        RadarGui.Install(Game, _radar);
     }
 
     public override void Update()
@@ -277,6 +283,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         UpdateWorldVisibility();
         _asteroidLod.Tick(Game, State);
         _strategy.Update(Game, State);
+        _radar.Update(Game, State);
     }
 
     private readonly AsteroidFieldLod _asteroidLod = new AsteroidFieldLod();
@@ -316,7 +323,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         HexSectors.UpdatePlayerVisibility(
             world,
             new GlobalWar.Core.World.WorldVector2(observer.X, observer.Y),
-            0.12f * world.RadiusMeters);
+            0.12f * world.RadiusMeters,
+            _radar.FriendlyCoverage(),
+            State.Strategy);
     }
 
     private void SyncProfileFromGame()

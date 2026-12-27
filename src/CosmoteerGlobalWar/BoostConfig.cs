@@ -9,6 +9,7 @@ public sealed class GlobalWarConfig
 {
     public LimitsConfig Limits { get; set; } = new LimitsConfig();
     public BoostTuning Boost { get; set; } = new BoostTuning();
+    public GlobalWar.Core.Radar.RadarTuning Radar { get; set; } = new GlobalWar.Core.Radar.RadarTuning();
 }
 
 public sealed class LimitsConfig
@@ -145,6 +146,14 @@ public static class GlobalWarConfigIO
         else
         {
             errors.AddRange(config.Boost.Validate());
+        }
+        if (config.Radar == null)
+        {
+            errors.Add("Radar section missing");
+        }
+        else
+        {
+            errors.AddRange(config.Radar.Validate());
         }
         return errors;
     }

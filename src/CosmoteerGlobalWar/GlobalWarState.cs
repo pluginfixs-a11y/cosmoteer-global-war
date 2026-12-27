@@ -145,7 +145,7 @@ public static class GlobalWarStateRules
             {
                 errors.Add("world.radiusMeters " + state.World.RadiusMeters + " does not match state.worldRadiusMeters " + state.WorldRadiusMeters);
             }
-            foreach (string error in WorldGenerator.Validate(state.World, requireSectors: true, requireRadar: true))
+            foreach (string error in WorldGenerator.Validate(state.World, requireSectors: true))
             {
                 errors.Add("world: " + error);
             }
