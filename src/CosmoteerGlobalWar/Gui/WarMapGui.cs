@@ -15,6 +15,7 @@ using Cosmoteer.Nebulas;
 using Cosmoteer.Ships;
 using Cosmoteer.Ships.Commands;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Halfling;
 using Halfling.Geometry;
@@ -42,7 +43,7 @@ internal sealed class WarMapGui : DialogBase
     private const float SectionGap = 6f;
     private const float OuterInset = 12f;
     private const float DragThresholdPixels = 4f;
-    private const float LabelZoomBodies = 1.5f;
+    private const float LabelZoomBodies = 0.9f;
     private const float LabelZoomFields = 2.4f;
     private const float LabelZoomKeyPoints = 2.5f;
     private const float LabelZoomAllPoints = 4.0f;
@@ -108,6 +109,7 @@ internal sealed class WarMapGui : DialogBase
     private bool _showOrderLabel = true;
     private readonly List<WorldVector2> _routePoints = new List<WorldVector2>();
     private double _lastHeadingLogAt = -10.0;
+    private long _lastSeenEventId;
     private double _visibilityHashFrameTime = double.NaN;
     private int _visibilityHashFrameValue;
     private readonly Dictionary<string, double> _lastSlowLogAt = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -178,6 +180,7 @@ internal sealed class WarMapGui : DialogBase
         LogAssetReadiness();
         PreloadLabelGlyphs();
         _inspectorDirty = false;
+        _lastSeenEventId = GetStrategy()?.LastEventId ?? 0;
         RebuildInspector();
         RestoreExistingOrder();
 
@@ -217,10 +220,10 @@ internal sealed class WarMapGui : DialogBase
 
         Label title = new Label();
         title.NineSlice.Flags = NineSliceFlags.None;
-        title.Width = 184f;
+        title.Width = 162f;
         title.Height = 34f;
         title.TextProvider = Strings.KeyString(KeyPrefix + "Title");
-        title.TextRenderer.FontSize = 22;
+        title.TextRenderer.FontSize = 20;
         title.TextRenderer.Color = TextAccent;
         title.TextRenderer.HAlignment = HAlignment.Left;
         title.TextRenderer.VAlignment = VAlignment.Center;
@@ -230,12 +233,12 @@ internal sealed class WarMapGui : DialogBase
 
         bar.AddChild(MakeButton("ZoomOut", 34f, () => ZoomBySteps(-1f), KeyPrefix + "ZoomOutTip"));
         bar.AddChild(MakeButton("ZoomIn", 34f, () => ZoomBySteps(1f), KeyPrefix + "ZoomInTip"));
-        bar.AddChild(MakeButton("ToShip", 120f, CenterOnShip, KeyPrefix + "ToShipTip"));
+        bar.AddChild(MakeButton("ToShip", 104f, CenterOnShip, KeyPrefix + "ToShipTip"));
         bar.AddChild(MakeToggle("LayerSectors", MapLayerFlags.Sectors, true));
         bar.AddChild(MakeToggle("LayerTunnels", MapLayerFlags.Tunnels, true));
         bar.AddChild(MakeToggle("LayerRadar", MapLayerFlags.Radar, false));
         bar.AddChild(MakeToggle("LayerLabels", MapLayerFlags.Labels, true));
-        bar.AddChild(MakeButton("Close", 84f, CloseDialog, null));
+        bar.AddChild(MakeButton("Close", 78f, CloseDialog, null));
         return bar;
     }
 
@@ -307,6 +310,24 @@ internal sealed class WarMapGui : DialogBase
     private GlobalWar.Core.Strategy.StrategyState? GetStrategy()
     {
         return (_game?.Mode as GlobalWarGameModeManager)?.State.Strategy;
+    }
+
+    /// <summary>Simulation logical time: frozen on pause, scaled by game speed.</summary>
+    private double LogicalSeconds()
+    {
+        return _game?.Sim?.LogicalTime.Seconds ?? 0.0;
+    }
+
+    private static string CurrentLanguageId()
+    {
+        try
+        {
+            return Strings.CurrentLanguage.ID ?? "";
+        }
+        catch
+        {
+            return "";
+        }
     }
 
     private Vector2 GetPlayerPosition(WorldModel world)
@@ -381,6 +402,15 @@ internal sealed class WarMapGui : DialogBase
             {
                 return;
             }
+            long eventId = GetStrategy()?.LastEventId ?? 0;
+            if (eventId != _lastSeenEventId)
+            {
+                _lastSeenEventId = eventId;
+                if (_selectionInfo == null)
+                {
+                    _inspectorDirty = true;
+                }
+            }
             if (_inspectorDirty)
             {
                 _inspectorDirty = false;
@@ -391,7 +421,7 @@ internal sealed class WarMapGui : DialogBase
             }
 
             int visibilityHash = VisibilityHash(world);
-            _visibilityHashFrameTime = App.Clock.Time;
+            _visibilityHashFrameTime = LogicalSeconds();
             _visibilityHashFrameValue = visibilityHash;
             if (visibilityHash != _lastSeenVisibilityHash)
             {
@@ -538,7 +568,7 @@ internal sealed class WarMapGui : DialogBase
 
     private void UpdateHeadingLog(WorldModel world)
     {
-        double now = App.Clock.Time;
+        double now = Environment.TickCount64 * 0.001;
         if (now - _lastHeadingLogAt < HeadingLogIntervalSec)
         {
             return;
@@ -565,7 +595,7 @@ internal sealed class WarMapGui : DialogBase
         {
             return;
         }
-        double now = App.Clock.Time;
+        double now = Environment.TickCount64 * 0.001;
         if (_lastSlowLogAt.TryGetValue(phase, out double last) && now - last < 1.0)
         {
             return;
@@ -1091,6 +1121,7 @@ internal sealed class WarMapGui : DialogBase
         if (info == null)
         {
             AddInspectorLabel(L(KeyPrefix + "InspectorEmpty"), 16, TextMain);
+            AddInspectorEvents();
             return;
         }
         AddInspectorLabel(BuildTitle(info), 20, TextMain);
@@ -1156,6 +1187,78 @@ internal sealed class WarMapGui : DialogBase
                 _inspectorScroll.AddChild(button);
             }
         }
+    }
+
+    private void AddInspectorEvents()
+    {
+        AddInspectorLabel(L(KeyPrefix + "EventsTitle"), 14, TextMuted);
+        StrategyState? strategy = GetStrategy();
+        if (strategy == null || strategy.Events.Count == 0)
+        {
+            AddInspectorLabel(L(KeyPrefix + "EventsEmpty"), 15, TextMuted);
+            return;
+        }
+        int shown = 0;
+        for (int i = strategy.Events.Count - 1; i >= 0 && shown < 4; i--)
+        {
+            AddInspectorLabel(FormatStrategyEvent(strategy.Events[i]), 15, TextMain);
+            shown++;
+        }
+    }
+
+    private string FormatStrategyEvent(StrategyEvent ev)
+    {
+        string kind = L(KeyPrefix + "Event" + ev.Kind);
+        string fa = FactionDisplayName(ev.FactionA);
+        string fb = FactionDisplayName(ev.FactionB);
+        switch (ev.Kind)
+        {
+            case StrategyEventKind.BattleResolved:
+            {
+                // AutoBattle.Resolve writes the winning FACTION id into Summary winner= (0..3),
+                // not the side index: map it through FactionDisplayName.
+                int winner = ParseSummaryInt(ev.Summary, "winner");
+                int lostA = ParseSummaryInt(ev.Summary, "lostA");
+                int lostB = ParseSummaryInt(ev.Summary, "lostB");
+                string winnerName = winner >= 0 ? FactionDisplayName(winner) : L(KeyPrefix + "FactionNeutral");
+                return string.Format(CultureInfo.InvariantCulture, kind, winnerName,
+                    lostA >= 0 ? lostA.ToString(CultureInfo.InvariantCulture) : "?",
+                    lostB >= 0 ? lostB.ToString(CultureInfo.InvariantCulture) : "?",
+                    ev.Tick.ToString(CultureInfo.InvariantCulture));
+            }
+            case StrategyEventKind.BattlePendingReal:
+                return string.Format(CultureInfo.InvariantCulture, kind, fa, fb, ev.Tick.ToString(CultureInfo.InvariantCulture));
+            default:
+                return string.Format(CultureInfo.InvariantCulture, kind, fa, ev.Tick.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    private string FactionDisplayName(int factionId)
+    {
+        return factionId switch
+        {
+            StrategyFactions.CoalitionA => L(KeyPrefix + "Faction0"),
+            StrategyFactions.CoalitionB => L(KeyPrefix + "Faction1"),
+            StrategyFactions.Pirates => L(KeyPrefix + "Faction2"),
+            StrategyFactions.Traders => L(KeyPrefix + "Faction3"),
+            _ => L(KeyPrefix + "FactionNeutral")
+        };
+    }
+
+    private static int ParseSummaryInt(string summary, string key)
+    {
+        if (string.IsNullOrEmpty(summary)) return -1;
+        string token = key + "=";
+        int idx = summary.IndexOf(token, StringComparison.Ordinal);
+        if (idx < 0) return -1;
+        int start = idx + token.Length;
+        int end = start;
+        while (end < summary.Length && (char.IsDigit(summary[end]) || summary[end] == '-'))
+        {
+            end++;
+        }
+        if (end <= start) return -1;
+        return int.TryParse(summary.AsSpan(start, end - start), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) ? value : -1;
     }
 
     private static string FormatDescription(string key, string[] args)
@@ -1253,11 +1356,11 @@ internal sealed class WarMapGui : DialogBase
             {
                 return;
             }
-            int visibilityHash = _visibilityHashFrameTime.Equals(App.Clock.Time) ? _visibilityHashFrameValue : VisibilityHash(world);
+            int visibilityHash = _visibilityHashFrameTime.Equals(LogicalSeconds()) ? _visibilityHashFrameValue : VisibilityHash(world);
             var key = new CacheKey(
                 uiScreenRect.X, uiScreenRect.Y, uiScreenRect.Width, uiScreenRect.Height,
                 camera.CenterX, camera.CenterY, camera.Zoom, camera.ViewportWidth, camera.ViewportHeight,
-                world.RadiusMeters, world.Seed, visibilityHash, (int)_layers);
+                world.RadiusMeters, world.Seed, visibilityHash, (int)_layers, CurrentLanguageId());
             if (!_cacheValid || !_cacheKey.Equals(key))
             {
                 var swCache = Stopwatch.StartNew();
@@ -1509,12 +1612,20 @@ internal sealed class WarMapGui : DialogBase
             candidates.Add(new MapLabelCandidate(orderAnchor.X - size.X * 0.5f, orderAnchor.Y, size.X, size.Y, PriorityTarget));
         }
         int pendingStart = candidates.Count;
+        var visibleEntries = new List<LabelEntry>(pending.Count);
         for (int i = 0; i < pending.Count; i++)
         {
             LabelEntry entry = pending[i];
             Vector2 size = MeasureLabel(entry.Text, 12);
             float x = entry.Centered ? entry.Position.X - size.X * 0.5f : entry.Position.X;
+            // Only labels that actually intersect the visible map rect are laid out and drawn;
+            // off-screen entries used to cost a DrawText call every frame at high zoom.
+            if (x + size.X < rect.Left - 4f || x > rect.Right + 4f || entry.Position.Y + size.Y < rect.Top - 4f || entry.Position.Y > rect.Bottom + 4f)
+            {
+                continue;
+            }
             candidates.Add(new MapLabelCandidate(x, entry.Position.Y, size.X, size.Y, entry.Priority));
+            visibleEntries.Add(entry);
         }
         if (candidates.Count == 0)
         {
@@ -1529,11 +1640,11 @@ internal sealed class WarMapGui : DialogBase
         {
             _showOrderLabel = keep[orderIndex];
         }
-        for (int i = 0; i < pending.Count; i++)
+        for (int i = 0; i < visibleEntries.Count; i++)
         {
             if (keep[pendingStart + i])
             {
-                _staticLabels.Add(pending[i]);
+                _staticLabels.Add(visibleEntries[i]);
             }
         }
     }
@@ -1851,7 +1962,7 @@ internal sealed class WarMapGui : DialogBase
     private void DrawDynamicLayer(GraphicsManager gfx, WorldModel world, Rect rect, MapCamera camera)
     {
         Vector2 origin = new Vector2(rect.X, rect.Y);
-        float t = (float)App.Clock.Time;
+        float t = (float)LogicalSeconds();
         float pulse = 0.5f + 0.5f * MathF.Sin(t * MathF.PI * 2f / 1.3f);
         bool showLabels = (_layers & MapLayerFlags.Labels) != 0;
 
@@ -2508,9 +2619,10 @@ internal sealed class WarMapGui : DialogBase
         private readonly ulong _seed;
         private readonly int _visibilityHash;
         private readonly int _layers;
+        private readonly string _language;
 
         public CacheKey(float x, float y, float w, float h, float centerX, float centerY, float zoom,
-            float viewW, float viewH, float worldRadius, ulong seed, int visibilityHash, int layers)
+            float viewW, float viewH, float worldRadius, ulong seed, int visibilityHash, int layers, string language)
         {
             _x = x;
             _y = y;
@@ -2525,6 +2637,7 @@ internal sealed class WarMapGui : DialogBase
             _seed = seed;
             _visibilityHash = visibilityHash;
             _layers = layers;
+            _language = language ?? "";
         }
 
         public bool Equals(CacheKey other)
@@ -2532,14 +2645,16 @@ internal sealed class WarMapGui : DialogBase
             return _x == other._x && _y == other._y && _w == other._w && _h == other._h
                 && _centerX == other._centerX && _centerY == other._centerY && _zoom == other._zoom
                 && _viewW == other._viewW && _viewH == other._viewH && _worldRadius == other._worldRadius
-                && _seed == other._seed && _visibilityHash == other._visibilityHash && _layers == other._layers;
+                && _seed == other._seed && _visibilityHash == other._visibilityHash && _layers == other._layers
+                && string.Equals(_language, other._language, StringComparison.Ordinal);
         }
 
         public override bool Equals(object? obj) => obj is CacheKey other && Equals(other);
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(_x, _y, _w, _h, _centerX, _centerY, _zoom, HashCode.Combine(_viewW, _viewH, _worldRadius, _seed, _visibilityHash, _layers));
+            return HashCode.Combine(_x, _y, _w, _h, _centerX, _centerY, _zoom,
+                HashCode.Combine(_viewW, _viewH, _worldRadius, _seed, _visibilityHash, _layers, _language));
         }
     }
 }

@@ -144,6 +144,7 @@ public sealed class RadarObserver
     public Dictionary<string, EnemyTrackEntry> EnemyTracks { get; } = new Dictionary<string, EnemyTrackEntry>(StringComparer.Ordinal);
     internal float SweepDegrees { get; set; }
     internal float PreviousSweepDegrees { get; set; }
+    internal double LastStepTime { get; set; } = double.NaN;
 }
 
 public sealed class RadarStepContext

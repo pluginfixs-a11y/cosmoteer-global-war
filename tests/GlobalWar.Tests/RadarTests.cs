@@ -349,7 +349,8 @@ public class RadarTests
         float carriedProgress = before.Progress;
 
         // The fleet record materializes into a real ship: old marker disappears, ship contact inherits state.
-        var ship = Ship("ship:1", 1, 10_200f, 0f, 0, kind: RadarTargetKind.Ship, recordKey: "fleet:1", signal: 1.4f);
+        var ship = Ship("ship:1", 1, 10_200f, 0f, 0, kind: RadarTargetKind.Ship, recordKey: "fleet:1", signal: 1.4f, name: "Falconet");
+        ship.PartCount = 24;
         entities.Clear();
         entities.Add(own);
         entities.Add(ship);
@@ -362,6 +363,173 @@ public class RadarTests
         Assert.True(after.Classified);
         Assert.True(after.Revealed);
         Assert.True(after.Progress >= carriedProgress, "progress=" + after.Progress.ToString("0.00") + " carried=" + carriedProgress.ToString("0.00"));
+        Assert.Equal("Falconet", after.Name);
+        Assert.Equal("Ship", after.ClassLabel);
+        Assert.Equal(24, after.PartCountEstimate);
+        Assert.Equal(1, after.ShipCount);
+    }
+
+    [Fact]
+    public void View_OverlayFade_HiddenNearOwnShip_VisibleWhenPannedToEnemy()
+    {
+        var t = new RadarTuning();
+        // Zoomed in and camera centered on the own ship: hidden.
+        Assert.Equal(0f, RadarView.OverlayFade(3_000f, 0f, t, out float panNear));
+        Assert.Equal(0f, panNear);
+        // Zoomed in at an enemy far from the own ship: overlay, labels and card stay.
+        Assert.Equal(1f, RadarView.OverlayFade(3_000f, 10_000f, t, out float panFar));
+        Assert.Equal(1f, panFar);
+        // Zoomed out centered on the own ship: visible.
+        Assert.Equal(1f, RadarView.OverlayFade(40_000f, 0f, t, out float panOut));
+        Assert.Equal(0f, panOut);
+        // Linear zoom fade at 21 km width and pan fade at 0.5 widths.
+        Assert.Equal(0.5f, RadarView.OverlayFade(21_000f, 0f, t, out _), 3);
+        Assert.Equal(0.5f, RadarView.OverlayFade(3_000f, 1_500f, t, out float panHalf), 3);
+        Assert.Equal(0.5f, panHalf, 3);
+        // No divide-by-zero on a degenerate viewport.
+        Assert.Equal(0f, RadarView.OverlayFade(0f, 10_000f, t, out _));
+        Assert.True(RadarView.OverlayLabelsVisible(5_000f, 30_000f, t, 0.6f));
+        Assert.False(RadarView.OverlayLabelsVisible(5_000f, 30_000f, t, 0f));
+    }
+
+    [Fact]
+    public void Snapshot_LowClarity_KeepsRangePositive_AndSpeedNonNegative()
+    {
+        var t = new RadarTuning { SphereClarity = 0.10f };
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
+        var target = Ship("t", 1, 8_000f, 0f, 0, signal: 0.8f, vx: 100f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.25f, 40.0);
+        Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
+        Assert.True(c!.Revealed);
+        Assert.True(c.RangeMeters > 0f && c.RangeMeters >= 8_000f * 0.35f - 1f, "range=" + c.RangeMeters.ToString("0"));
+        Assert.True(c.SpeedMetersPerSecond >= 0f);
+        Assert.True(c.SnapshotRangeErrorMeters <= 8_000f * 2.5f);
+    }
+
+    [Fact]
+    public void PlayerLock_RequiresClassifiedEnemy_AndDecaysInPassive()
+    {
+        var slowClassify = new RadarTuning { ClassifySeconds = 20f };
+        var sys0 = new RadarSystem(slowClassify);
+        var obs0 = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own0 = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var e0 = Ship("e1", 1, 10_000f, 0f, 0, signal: 0.8f);
+        obs0.BestShipKey = own0.Key;
+        var entities0 = new List<RadarEntity> { own0, e0 };
+        double time0 = 0.0;
+        Run(sys0, obs0, entities0, ref time0, 0.1f, 9.0);
+        Assert.Equal(ContactState.Tracked, obs0.Contacts["e1"].State);
+        Assert.False(obs0.Contacts["e1"].Classified);
+        Assert.False(sys0.TryTogglePlayerLock(obs0, "e1", out string unclassifiedReason));
+        Assert.Equal("not_tracked_enemy", unclassifiedReason);
+
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var e1 = Ship("e1", 1, 10_000f, 0f, 0, signal: 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, e1 };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 9.0);
+        Assert.True(obs.Contacts["e1"].Classified);
+        Assert.True(sys.TryTogglePlayerLock(obs, "e1", out string reason));
+        Assert.Equal("locking", reason);
+        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        Assert.Single(obs.Locks);
+        // Passive radar cannot keep or start a lock.
+        own.Active = false;
+        float progressBefore = obs.Locks[0].Progress;
+        Run(sys, obs, entities, ref time, 0.1f, 0.5);
+        Assert.Single(obs.Locks);
+        Assert.True(obs.Locks[0].Progress < progressBefore);
+        Assert.True(sys.TryTogglePlayerLock(obs, "e1", out string released));
+        Assert.Equal("released", released);
+        Assert.False(sys.TryTogglePlayerLock(obs, "e1", out string passiveReason));
+        Assert.Equal("passive", passiveReason);
+    }
+
+    [Fact]
+    public void Step_ZeroDt_DoesNotAdvanceOrCreateContacts()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, target };
+        for (int i = 0; i < 20; i++)
+        {
+            sys.Step(obs, new RadarStepContext { Time = 0.0, Dt = 0f, Entities = entities, Tuning = sys.Tuning });
+        }
+        Assert.Empty(obs.Contacts);
+        Assert.Equal(0f, RadarSystem.SweepDegreesAt(0.0, sys.Tuning));
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
+        float progress = c!.Progress;
+        float sweep = obs.SweepDegrees;
+        for (int i = 0; i < 20; i++)
+        {
+            sys.Step(obs, new RadarStepContext { Time = time, Dt = 0f, Entities = entities, Tuning = sys.Tuning });
+        }
+        Assert.Equal(progress, obs.Contacts["t"].Progress, 3);
+        Assert.Equal(sweep, obs.SweepDegrees, 3);
+    }
+
+    [Fact]
+    public void Step_ZeroDt_ExactSweepBearing_DoesNotReveal()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
+        var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
+        obs.BestShipKey = own.Key;
+        obs.SweepDegrees = 0f;
+        obs.LastStepTime = 0.0;
+        obs.Contacts["t"] = new RadarContact
+        {
+            TargetKey = "t",
+            Kind = RadarTargetKind.Ship,
+            FactionId = 1,
+            Progress = 2.5f,
+            State = ContactState.BearingOnly,
+            Revealed = false,
+            SnapshotIndex = 0
+        };
+        var entities = new List<RadarEntity> { own, target };
+        // dt=0 at time 0: sweep stays 0 and the target bearing is exactly 0; this must not count
+        // as a beam crossing (paused toggle / zero-step must not reveal or refresh the snapshot).
+        sys.Step(obs, new RadarStepContext { Time = 0.0, Dt = 0f, Entities = entities, Tuning = sys.Tuning });
+        RadarContact c = obs.Contacts["t"];
+        Assert.False(c.Revealed);
+        Assert.Equal(0, c.SnapshotIndex);
+    }
+
+    [Fact]
+    public void Step_TimeRewind_DoesNotRevealOrAdvance()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 2.5);
+        Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
+        Assert.False(c!.Revealed);
+        float progress = c.Progress;
+        // Jump backwards in time: no fake sweep arc, no progress.
+        sys.Step(obs, new RadarStepContext { Time = 0.2, Dt = 0.1f, Entities = entities, Tuning = sys.Tuning });
+        Assert.False(obs.Contacts["t"].Revealed);
+        Assert.Equal(progress, obs.Contacts["t"].Progress, 3);
+        Assert.Equal(RadarSystem.SweepDegreesAt(0.2, sys.Tuning), obs.SweepDegrees, 3);
     }
 
     [Fact]
@@ -571,6 +739,14 @@ public class RadarTests
         Assert.NotEmpty(bad.Validate());
         var bad2 = new RadarTuning { SweepSecondsPer90 = 0f };
         Assert.NotEmpty(bad2.Validate());
+        var bad3 = new RadarTuning { OverlayPanStartWidths = 0.8f, OverlayPanEndWidths = 0.5f };
+        Assert.NotEmpty(bad3.Validate());
+        var bad4 = new RadarTuning { OverlayPanStartWidths = -0.1f };
+        Assert.NotEmpty(bad4.Validate());
+        var bad5 = new RadarTuning { OverlayPanStartWidths = 1.0f, OverlayPanEndWidths = 1.5f };
+        Assert.NotEmpty(bad5.Validate());
+        var bad6 = new RadarTuning { OverlayPanEndWidths = 2.5f };
+        Assert.NotEmpty(bad6.Validate());
     }
 }
 

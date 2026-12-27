@@ -25,11 +25,19 @@ internal sealed class StrategyRuntime
     // Plan 006 §3.6: if StateJson exceeds 4 MB - lower the limit. Base state JSON is ~1.76 MB,
     // so a 2 MB StateBytes budget keeps the whole StateJson <= ~3.8 MB.
     public const int StateBytesBudgetBytes = 2_000_000;
-    private const long PassIntervalMs = 250;
+    private const double PassIntervalSimSeconds = 0.25;
+    private const double TransientRetrySimSeconds = 5.0;
+
+    private struct FailedMaterialization
+    {
+        public double FailedAt;
+        public string Reason;
+        public bool Permanent;
+    }
 
     private readonly Dictionary<int, Ship> _shipsByRecordId = new Dictionary<int, Ship>();
     private readonly List<WorldVector2> _anchors = new List<WorldVector2>();
-    private readonly HashSet<long> _failedMaterializations = new HashSet<long>();
+    private readonly Dictionary<long, FailedMaterialization> _failedMaterializations = new Dictionary<long, FailedMaterialization>();
     private string _cachedStateJson = "";
     private bool _initialized;
     private bool _disabledLogged;
@@ -41,7 +49,7 @@ internal sealed class StrategyRuntime
     private bool _forceFirstPass = true;
     private double _lastTickTime = -1.0;
     private double _tickAccumulator;
-    private long _lastPassMs;
+    private double _lastPassSimTime = -1.0;
     private int _tickLogs;
 
     public string CachedStateJson => _cachedStateJson;
@@ -62,7 +70,7 @@ internal sealed class StrategyRuntime
         _anchors.Clear();
         _tickAccumulator = 0.0;
         _lastTickTime = -1.0;
-        _lastPassMs = 0;
+        _lastPassSimTime = -1.0;
         _forceFirstPass = true;
         _tickLogs = 0;
         // Events already present in a loaded state were logged before the save; only log new ones.
@@ -142,6 +150,7 @@ internal sealed class StrategyRuntime
         if (_lastTickTime < 0 || now < _lastTickTime)
         {
             _lastTickTime = now;
+            _lastPassSimTime = -1.0;
         }
         double dt = Math.Min(Math.Max(0.0, now - _lastTickTime), 60.0);
         _lastTickTime = now;
@@ -160,12 +169,13 @@ internal sealed class StrategyRuntime
             _tickAccumulator = 0.0;
         }
         SyncRegistry(game, state, strategy);
-        long ms = Environment.TickCount64;
-        if (_forceFirstPass || ms - _lastPassMs >= PassIntervalMs)
+        // Pass scheduling uses logical time so pause freezes materialization passes; at x2/x4 the
+        // interval is still 0.25 sim-seconds but at most one pass runs per frame.
+        if (_forceFirstPass || _lastPassSimTime < 0 || now - _lastPassSimTime >= PassIntervalSimSeconds)
         {
-            _lastPassMs = ms;
+            _lastPassSimTime = now;
             _forceFirstPass = false;
-            RunPass(game, state, strategy);
+            RunPass(game, state, strategy, now);
         }
         // Cache rebuild (~40 ms) happens on the main thread right before a save (TrySaveAsAsync prefix),
         // not every tick, so hot paths never hitch.
@@ -174,18 +184,19 @@ internal sealed class StrategyRuntime
     public void RebuildCache(GlobalWarSaveState state)
     {
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
-        _cachedStateJson = "";
+        string serialized;
         try
         {
-            _cachedStateJson = GlobalWarStateCodec.Serialize(state);
+            serialized = GlobalWarStateCodec.Serialize(state);
         }
         catch (Exception ex)
         {
-            // Never keep a stale snapshot silently: an invalid state must fail loudly (no data rollback).
-            _cachedStateJson = "";
+            // Fail loudly, but keep the last valid snapshot in memory: a background save started after
+            // this failure must not silently write an empty StateJson over the player's save.
             ModEntry.Log("STRAT cache error: " + ex.GetType().Name + ": " + ex.Message);
             throw;
         }
+        _cachedStateJson = serialized;
         double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         ModEntry.Log("STRAT cache bytes=" + _cachedStateJson.Length.ToString(CultureInfo.InvariantCulture)
             + " ms=" + ms.ToString("0.00", CultureInfo.InvariantCulture));
@@ -242,7 +253,7 @@ internal sealed class StrategyRuntime
         }
     }
 
-    private void RunPass(GameRoot game, GlobalWarSaveState state, StrategyState strategy)
+    private void RunPass(GameRoot game, GlobalWarSaveState state, StrategyState strategy, double now)
     {
         try
         {
@@ -257,7 +268,7 @@ internal sealed class StrategyRuntime
             {
                 FleetRecord fleet = strategy.Fleets[i];
                 long fleetKey = MaterializationPlanner.Key(StrategyRecordKind.Fleet, fleet.Id);
-                if (_failedMaterializations.Contains(fleetKey))
+                if (!CanRetryMaterialization(fleetKey, now))
                 {
                     continue;
                 }
@@ -278,7 +289,7 @@ internal sealed class StrategyRuntime
             {
                 ConvoyRecord convoy = strategy.Convoys[i];
                 long convoyKey = MaterializationPlanner.Key(StrategyRecordKind.Convoy, convoy.Id);
-                if (_failedMaterializations.Contains(convoyKey))
+                if (!CanRetryMaterialization(convoyKey, now))
                 {
                     continue;
                 }
@@ -304,9 +315,20 @@ internal sealed class StrategyRuntime
             if (plan.ToMaterialize.Count > 0)
             {
                 PlannerRecord rec = plan.ToMaterialize[0];
-                if (!MaterializeRecord(game, strategy, rec.Kind, rec.Id, maxR))
+                long key = MaterializationPlanner.Key(rec.Kind, rec.Id);
+                if (MaterializeRecord(game, strategy, rec.Kind, rec.Id, maxR, out string failReason))
                 {
-                    _failedMaterializations.Add(MaterializationPlanner.Key(rec.Kind, rec.Id));
+                    _failedMaterializations.Remove(key);
+                }
+                else
+                {
+                    bool permanent = failReason.StartsWith("blueprint missing", StringComparison.Ordinal)
+                        || failReason.StartsWith("LoadFullShip returned null", StringComparison.Ordinal);
+                    _failedMaterializations[key] = new FailedMaterialization { FailedAt = now, Reason = failReason, Permanent = permanent };
+                    if (permanent)
+                    {
+                        ModEntry.LogOnce("STRAT materialize failed permanent record=" + RecordIdText(rec.Kind, rec.Id) + " " + failReason);
+                    }
                 }
             }
             PruneStateBytes(strategy);
@@ -317,13 +339,27 @@ internal sealed class StrategyRuntime
         }
     }
 
+    private bool CanRetryMaterialization(long key, double now)
+    {
+        if (!_failedMaterializations.TryGetValue(key, out FailedMaterialization failed))
+        {
+            return true;
+        }
+        if (failed.Permanent)
+        {
+            return false;
+        }
+        return now - failed.FailedAt >= TransientRetrySimSeconds;
+    }
+
     private static string RecordIdText(StrategyRecordKind kind, int recordId)
     {
         return (kind == StrategyRecordKind.Fleet ? "F" : "C") + recordId.ToString(CultureInfo.InvariantCulture);
     }
 
-    private bool MaterializeRecord(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int recordId, float maxR)
+    private bool MaterializeRecord(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int recordId, float maxR, out string failReason)
     {
+        failReason = "";
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         List<ShipRecord>? ships = null;
         WorldVector2 basePos = default;
@@ -413,6 +449,7 @@ internal sealed class StrategyRuntime
                 }
             }
             ModEntry.LogOnce("STRAT materialize error record=" + RecordIdText(kind, recordId) + " " + firstError);
+            failReason = firstError;
             return false;
         }
         for (int i = 0; i < spawned.Count; i++)
@@ -436,9 +473,11 @@ internal sealed class StrategyRuntime
         }
         _failedMaterializations.Remove(MaterializationPlanner.Key(kind, recordId));
         double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        string firstPlayer = spawned.Count > 0 ? spawned[0].Ship.Metadata.PlayerIndex.ToString(CultureInfo.InvariantCulture) : "?";
         ModEntry.Log("STRAT materialize record=" + RecordIdText(kind, recordId)
             + " ships=" + spawned.Count.ToString(CultureInfo.InvariantCulture)
             + " restored=" + restored.ToString(CultureInfo.InvariantCulture)
+            + " player=" + firstPlayer
             + " ms=" + ms.ToString("0.0", CultureInfo.InvariantCulture));
         return true;
     }

@@ -62,6 +62,10 @@ public sealed class RadarTuning
     /// <summary>Owner correction 26.12.2026 23:50: radar overlay fades in only when the camera zooms out.</summary>
     public float OverlayFadeStartViewMeters { get; set; } = 12_000f;
     public float OverlayFadeEndViewMeters { get; set; } = 30_000f;
+    /// <summary>Owner correction 27.12.2026: overlay stays visible when the camera is panned away from the own ship
+    /// (e.g. zoomed at an enemy). Pan thresholds are fractions of the visible world width.</summary>
+    public float OverlayPanStartWidths { get; set; } = 0.30f;
+    public float OverlayPanEndWidths { get; set; } = 0.70f;
     public float BearingLineAlpha { get; set; } = 0.30f;
     public float RwrMinAlpha { get; set; } = 0.75f;
     public float FalseContactChance { get; set; } = 0f;
@@ -113,6 +117,7 @@ public sealed class RadarTuning
         if (RwrMergeDegrees < 0) errors.Add("Radar.RwrMergeDegrees must be >= 0");
         if (OverlayAlpha < 0 || OverlayAlpha > 1 || BearingLineAlpha < 0 || BearingLineAlpha > 1) errors.Add("Radar line alphas must be in [0, 1]");
         if (OverlayFadeStartViewMeters <= 0 || OverlayFadeEndViewMeters <= OverlayFadeStartViewMeters) errors.Add("Radar overlay fade view thresholds invalid");
+        if (OverlayPanStartWidths < 0 || OverlayPanStartWidths >= 1f || OverlayPanEndWidths <= OverlayPanStartWidths || OverlayPanEndWidths > 2f) errors.Add("Radar overlay pan thresholds invalid");
         if (RwrMinAlpha < 0 || RwrMinAlpha > 1) errors.Add("Radar.RwrMinAlpha must be in [0, 1]");
         if (TickIntervalSeconds <= 0) errors.Add("Radar.TickIntervalSeconds must be > 0");
         if (LabelViewFactor <= 0) errors.Add("Radar.LabelViewFactor must be > 0");

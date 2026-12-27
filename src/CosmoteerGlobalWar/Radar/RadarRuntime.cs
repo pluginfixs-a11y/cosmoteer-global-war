@@ -43,6 +43,10 @@ internal sealed class RadarRuntime
     private StrategyState? _staticStrategyRef;
     private long _staticTick = -1;
     private readonly List<StaticRadarSource> _staticSources = new List<StaticRadarSource>();
+    private readonly List<RadarEntity> _staticEntities = new List<RadarEntity>();
+    private readonly Dictionary<string, RadarEntity> _shipEntities = new Dictionary<string, RadarEntity>(StringComparer.Ordinal);
+    private readonly HashSet<string> _seenShipKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<string> _pruneShipKeys = new List<string>();
     private readonly List<(RadarEntity Entity, int[] ShipIds)> _farRecords = new List<(RadarEntity, int[])>();
     private StrategyState? _farStrategy;
     private long _farTick = -1;
@@ -60,6 +64,7 @@ internal sealed class RadarRuntime
     private bool _steppedOnce;
     private double _lastLogicalTime = -1.0;
     private double _accumulator;
+    private bool _forceStep;
     private string _lastBestKey = "";
     private bool _performanceLogged;
     private double _nextPerfLogTime;
@@ -119,6 +124,10 @@ internal sealed class RadarRuntime
         _staticStrategyRef = null;
         _staticTick = -1;
         _staticSources.Clear();
+        _staticEntities.Clear();
+        _shipEntities.Clear();
+        _seenShipKeys.Clear();
+        _pruneShipKeys.Clear();
         _farRecords.Clear();
         _farStrategy = null;
         _farTick = -1;
@@ -133,6 +142,7 @@ internal sealed class RadarRuntime
         _observer.HasBestShip = false;
         _lastLogicalTime = -1.0;
         _accumulator = 0.0;
+        _forceStep = false;
         _steppedOnce = false;
         _lastBestKey = "";
         _initLogged = false;
@@ -174,12 +184,19 @@ internal sealed class RadarRuntime
         _disabledLogged = false;
 
         double time = game.Sim.LogicalTime.Seconds;
-        double dtReal = _lastLogicalTime < 0.0 ? 0.0 : time - _lastLogicalTime;
-        if (dtReal < 0.0 || dtReal > 5.0)
+        if (_lastLogicalTime < 0.0 || time < _lastLogicalTime)
         {
-            dtReal = 0.0;
+            // First update, new game/load or a logical time rewind: never carry stale accumulators
+            // or record velocity samples across the discontinuity.
+            _lastLogicalTime = time;
+            _accumulator = 0.0;
+            _farLastTime = -1.0;
+            _recordPositions.Clear();
         }
+        double dtLogical = time - _lastLogicalTime;
         _lastLogicalTime = time;
+        if (dtLogical < 0.0) dtLogical = 0.0;
+        if (dtLogical > 2.0) dtLogical = 2.0;
 
         EnsureInputs();
         HandleHotkeys(game, state);
@@ -193,15 +210,29 @@ internal sealed class RadarRuntime
             UpdateRwrLog();
         }
 
-        _accumulator += dtReal;
+        // Logical time follows game speed and freezes on pause. During a pause dtLogical is 0:
+        // no steps, no new contacts, no progress; sweep/jitter/RWR animation use the same clock in GUI.
+        _accumulator += dtLogical;
         float interval = Math.Max(0.02f, Cfg.TickIntervalSeconds);
         int guard = 0;
-        while (_accumulator >= interval && guard < 4)
+        while (_accumulator >= interval && guard < 16)
         {
             _accumulator -= interval;
             guard++;
             double stepTime = time - _accumulator;
-            Step(game, state, stepTime, (float)interval);
+            Step(game, state, stepTime, interval);
+        }
+        if (_accumulator > interval * 4.0)
+        {
+            // Drop an unreasonably large tail after a long hitch instead of bursting steps later.
+            _accumulator = 0.0;
+        }
+        if (_forceStep)
+        {
+            // Mode/passive toggled while paused (dt=0): apply it to the observer immediately so the
+            // panel, FOV and RWR reflect the change without waiting for the pause to end. A zero-dt
+            // step does not create contacts or progress anything.
+            Step(game, state, time, 0f);
         }
         UpdateContactLog();
         UpdateRwrLog();
@@ -243,28 +274,50 @@ internal sealed class RadarRuntime
         }
         if (_modeInput != null && _modeInput.WasPressed)
         {
-            string key = _observer.BestShipKey;
-            RadarMode current = _modes.TryGetValue(key, out RadarMode m) ? m : RadarMode.Cone;
-            RadarMode next = current == RadarMode.Cone ? RadarMode.Hemisphere : current == RadarMode.Hemisphere ? RadarMode.Sphere : RadarMode.Cone;
-            _modes[key] = next;
-            ModEntry.Log("RADAR mode ship=" + key + " mode=" + next + " range=" + FormatMeters(Cfg.RangeForBlocks(BestRadarBlocksFor(key)) * RadarGeometry.ModeRangeFactor(next, Cfg)));
+            CycleMode();
         }
         if (_passiveInput != null && _passiveInput.WasPressed)
         {
-            string key = _observer.BestShipKey;
-            bool nowPassive;
-            if (_passive.Contains(key))
-            {
-                _passive.Remove(key);
-                nowPassive = false;
-            }
-            else
-            {
-                _passive.Add(key);
-                nowPassive = true;
-            }
-            ModEntry.Log("RADAR passive ship=" + key + " on=" + (nowPassive ? "1" : "0"));
+            TogglePassive();
         }
+    }
+
+    /// <summary>Cycles Cone -> Hemisphere -> Sphere for the best radar ship (hotkey O and panel click).</summary>
+    public void CycleMode()
+    {
+        if (BestShip == null || !_observer.HasBestShip || _observer.BestRadarBlocks <= 0)
+        {
+            return;
+        }
+        string key = _observer.BestShipKey;
+        RadarMode current = _modes.TryGetValue(key, out RadarMode m) ? m : RadarMode.Cone;
+        RadarMode next = current == RadarMode.Cone ? RadarMode.Hemisphere : current == RadarMode.Hemisphere ? RadarMode.Sphere : RadarMode.Cone;
+        _modes[key] = next;
+        _forceStep = true;
+        ModEntry.Log("RADAR mode ship=" + key + " mode=" + next + " range=" + FormatMeters(Cfg.RangeForBlocks(BestRadarBlocksFor(key)) * RadarGeometry.ModeRangeFactor(next, Cfg)));
+    }
+
+    /// <summary>Toggles active/passive radar for the best radar ship (hotkey Shift+O and panel click).</summary>
+    public void TogglePassive()
+    {
+        if (BestShip == null || !_observer.HasBestShip || _observer.BestRadarBlocks <= 0)
+        {
+            return;
+        }
+        string key = _observer.BestShipKey;
+        bool nowPassive;
+        if (_passive.Contains(key))
+        {
+            _passive.Remove(key);
+            nowPassive = false;
+        }
+        else
+        {
+            _passive.Add(key);
+            nowPassive = true;
+        }
+        _forceStep = true;
+        ModEntry.Log("RADAR passive ship=" + key + " on=" + (nowPassive ? "1" : "0"));
     }
 
     private int BestRadarBlocksFor(string key)
@@ -279,6 +332,7 @@ internal sealed class RadarRuntime
 
     private void Step(GameRoot game, GlobalWarSaveState state, double time, float dt)
     {
+        _forceStep = false;
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         SimRoot sim = game.Sim;
         WorldModel? world = state.World;
@@ -330,31 +384,39 @@ internal sealed class RadarRuntime
             {
                 _staticSources.Clear();
                 _staticSources.AddRange(WorldRadarSources.Build(world, strategy, Cfg));
+                _staticEntities.Clear();
+                for (int i = 0; i < _staticSources.Count; i++)
+                {
+                    StaticRadarSource src = _staticSources[i];
+                    RadarEntity e = WorldRadarSources.ToEntity(src, Cfg);
+                    e.ClassName = src.IsTower ? "Tower" : "Station";
+                    // Stage 007a deviation (documented in docs/Tech_Radar.md): static stations/towers feed
+                    // fog coverage and enemy RWR but are not own contact sources yet. With 104 own stations
+                    // the station network produced 178 contacts on the best ship's 5 km panel; sharing
+                    // station pictures properly is deferred to 007c.
+                    e.IsObserverOwn = false;
+                    _staticEntities.Add(e);
+                }
                 _staticWorldRef = world;
                 _staticStrategyRef = strategy;
                 _staticTick = staticTick;
             }
-            for (int i = 0; i < _staticSources.Count; i++)
+            for (int i = 0; i < _staticEntities.Count; i++)
             {
-                StaticRadarSource src = _staticSources[i];
-                if (!src.IsAlive) continue;
-                RadarEntity e = WorldRadarSources.ToEntity(src, Cfg);
-                e.ClassName = src.IsTower ? "Tower" : "Station";
-                // Stage 007a deviation (documented in docs/Tech_Radar.md): static stations/towers feed
-                // fog coverage and enemy RWR but are not own contact sources yet. With 104 own stations
-                // the station network produced 178 contacts on the best ship's 5 km panel; sharing
-                // station pictures properly is stage 007b.
-                e.IsObserverOwn = false;
-                _entities.Add(e);
+                RadarEntity e = _staticEntities[i];
+                if (e.IsAlive) _entities.Add(e);
             }
         }
 
         // Real ships in Sim (materialized strategic ships, player ships, stations-as-ships, etc.).
+        // RadarEntity objects are reused per ship key (fields overwritten every tick) so the 10 Hz path
+        // does not allocate hundreds of objects per step.
         Ship? bestShip = null;
         string bestKey = "";
         int bestBlocks = -1;
         float bestClarity = -1f;
         float bestCameraDistance = float.MaxValue;
+        _seenShipKeys.Clear();
         foreach (Ship ship in sim.Ships)
         {
             if (ship == null) continue;
@@ -410,29 +472,33 @@ internal sealed class RadarRuntime
             // Best radar/observer: only ships commandable by the local player (plan 007, answer 22),
             // not allied faction ships (materialized fleets with PlayerIndex 300/301 etc.).
             bool own = ship.IsLocalPlayerShip;
-            var entity = new RadarEntity
+            if (!_shipEntities.TryGetValue(key, out RadarEntity? entity) || entity == null)
             {
-                Key = key,
-                Kind = kind,
-                FactionId = faction,
-                Position = new WorldVector2(pos.X, pos.Y),
-                HeadingRadians = rotation,
-                Velocity = new WorldVector2(vel.X, vel.Y),
-                Signal = signal,
-                RecordKey = recordKey,
-                Name = name,
-                ClassName = className,
-                PartCount = partCount,
-                ShipCount = shipCount,
-                Power = power,
-                RadarBlocks = scan.RadarBlocks,
-                Mode = mode,
-                Active = !passive,
-                IsStation = false,
-                IsAlive = true,
-                IsObserverOwn = own
-            };
+                entity = new RadarEntity { Key = key };
+                _shipEntities[key] = entity;
+            }
+            entity.Key = key;
+            entity.Kind = kind;
+            entity.FactionId = faction;
+            entity.Position = new WorldVector2(pos.X, pos.Y);
+            entity.HeadingRadians = rotation;
+            entity.Velocity = new WorldVector2(vel.X, vel.Y);
+            entity.Signal = signal;
+            entity.RecordKey = recordKey;
+            entity.Name = name;
+            entity.ClassName = className;
+            entity.PartCount = partCount;
+            entity.ShipCount = shipCount;
+            entity.Power = power;
+            entity.RadarBlocks = scan.RadarBlocks;
+            entity.Mode = mode;
+            entity.Active = !passive;
+            entity.IsStation = false;
+            entity.StaticRangeMeters = 0f;
+            entity.IsAlive = true;
+            entity.IsObserverOwn = own;
             _entities.Add(entity);
+            _seenShipKeys.Add(key);
             if (own && scan.RadarBlocks >= 0)
             {
                 int blocks = scan.RadarBlocks;
@@ -453,6 +519,17 @@ internal sealed class RadarRuntime
                     bestShip = ship;
                 }
             }
+        }
+
+        // Drop cached entities of ships that left Sim (dematerialized/destroyed) without scanning every tick.
+        if (_shipEntities.Count > _seenShipKeys.Count + 64)
+        {
+            _pruneShipKeys.Clear();
+            foreach (string cachedKey in _shipEntities.Keys)
+            {
+                if (!_seenShipKeys.Contains(cachedKey)) _pruneShipKeys.Add(cachedKey);
+            }
+            for (int i = 0; i < _pruneShipKeys.Count; i++) _shipEntities.Remove(_pruneShipKeys[i]);
         }
 
         if (bestShip == null || string.IsNullOrEmpty(bestKey))

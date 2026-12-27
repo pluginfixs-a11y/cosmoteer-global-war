@@ -25,6 +25,14 @@ public sealed class RadarSystem
 
     public RadarTuning Tuning { get; }
 
+    // Reused per-step buffers (Core step runs 10 Hz; avoid allocations on the hot path).
+    private readonly Dictionary<string, Illumination> _lit = new Dictionary<string, Illumination>(StringComparer.Ordinal);
+    private readonly List<(string OldKey, string NewKey, RadarEntity NewTarget)> _migrations = new List<(string, string, RadarEntity)>();
+    private readonly List<string> _remove = new List<string>();
+    private readonly HashSet<string> _activeRwrKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<RadarRwrBurst> _bursts = new List<RadarRwrBurst>();
+    private readonly List<string> _staleTracks = new List<string>();
+
     public RadarSystem(RadarTuning? tuning = null)
     {
         Tuning = tuning ?? new RadarTuning();
@@ -57,10 +65,16 @@ public sealed class RadarSystem
         if (ctx == null) throw new ArgumentNullException(nameof(ctx));
         RadarTuning t = Tuning;
         float dt = Math.Max(0f, ctx.Dt);
-        float prevSweep = observer.SweepDegrees;
         float sweep = SweepDegreesAt(ctx.Time, t);
+        // A backward time jump (load/rewind) must not sweep a huge fake arc and reveal contacts.
+        bool timeRewind = !double.IsNaN(observer.LastStepTime) && ctx.Time < observer.LastStepTime - 1e-9;
+        float prevSweep = timeRewind ? sweep : observer.SweepDegrees;
         observer.PreviousSweepDegrees = prevSweep;
         observer.SweepDegrees = sweep;
+        if (timeRewind)
+        {
+            dt = 0f;
+        }
 
         RadarEntity? best = null;
         List<RadarEntity> entities = ctx.Entities;
@@ -80,6 +94,7 @@ public sealed class RadarSystem
             observer.Locks.Clear();
             observer.Rwr.Clear();
             observer.EnemyTracks.Clear();
+            observer.LastStepTime = ctx.Time;
             return;
         }
         RadarProfile bestProfile = RadarGeometry.Profile(best, t);
@@ -93,7 +108,8 @@ public sealed class RadarSystem
         observer.BestActive = best.Active;
 
         Func<WorldVector2, bool> inNebula = ctx.InNebula != null ? ctx.InNebula : AlwaysFalse;
-        var lit = new Dictionary<string, Illumination>(StringComparer.Ordinal);
+        Dictionary<string, Illumination> lit = _lit;
+        lit.Clear();
 
         // Own sources illuminate targets.
         for (int s = 0; s < entities.Count; s++)
@@ -124,7 +140,8 @@ public sealed class RadarSystem
 
         // Carry contacts over when a far strategic record materializes into real ships (same RecordKey):
         // the old record marker disappears and the ship contact inherits progress/identity/classification.
-        var migrations = new List<(string OldKey, string NewKey, RadarEntity NewTarget)>();
+        List<(string OldKey, string NewKey, RadarEntity NewTarget)> migrations = _migrations;
+        migrations.Clear();
         foreach (KeyValuePair<string, RadarContact> kv in observer.Contacts)
         {
             RadarContact c = kv.Value;
@@ -150,24 +167,33 @@ public sealed class RadarSystem
             moved.TargetKey = newKey;
             moved.Kind = newTarget.Kind;
             moved.FactionId = newTarget.FactionId;
+            if (moved.Classified)
+            {
+                moved.Identity = RadarGeometry.IdentityFor(observer.FactionId, moved.FactionId);
+                moved.Name = newTarget.Name;
+                moved.ShipCount = newTarget.ShipCount;
+                moved.PartCountEstimate = newTarget.PartCount;
+                moved.ClassLabel = newTarget.ClassName;
+            }
             observer.Contacts[newKey] = moved;
         }
 
         // Existing contacts: progress, classification, degradation, snapshots.
-        var remove = new List<string>();
+        List<string> remove = _remove;
+        remove.Clear();
         foreach (KeyValuePair<string, RadarContact> kv in observer.Contacts)
         {
             RadarContact c = kv.Value;
             if (lit.TryGetValue(c.TargetKey, out Illumination info))
             {
                 c.Progress += dt * info.Clarity;
-                c.ClassifyProgress += dt * info.Clarity;
+                c.ClassifyProgress = Math.Max(0f, c.ClassifyProgress + dt * info.Clarity);
             }
             else
             {
                 float decayRate = t.TrackSeconds / Math.Max(0.01f, t.DecaySeconds);
                 c.Progress -= dt * decayRate;
-                c.ClassifyProgress -= dt * decayRate * (t.ClassifySeconds / Math.Max(0.01f, t.TrackSeconds));
+                c.ClassifyProgress = Math.Max(0f, c.ClassifyProgress - dt * decayRate * (t.ClassifySeconds / Math.Max(0.01f, t.TrackSeconds)));
             }
             if (c.Progress <= 0f)
             {
@@ -186,22 +212,20 @@ public sealed class RadarSystem
             }
             if (c.State == ContactState.Tracked && c.ClassifyProgress >= t.ClassifySeconds)
             {
-                bool newlyClassified = !c.Classified;
                 c.Classified = true;
-                RadarIdentity identity = RadarGeometry.IdentityFor(observer.FactionId, c.FactionId);
-                c.Identity = identity;
-                if (newlyClassified)
+                c.Identity = RadarGeometry.IdentityFor(observer.FactionId, c.FactionId);
+            }
+            if (c.Classified)
+            {
+                // Identification appears as soon as classification completes; position/range/speed
+                // refresh separately on beam crossings (once per 6 s).
+                RadarEntity? classifiedTarget = FindEntity(entities, c.TargetKey);
+                if (classifiedTarget != null)
                 {
-                    // Identification appears as soon as classification completes; position/range/speed
-                    // refresh separately on beam crossings (once per 6 s).
-                    RadarEntity? classifiedTarget = FindEntity(entities, c.TargetKey);
-                    if (classifiedTarget != null)
-                    {
-                        c.Name = classifiedTarget.Name;
-                        c.ShipCount = classifiedTarget.ShipCount;
-                        c.PartCountEstimate = classifiedTarget.PartCount;
-                        c.ClassLabel = classifiedTarget.ClassName;
-                    }
+                    c.Name = classifiedTarget.Name;
+                    c.ShipCount = classifiedTarget.ShipCount;
+                    c.PartCountEstimate = classifiedTarget.PartCount;
+                    c.ClassLabel = classifiedTarget.ClassName;
                 }
             }
             c.Quality = Math.Clamp(c.Progress / t.TrackSeconds, 0f, 1f);
@@ -234,17 +258,25 @@ public sealed class RadarSystem
             RadarEntity? target = FindEntity(entities, c.TargetKey);
             if (target == null) continue;
             float bearing = RadarGeometry.AngleDegrees(best.Position, target.Position);
-            bool crossed = BeamCrossed(prevSweep, sweep, bearing);
+            // A zero-dt step (pause or a paused mode/passive toggle) must not count as a beam crossing:
+            // prevSweep == sweep there, and an exact bearing == sweep would fake a reveal/snapshot.
+            bool crossed = !timeRewind && dt > 0f && BeamCrossed(prevSweep, sweep, bearing);
             // Contact appears only after DetectSeconds and once the sweep beam has passed its bearing;
             // the snapshot (bearing/range/speed and their errors) refreshes only on beam crossings (once per 6 s).
             if (crossed && c.Progress >= t.DetectSeconds)
             {
-                c.Revealed = true;
-                Illumination info = lit.TryGetValue(c.TargetKey, out Illumination l) ? l : default;
-                float clarity = info.Clarity > 0f ? info.Clarity : Math.Max(0.05f, c.Progress > 0 ? observer.BestClarity : 0.05f);
-                Snapshot(c, target, best.Position, clarity, t, ctx.Time);
+                // Refresh the snapshot only while illuminated (or on the very first reveal); a decaying
+                // contact keeps its stale position instead of "rejuvenating" from the live target.
+                bool illuminated = lit.TryGetValue(c.TargetKey, out Illumination l);
+                if (illuminated || !c.Revealed)
+                {
+                    c.Revealed = true;
+                    float clarity = illuminated && l.Clarity > 0f ? l.Clarity : Math.Max(0.05f, c.Progress > 0 ? observer.BestClarity : 0.05f);
+                    Snapshot(c, target, best.Position, clarity, t, ctx.Time);
+                }
             }
         }
+        observer.LastStepTime = ctx.Time;
 
         // Player locks (Core API; UI lock is stage 007b).
         UpdatePlayerLocks(observer, entities, best, bestProfile, t, dt, inNebula);
@@ -291,14 +323,15 @@ public sealed class RadarSystem
         float n2 = Noise01(c.TargetKey, idx * 3 + 2);
         float n3 = Noise01(c.TargetKey, idx * 3 + 3);
         float bearingErr = (n1 * 2f - 1f) * (t.BearingErrorDegrees / q);
-        float rangeErr = (n2 * 2f - 1f) * (t.RangeErrorFraction / q);
-        float speedErr = (n3 * 2f - 1f) * (t.SpeedErrorFraction / q);
+        // Bound noisy multipliers so a live target can never collapse to 0 range or negative speed.
+        float rangeFactor = Math.Clamp(1f + (n2 * 2f - 1f) * (t.RangeErrorFraction / q), 0.35f, 2.5f);
+        float speedFactor = Math.Clamp(1f + (n3 * 2f - 1f) * (t.SpeedErrorFraction / q), 0.35f, 2.5f);
         c.BearingDegrees = RadarGeometry.NormalizeDegrees(trueBearing + bearingErr);
-        c.RangeMeters = MathF.Max(0f, trueRange * (1f + rangeErr));
-        c.SpeedMetersPerSecond = MathF.Max(0f, trueSpeed * (1f + speedErr) + (n3 * 2f - 1f) * 5f);
+        c.RangeMeters = trueRange * rangeFactor;
+        c.SpeedMetersPerSecond = MathF.Max(0f, trueSpeed * speedFactor + (n3 * 2f - 1f) * 5f);
         c.SnapshotBearingErrorDeg = MathF.Abs(bearingErr);
-        c.SnapshotRangeErrorMeters = trueRange * MathF.Abs(rangeErr);
-        c.SnapshotSpeedError = trueSpeed * MathF.Abs(speedErr) + 5f;
+        c.SnapshotRangeErrorMeters = trueRange * MathF.Abs(rangeFactor - 1f);
+        c.SnapshotSpeedError = trueSpeed * MathF.Abs(speedFactor - 1f) + 5f;
         c.LastSnapshotTime = (float)time;
         if (c.State == ContactState.Tracked && c.Classified)
         {
@@ -318,7 +351,7 @@ public sealed class RadarSystem
             RadarLock l = observer.Locks[i];
             bool valid = false;
             RadarEntity? target = null;
-            if (observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out RadarContact? c) && c.State == ContactState.Tracked && c.Identity == RadarIdentity.Enemy)
+            if (observer.BestActive && observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out RadarContact? c) && c.State == ContactState.Tracked && c.Classified && c.Identity == RadarIdentity.Enemy)
             {
                 target = FindEntity(entities, l.TargetKey);
                 if (target != null && target.IsAlive)
@@ -367,7 +400,12 @@ public sealed class RadarSystem
             reason = "no_radar";
             return false;
         }
-        if (!observer.Contacts.TryGetValue(targetKey, out RadarContact? c) || c.State != ContactState.Tracked || c.Classified && c.Identity != RadarIdentity.Enemy)
+        if (!observer.BestActive)
+        {
+            reason = "passive";
+            return false;
+        }
+        if (!observer.Contacts.TryGetValue(targetKey, out RadarContact? c) || c.State != ContactState.Tracked || !c.Classified || c.Identity != RadarIdentity.Enemy)
         {
             reason = "not_tracked_enemy";
             return false;
@@ -390,8 +428,10 @@ public sealed class RadarSystem
             observer.EnemyTracks.Clear();
             return;
         }
-        var activeKeys = new HashSet<string>(StringComparer.Ordinal);
-        var bursts = new List<RadarRwrBurst>();
+        HashSet<string> activeKeys = _activeRwrKeys;
+        activeKeys.Clear();
+        List<RadarRwrBurst> bursts = _bursts;
+        bursts.Clear();
         for (int i = 0; i < entities.Count; i++)
         {
             RadarEntity enemy = entities[i];
@@ -455,7 +495,8 @@ public sealed class RadarSystem
         // Prune stale enemy tracks.
         if (observer.EnemyTracks.Count > activeKeys.Count)
         {
-            var stale = new List<string>();
+            List<string> stale = _staleTracks;
+            stale.Clear();
             foreach (KeyValuePair<string, EnemyTrackEntry> kv in observer.EnemyTracks)
             {
                 if (!activeKeys.Contains(kv.Key)) stale.Add(kv.Key);

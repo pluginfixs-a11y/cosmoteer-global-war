@@ -6,6 +6,7 @@ using Cosmoteer;
 using Cosmoteer.GalaxyMap;
 using Cosmoteer.Game;
 using Cosmoteer.Game.Multiplayer;
+using Cosmoteer.Game.Multiplayer.MPInputs;
 using Cosmoteer.Generators.Simulation;
 using Cosmoteer.Gui;
 using Cosmoteer.Gui.SettingsConfig;
@@ -20,6 +21,7 @@ using Halfling.Geometry;
 using Halfling.Gui;
 using Halfling.Gui.Components.Text;
 using Halfling.Graphics.Text;
+using Halfling.Network;
 using Halfling.Serialization;
 using Halfling.Serialization.Generic;
 
@@ -201,6 +203,24 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         return new GlobalWarSimModeManager(sim);
     }
 
+    /// <summary>
+    /// The base GameModeManager does not allow ship-edit/repair MP inputs in single player, so
+    /// BaseSPManager.EnqueueInput silently dropped every MPUpdateShipInput (owner bug 27.12.2026:
+    /// "cannot modify or repair own ship"). Career allows these inputs explicitly; mirror that here.
+    /// </summary>
+    public override bool AllowMPInput(MPInput mpInput, int sourcePlayerIndex, MessengerID sourcePlayerID)
+    {
+        if (mpInput == null)
+        {
+            throw new ArgumentNullException(nameof(mpInput));
+        }
+        if (base.AllowMPInput(mpInput, sourcePlayerIndex, sourcePlayerID))
+        {
+            return true;
+        }
+        return mpInput is MPUpdateShipInput || mpInput is MPUpdatePaintInput || mpInput is MPNewShipInput;
+    }
+
     private void RepairLegacySimMode()
     {
         if (Game == null || Game.Sim == null)
@@ -261,6 +281,17 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         }
         _strategy.OnGameStarting(Game, State, loaded);
         _radar.OnGameStarting(Game, State, loaded);
+        if (Game.Sim != null)
+        {
+            foreach (Ship ship in Game.Sim.Ships)
+            {
+                if (ship.IsLocalPlayerShip)
+                {
+                    ModEntry.LogOnce("MODE player ship=" + ship.UniqueID + " playerIndex=" + ship.Metadata.PlayerIndex + " isLocal=" + ship.IsLocalPlayerShip);
+                    break;
+                }
+            }
+        }
         ModEntry.Log("MODE START loaded=" + loaded
             + " mode=" + State.PlayMode
             + " seed=" + State.Seed

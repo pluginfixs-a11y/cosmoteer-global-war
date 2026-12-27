@@ -43,23 +43,6 @@ public static class RadarView
         return (x, y);
     }
 
-    /// <summary>Bearing-only line endpoint on the panel circle edge.</summary>
-    public static (float X, float Y) PanelEdge(Bearing bearing, float centerX, float centerY, float circleRadiusPx)
-    {
-        float radians = bearing.Degrees * (MathF.PI / 180f);
-        return (centerX + MathF.Cos(radians) * circleRadiusPx, centerY + MathF.Sin(radians) * circleRadiusPx);
-    }
-
-    public readonly struct Bearing
-    {
-        public Bearing(float degrees)
-        {
-            Degrees = degrees;
-        }
-
-        public float Degrees { get; }
-    }
-
     public static string FormatDistance(float meters, string kmUnit = "km")
     {
         float km = meters / 1000f;
@@ -83,6 +66,36 @@ public static class RadarView
             return true;
         }
         return bestRangeMeters > 0f && viewWidthMeters >= tuning.LabelViewFactor * bestRangeMeters;
+    }
+
+    /// <summary>
+    /// Overlay fade: hidden when the camera is zoomed in AND centered on the own ship; stays visible (panAway)
+    /// when the camera is panned away from the own ship, e.g. zoomed at an enemy (owner correction 27.12.2026).
+    /// </summary>
+    public static float OverlayFade(float viewWidthMeters, float cameraToOwnShipMeters, RadarTuning tuning, out float panAway)
+    {
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        panAway = 0f;
+        if (float.IsNaN(viewWidthMeters) || float.IsInfinity(viewWidthMeters) || viewWidthMeters <= 0f)
+        {
+            return 0f;
+        }
+        float viewSpan = MathF.Max(1f, tuning.OverlayFadeEndViewMeters - tuning.OverlayFadeStartViewMeters);
+        float viewFade = Math.Clamp((viewWidthMeters - tuning.OverlayFadeStartViewMeters) / viewSpan, 0f, 1f);
+        float cameraDistance = float.IsNaN(cameraToOwnShipMeters) || float.IsInfinity(cameraToOwnShipMeters)
+            ? 0f
+            : MathF.Max(0f, cameraToOwnShipMeters);
+        float ratio = cameraDistance / MathF.Max(1f, viewWidthMeters);
+        float panSpan = tuning.OverlayPanEndWidths - tuning.OverlayPanStartWidths;
+        panAway = panSpan <= 1e-5f
+            ? (ratio >= tuning.OverlayPanEndWidths ? 1f : 0f)
+            : Math.Clamp((ratio - tuning.OverlayPanStartWidths) / panSpan, 0f, 1f);
+        return MathF.Max(viewFade, panAway);
+    }
+
+    public static bool OverlayLabelsVisible(float viewWidthMeters, float bestRangeMeters, RadarTuning tuning, float panAway)
+    {
+        return panAway >= 0.5f || LabelsVisible(viewWidthMeters, bestRangeMeters, tuning);
     }
 
     public static string? CardTitleKey(RadarContact contact)
