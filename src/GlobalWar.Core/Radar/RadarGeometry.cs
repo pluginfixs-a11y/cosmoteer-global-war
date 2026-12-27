@@ -160,17 +160,18 @@ public static class RadarGeometry
         return profile.Clarity * (inNebula ? t.NebulaClarityFactor : 1f);
     }
 
-    public static bool IsHostile(int observerFaction, int targetFaction)
+    public static bool IsHostile(int observerFaction, int targetFaction, Func<int, int, bool>? hostileOverride = null)
     {
-        return StrategyFactions.Hostile(observerFaction, targetFaction);
+        return hostileOverride != null
+            ? hostileOverride(observerFaction, targetFaction)
+            : StrategyFactions.Hostile(observerFaction, targetFaction);
     }
 
-    public static RadarIdentity IdentityFor(int observerFaction, int targetFaction)
+    public static RadarIdentity IdentityFor(int observerFaction, int targetFaction, Func<int, int, bool>? hostileOverride = null)
     {
         if (targetFaction == observerFaction) return RadarIdentity.Ally;
-        if (StrategyFactions.Hostile(observerFaction, targetFaction)) return RadarIdentity.Enemy;
-        if (StrategyFactions.TeamForFaction(observerFaction) == StrategyFactions.TeamForFaction(targetFaction)
-            && !StrategyFactions.Hostile(observerFaction, targetFaction))
+        if (IsHostile(observerFaction, targetFaction, hostileOverride)) return RadarIdentity.Enemy;
+        if (StrategyFactions.TeamForFaction(observerFaction) == StrategyFactions.TeamForFaction(targetFaction))
         {
             return RadarIdentity.Ally;
         }

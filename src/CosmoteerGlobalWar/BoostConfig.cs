@@ -159,6 +159,15 @@ public static class GlobalWarConfigIO
             ?? throw new InvalidDataException("Cloned config deserialized to null");
     }
 
+    /// <summary>
+    /// Optional hotkey parser hook installed by the mod (GlobalWarHotkey.TryParse checks the vanilla
+    /// ViKey enum). Core config code stays game-free and testable without Halfling references.
+    /// </summary>
+    public static Func<string, bool>? HotkeyValidator { get; set; }
+
+    /// <summary>Optional radar hotkey parser hook ("O", "Shift+O", ...) installed by the mod.</summary>
+    public static Func<string, bool>? RadarHotkeyValidator { get; set; }
+
     public static List<string> ValidateAll(GlobalWarConfig config)
     {
         var errors = new List<string>();
@@ -177,6 +186,12 @@ public static class GlobalWarConfigIO
         else
         {
             errors.AddRange(config.Boost.Validate());
+            if (HotkeyValidator != null && !string.IsNullOrWhiteSpace(config.Boost.Hotkey) && !HotkeyValidator(config.Boost.Hotkey))
+            {
+                // Unknown key names must fail validation (LOGGED/UI/boot) instead of bricking the
+                // mod later when the hotkey is parsed during boot.
+                errors.Add("Boost.Hotkey is not a valid key name: " + config.Boost.Hotkey);
+            }
         }
         if (config.Radar == null)
         {
@@ -185,6 +200,17 @@ public static class GlobalWarConfigIO
         else
         {
             errors.AddRange(config.Radar.Validate());
+            if (RadarHotkeyValidator != null)
+            {
+                if (!string.IsNullOrWhiteSpace(config.Radar.ModeHotkey) && !RadarHotkeyValidator(config.Radar.ModeHotkey))
+                {
+                    errors.Add("Radar.ModeHotkey is not a valid key: " + config.Radar.ModeHotkey);
+                }
+                if (!string.IsNullOrWhiteSpace(config.Radar.PassiveHotkey) && !RadarHotkeyValidator(config.Radar.PassiveHotkey))
+                {
+                    errors.Add("Radar.PassiveHotkey is not a valid key: " + config.Radar.PassiveHotkey);
+                }
+            }
         }
         return errors;
     }

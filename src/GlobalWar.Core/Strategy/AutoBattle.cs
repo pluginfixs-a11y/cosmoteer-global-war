@@ -46,8 +46,10 @@ public static class AutoBattle
         for (int i = 0; i < ships.Count; i++)
         {
             ShipRecord ship = ships[i];
-            float health = Math.Clamp(ship.HealthFraction, 0f, 1f);
-            float supply = ship.Supplies > 0f ? 1f : 0.5f;
+            // Corrupted/NaN health or supplies must never poison strengths or battle results.
+            float rawHealth = ship.HealthFraction;
+            float health = float.IsFinite(rawHealth) ? Math.Clamp(rawHealth, 0f, 1f) : 0f;
+            float supply = float.IsFinite(ship.Supplies) && ship.Supplies > 0f ? 1f : 0.5f;
             total += ShipPower(ship) * health * supply;
         }
         return total;
@@ -72,6 +74,8 @@ public static class AutoBattle
     {
         float rawA = RawStrength(shipsA);
         float rawB = RawStrength(shipsB);
+        if (!float.IsFinite(rawA)) rawA = 0f;
+        if (!float.IsFinite(rawB)) rawB = 0f;
         float jitter = Jitter(seed, tick, idA, idB);
         float strengthA = rawA * jitter;
         float strengthB = rawB * (2.0f - jitter);
@@ -111,12 +115,14 @@ public static class AutoBattle
         float winnerDamage = 0.15f * winnerLossFrac;
         for (int i = 0; i < winner.Count; i++)
         {
-            winner[i].HealthFraction = MathF.Max(0.05f, winner[i].HealthFraction - winnerDamage);
+            float hp = float.IsFinite(winner[i].HealthFraction) ? Math.Clamp(winner[i].HealthFraction, 0f, 1f) : 0f;
+            winner[i].HealthFraction = MathF.Max(0.05f, hp - winnerDamage);
         }
         float loserDamage = 0.25f * loserLossFrac;
         for (int i = 0; i < loser.Count; i++)
         {
-            loser[i].HealthFraction = MathF.Max(0.05f, loser[i].HealthFraction - loserDamage);
+            float hp = float.IsFinite(loser[i].HealthFraction) ? Math.Clamp(loser[i].HealthFraction, 0f, 1f) : 0f;
+            loser[i].HealthFraction = MathF.Max(0.05f, hp - loserDamage);
         }
 
         if (aIsWinner)

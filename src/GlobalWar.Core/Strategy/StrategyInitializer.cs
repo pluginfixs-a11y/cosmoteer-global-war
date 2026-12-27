@@ -209,7 +209,8 @@ public static class StrategyInitializer
                 convoy.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
                 state.Convoys.Add(convoy);
             }
-            for (int i = 0; i < MiningConvoysPerSide; i++)
+            // A valid world model may have no asteroid fields at all: skip mining convoys instead of dividing by zero.
+            for (int i = 0; i < MiningConvoysPerSide && world.AsteroidFields.Count > 0; i++)
             {
                 AsteroidFieldRecord field = world.AsteroidFields[rng.NextInt(0, world.AsteroidFields.Count)];
                 StationRecord from = own.OrderBy(s => s.Position.DistanceSquaredTo(field.Position)).ThenBy(s => s.Id).First();
@@ -246,8 +247,8 @@ public static class StrategyInitializer
             ship.Position = convoyPos;
         }
 
-        // Pirates: 16 fleets in 16 fields (after bases in the ordering).
-        for (int i = 0; i < PirateFleets; i++)
+        // Pirates: 16 fleets in 16 fields (after bases in the ordering). No fields/bases -> no pirate fleets.
+        for (int i = 0; i < PirateFleets && fieldOrder.Count > 0 && pirateBases.Count > 0; i++)
         {
             AsteroidFieldRecord field = world.AsteroidFields[fieldOrder[(i + PirateBases) % fieldOrder.Count]];
             WorldVector2 pos = ClampToDisk(field.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(2000f, 4000f)), maxR);

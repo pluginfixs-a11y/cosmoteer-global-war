@@ -425,6 +425,25 @@ public class WarTests
         Assert.Null(hunter.TargetPosition);
     }
 
+    [Fact]
+    public void War_MotherShipLoss_AfterCapitulation_Ignored()
+    {
+        StrategyState state = NewState(2, 8);
+        state.Tuning.CapitulationHoldTicks = 1;
+        state.Tuning.MinCapitulationTick = 0;
+        WarSystem.Tick(state, MinimalWorld(), 1);
+        Assert.True(state.War.CoalitionACapitulated);
+        int eventsBefore = state.Events.Count;
+        int newsBefore = state.War.News.Count;
+
+        WarSystem.NotifyMotherShipLost(state, 0, 5, new WorldVector2(0f, 0f));
+
+        Assert.Equal(0, state.War.MotherShipsLostA);
+        Assert.Equal(0, state.War.Stats.MotherShipsLost);
+        Assert.Equal(eventsBefore, state.Events.Count);
+        Assert.Equal(newsBefore, state.War.News.Count);
+    }
+
     private static string FindRepoRoot()
     {
         string? dir = AppContext.BaseDirectory;

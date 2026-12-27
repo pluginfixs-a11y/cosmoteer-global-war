@@ -274,6 +274,106 @@ public class StrategyTests
         Assert.Equal(a, b);
     }
 
+    [Fact]
+    public void Contacts_OneUnitInContactWithTwoEnemies_FightsOncePerTick()
+    {
+        var state = new StrategyState { Version = 1, Seed = Seed };
+        FleetRecord a = AddFleet(state, 1, 0, new WorldVector2(1000f, 1000f));
+        FleetRecord b = AddFleet(state, 2, 1, new WorldVector2(1100f, 1000f));
+        FleetRecord c = AddFleet(state, 3, 1, new WorldVector2(1200f, 1000f));
+
+        StrategySim.Tick(state, Context());
+
+        // A meets both B and C in one tick, but after the first battle its cooldown moves into the
+        // future: only one auto-battle is resolved per unit per cooldown window.
+        Assert.Equal(1, state.Events.Count(e => e.Kind == StrategyEventKind.BattleResolved));
+        Assert.Equal(1, state.War!.Stats.Battles);
+        int cooled = (b.NextBattleTick > state.Tick ? 1 : 0) + (c.NextBattleTick > state.Tick ? 1 : 0);
+        Assert.Equal(1, cooled);
+        Assert.NotNull(a);
+    }
+
+    [Fact]
+    public void AutoBattle_NaNHealth_DoesNotPoisonBattle()
+    {
+        var a = new List<ShipRecord>
+        {
+            new ShipRecord
+            {
+                Id = 1, BlueprintId = "Falconet", Role = ShipRole.Combat, FactionId = 0, Class = ShipClass.Small,
+                HealthFraction = float.NaN, Supplies = float.NaN, Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal)
+            }
+        };
+        var b = new List<ShipRecord>
+        {
+            new ShipRecord
+            {
+                Id = 2, BlueprintId = "Falconet", Role = ShipRole.Combat, FactionId = 1, Class = ShipClass.Small,
+                HealthFraction = 1f, Supplies = 100f, Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal)
+            }
+        };
+
+        Assert.True(float.IsFinite(AutoBattle.RawStrength(a)));
+        AutoBattleResult result = AutoBattle.Resolve(a, 0, b, 1, 1UL, 1, 1, 2);
+
+        Assert.True(float.IsFinite(result.RawPowerA));
+        Assert.True(float.IsFinite(result.RawPowerB));
+        Assert.True(float.IsFinite(result.PowerA));
+        Assert.True(float.IsFinite(result.PowerB));
+        foreach (ShipRecord ship in a.Concat(b))
+        {
+            Assert.True(float.IsFinite(ship.HealthFraction));
+        }
+    }
+
+    [Fact]
+    public void Initializer_WorldWithoutAsteroidFields_DoesNotThrow()
+    {
+        var world = new WorldModel { Seed = Seed, RadiusMeters = Radius, PlayerFactionId = 0, HomeSpawn = new WorldVector2(0f, 0f) };
+        StrategyState state = StrategyInitializer.Create(Seed, Radius, world);
+
+        Assert.NotEmpty(state.Fleets);
+        Assert.NotEmpty(state.Stations);
+        Assert.DoesNotContain(state.Fleets, f => f.FactionId == StrategyFactions.Pirates);
+        Assert.DoesNotContain(state.Convoys, c => c.Kind == ConvoyKind.Mining);
+    }
+
+    [Fact]
+    public void Protocol_ValidateDelta_RejectsMalformedShape()
+    {
+        Assert.Equal(StrategyRejectReason.InvalidPayload, StrategyAuthority.ValidateDelta(new StrategyDelta { Seq = 2, BaseSeq = 1, Tick = -1 }, 1)!.Reason);
+        Assert.Equal(StrategyRejectReason.InvalidPayload, StrategyAuthority.ValidateDelta(new StrategyDelta { Seq = -1, BaseSeq = 0, Tick = 1 }, 0)!.Reason);
+
+        var badEnum = new StrategyDelta { Seq = 2, BaseSeq = 1, Tick = 2 };
+        badEnum.Ops.Add(new StrategyDeltaOp { Op = (StrategyDeltaOpKind)99, EntityKind = StrategyEntityKind.Fleet, Id = 1, Json = "x" });
+        Assert.Equal(StrategyRejectReason.InvalidPayload, StrategyAuthority.ValidateDelta(badEnum, 1)!.Reason);
+
+        var negativeId = new StrategyDelta { Seq = 2, BaseSeq = 1, Tick = 2 };
+        negativeId.Ops.Add(new StrategyDeltaOp { Op = StrategyDeltaOpKind.Replace, EntityKind = StrategyEntityKind.Fleet, Id = -5, Json = "x" });
+        Assert.Equal(StrategyRejectReason.InvalidPayload, StrategyAuthority.ValidateDelta(negativeId, 1)!.Reason);
+
+        var tooMany = new StrategyDelta { Seq = 2, BaseSeq = 1, Tick = 2 };
+        for (int i = 0; i <= StrategyAuthority.MaxDeltaOps; i++)
+        {
+            tooMany.Ops.Add(new StrategyDeltaOp { Op = StrategyDeltaOpKind.Remove, EntityKind = StrategyEntityKind.Event, Id = i, Json = "" });
+        }
+        Assert.Equal(StrategyRejectReason.InvalidPayload, StrategyAuthority.ValidateDelta(tooMany, 1)!.Reason);
+
+        Assert.True(StrategyAuthority.CanApply(localIsHost: false, StrategyMessageType.Snapshot, out StrategyRejectReason okReason));
+        Assert.NotEqual(StrategyRejectReason.NotHost, okReason);
+    }
+
+    [Fact]
+    public void MaterializationPlanner_NegativeShipCount_Throws()
+    {
+        var records = new List<PlannerRecord>
+        {
+            new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 1, Position = new WorldVector2(0f, 0f), ShipCount = -1 }
+        };
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            MaterializationPlanner.Plan(records, Array.Empty<long>(), new List<WorldVector2> { new WorldVector2(0f, 0f) }));
+    }
+
     private static string NormalizedHash(StrategyState state)
     {
         var copy = StrategyHash.Deserialize(StrategyHash.CanonicalJson(state));

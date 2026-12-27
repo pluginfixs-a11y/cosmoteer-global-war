@@ -10,6 +10,7 @@ using Cosmoteer.Ships;
 using Cosmoteer.Simulation;
 using GlobalWar.Core.Radar;
 using GlobalWar.Core.Strategy;
+using GlobalWar.Core.War;
 using GlobalWar.Core.World;
 using Halfling;
 using Halfling.Geometry;
@@ -605,6 +606,9 @@ internal sealed class RadarRuntime
             Dt = dt,
             Entities = _entities,
             InNebula = p => RadarEnvironment.InNebula(sim, new Vector2(p.X, p.Y)),
+            // Stage 6 (O-8): after capitulation the coalitions are no longer enemies; radar
+            // contacts/RWR/lock follow WarSystem.IsHostile instead of the static matrix.
+            IsHostile = strategy != null ? (a, b) => WarSystem.IsHostile(strategy, a, b) : null,
             Tuning = Cfg
         };
         _system.Step(_observer, ctx);

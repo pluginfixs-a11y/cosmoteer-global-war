@@ -207,6 +207,11 @@ public static class WarSystem
         }
         WarState war = state.War ??= new WarState();
         war.Stats ??= new WarStats();
+        if (war.WinnerFactionId != -1)
+        {
+            // War is over (O-8 sandbox): a late mother-ship loss no longer changes the outcome or news feed.
+            return;
+        }
         if (factionId == FactionModel.CoalitionA) war.MotherShipsLostA++;
         else war.MotherShipsLostB++;
         war.Stats.MotherShipsLost++;

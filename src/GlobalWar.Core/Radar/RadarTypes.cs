@@ -169,5 +169,10 @@ public sealed class RadarStepContext
     public List<RadarEntity> Entities { get; set; } = new List<RadarEntity>();
     /// <summary>Optional environment query: true when the world point is inside a vanilla nebula/storm.</summary>
     public Func<WorldVector2, bool>? InNebula { get; set; }
+    /// <summary>
+    /// Optional dynamic hostility (stage 6): when set, replaces the static faction matrix for contact
+    /// identity, RWR and locks (e.g. coalitions are no longer enemies after capitulation, O-8).
+    /// </summary>
+    public Func<int, int, bool>? IsHostile { get; set; }
     public RadarTuning Tuning { get; set; } = new RadarTuning();
 }

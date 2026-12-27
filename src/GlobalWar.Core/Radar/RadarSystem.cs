@@ -134,6 +134,7 @@ public sealed class RadarSystem
         if (observer == null) throw new ArgumentNullException(nameof(observer));
         if (ctx == null) throw new ArgumentNullException(nameof(ctx));
         RadarTuning t = Tuning;
+        Func<int, int, bool>? hostile = ctx.IsHostile;
         observer.Migrations.Clear();
         float dt = Math.Max(0f, ctx.Dt);
         // A backward time jump (load/rewind) must not sweep a huge fake arc and reveal contacts.
@@ -258,7 +259,7 @@ public sealed class RadarSystem
             }
             else
             {
-                moved.Identity = RadarGeometry.IdentityFor(observer.FactionId, moved.FactionId);
+                moved.Identity = RadarGeometry.IdentityFor(observer.FactionId, moved.FactionId, hostile);
                 moved.Name = newTarget.Name;
                 moved.ClassLabel = newTarget.ClassName;
             }
@@ -290,7 +291,7 @@ public sealed class RadarSystem
                 remove.Add(c.TargetKey);
                 continue;
             }
-            SyncContactTarget(c, target, observer.FactionId);
+            SyncContactTarget(c, target, observer.FactionId, hostile);
             if (lit.TryGetValue(c.TargetKey, out Illumination info))
             {
                 c.Progress += dt * info.Clarity;
@@ -321,7 +322,7 @@ public sealed class RadarSystem
             {
                 c.Classified = true;
             }
-            SyncContactTarget(c, target, observer.FactionId);
+            SyncContactTarget(c, target, observer.FactionId, hostile);
             c.Quality = Math.Clamp(c.Progress / t.TrackSeconds, 0f, 1f);
         }
         for (int i = 0; i < remove.Count; i++)
@@ -343,7 +344,7 @@ public sealed class RadarSystem
             c.ClassifyProgress = 0f;
             c.State = c.Progress >= t.TrackSeconds ? ContactState.Tracked : ContactState.BearingOnly;
             c.Detected = c.Progress >= t.DetectSeconds;
-            SyncContactTarget(c, target, observer.FactionId);
+            SyncContactTarget(c, target, observer.FactionId, hostile);
             observer.Contacts[key] = c;
         }
 
@@ -389,11 +390,11 @@ public sealed class RadarSystem
         UpdatePlayerLocks(observer, entities, best, bestProfile, t, dt, inNebula);
 
         // RWR + enemy tracking/locks.
-        UpdateRwr(observer, entities, best, t, dt, inNebula);
+        UpdateRwr(observer, entities, best, t, dt, inNebula, hostile);
     }
 
     /// <summary>Keep an existing contact in sync with the live entity (kind/faction/identity/labels).</summary>
-    private static void SyncContactTarget(RadarContact c, RadarEntity target, int observerFaction)
+    private static void SyncContactTarget(RadarContact c, RadarEntity target, int observerFaction, Func<int, int, bool>? hostile)
     {
         c.Kind = target.Kind;
         c.FactionId = target.FactionId;
@@ -408,7 +409,7 @@ public sealed class RadarSystem
         }
         if (c.Classified)
         {
-            c.Identity = RadarGeometry.IdentityFor(observerFaction, c.FactionId);
+            c.Identity = RadarGeometry.IdentityFor(observerFaction, c.FactionId, hostile);
             c.Name = target.Name;
             c.ShipCount = target.ShipCount;
             c.PartCountEstimate = target.PartCount;
@@ -628,7 +629,7 @@ public sealed class RadarSystem
         return true;
     }
 
-    private void UpdateRwr(RadarObserver observer, List<RadarEntity> entities, RadarEntity best, RadarTuning t, float dt, Func<WorldVector2, bool> inNebula)
+    private void UpdateRwr(RadarObserver observer, List<RadarEntity> entities, RadarEntity best, RadarTuning t, float dt, Func<WorldVector2, bool> inNebula, Func<int, int, bool>? hostile)
     {
         observer.Rwr.Clear();
         if (best.IsStation)
@@ -648,7 +649,7 @@ public sealed class RadarSystem
             RadarEntity enemy = entities[i];
             if (enemy == null || !enemy.IsAlive) continue;
             if (enemy.Kind == RadarTargetKind.Wreck) continue;
-            if (!RadarGeometry.IsHostile(observer.FactionId, enemy.FactionId)) continue;
+            if (!RadarGeometry.IsHostile(observer.FactionId, enemy.FactionId, hostile)) continue;
             // Any active enemy radar emits, including the default 5 km cabin radar (0 blocks): it can
             // illuminate/detect but cannot lock (no radar slots below).
             if (!enemy.IsStation && !enemy.Active) continue;

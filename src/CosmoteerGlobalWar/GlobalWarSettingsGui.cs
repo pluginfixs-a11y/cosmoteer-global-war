@@ -164,6 +164,9 @@ internal sealed class GlobalWarSettingsPanel
         var errors = GlobalWarConfigIO.ValidateAll(draft);
         if (draft.Boost != null && !GlobalWarHotkey.TryParse(draft.Boost.Hotkey, out _))
         {
+            // The validator hook reports the hotkey error in English; the settings dialog shows one
+            // localized message for it instead of two lines for the same mistake.
+            errors.RemoveAll(e => e.StartsWith("Boost.Hotkey ", StringComparison.Ordinal));
             errors.Add(Strings.FormatText("GlobalWar/SettingsHotkeyInvalidFmt", draft.Boost.Hotkey));
         }
         return errors;

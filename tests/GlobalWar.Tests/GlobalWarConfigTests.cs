@@ -125,6 +125,36 @@ public class GlobalWarConfigTests
             Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Save(path, emptyHotkey));
             Assert.False(File.Exists(path));
 
+            // A syntactically unknown key must be rejected at validation time, not at mod boot.
+            var badHotkey = new GlobalWarConfig();
+            badHotkey.Boost.Hotkey = "NOTAKEY";
+            GlobalWarConfigIO.HotkeyValidator = s => !string.Equals(s, "NOTAKEY", StringComparison.OrdinalIgnoreCase);
+            try
+            {
+                Assert.Contains(GlobalWarConfigIO.ValidateAll(badHotkey), e => e.Contains("Boost.Hotkey"));
+                Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Save(path, badHotkey));
+                Assert.False(File.Exists(path));
+            }
+            finally
+            {
+                GlobalWarConfigIO.HotkeyValidator = null;
+            }
+
+            // Radar hotkeys are validated with the same hook mechanism before save/apply.
+            var badRadar = new GlobalWarConfig();
+            badRadar.Radar.ModeHotkey = "NOTAKEY";
+            GlobalWarConfigIO.RadarHotkeyValidator = s => !string.Equals(s, "NOTAKEY", StringComparison.OrdinalIgnoreCase);
+            try
+            {
+                Assert.Contains(GlobalWarConfigIO.ValidateAll(badRadar), e => e.Contains("Radar.ModeHotkey"));
+                Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Save(path, badRadar));
+                Assert.False(File.Exists(path));
+            }
+            finally
+            {
+                GlobalWarConfigIO.RadarHotkeyValidator = null;
+            }
+
             var badMax = new GlobalWarConfig();
             badMax.Boost.BaseMultiplier = 7.0;
             badMax.Boost.MaxMultiplier = 6.0;

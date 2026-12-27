@@ -267,9 +267,11 @@ public class TerritoryTests
         Assert.Contains(state.War.News, n => n.Kind == WarNewsKind.StationCaptured && n.FactionA == 0 && n.FactionB == 1);
         Assert.Equal(1, state.War.Stats.StationsCaptured);
 
-        // Old owner's references move to its nearest living station; the attacker docks at the captured station.
+        // Fleet references move to the old owner's nearest living station; the attacker docks at the
+        // captured station. The convoy keeps From=10 because moving it to station 2 would collapse From==To
+        // (trader keeps trading between the captured station and station 2).
         Assert.Equal(2, defender.HomeStationId);
-        Assert.Equal(2, convoy.FromStationId);
+        Assert.Equal(10, convoy.FromStationId);
         Assert.Equal(2, convoy.ToStationId);
         Assert.Equal(10, attacker.HomeStationId);
         Assert.Equal(FleetState.Patrol, attacker.State);
@@ -338,7 +340,9 @@ public class TerritoryTests
         Assert.Equal(1, state.War.Stats.StationsDestroyed);
         Assert.Equal(FleetState.Patrol, pirate.State);
         Assert.Equal(11, weakFleet.HomeStationId);
-        Assert.Equal(11, convoy.FromStationId);
+        // The only living station (11) is already the convoy's To: From stays on the destroyed station
+        // (convoy pauses until rebuild) instead of looping From == To == 11.
+        Assert.Equal(10, convoy.FromStationId);
         Assert.Equal(11, convoy.ToStationId);
         Assert.Equal(95f, sector.ControlA, 3); // destroyed station: owner lost 5 control
 
@@ -542,5 +546,90 @@ public class TerritoryTests
         Assert.Equal(100f, sector.ControlA + sector.ControlB, 2);
         Assert.Equal(0, sector.OwnerFactionId);
         Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.SectorCaptured);
+    }
+
+    [Fact]
+    public void Territory_StationDestroyed_WithSingleLivingStation_ConvoyDoesNotCollapseEndpoints()
+    {
+        StrategyState state = NewState();
+        StationRecord lost = AddStation(state, 1, 0, new WorldVector2(0f, 0f), health: 0.001f);
+        StationRecord living = AddStation(state, 2, 0, new WorldVector2(100_000f, 0f));
+        FleetRecord raider = AddFleet(state, 1, 2, FleetKind.Large, new WorldVector2(0f, 0f), 0);
+        raider.State = FleetState.Attack;
+        raider.TargetStationId = lost.Id;
+        var convoy = new ConvoyRecord
+        {
+            Id = 1,
+            FactionId = 0,
+            Kind = ConvoyKind.Trade,
+            Position = new WorldVector2(0f, 0f),
+            FromStationId = living.Id,
+            ToStationId = lost.Id,
+            State = ConvoyState.Loading
+        };
+        convoy.Ships.Add(new ShipRecord
+        {
+            Id = 500001,
+            BlueprintId = "Falconet",
+            Role = ShipRole.Combat,
+            FactionId = 0,
+            Class = ShipClass.Small,
+            Position = convoy.Position,
+            HealthFraction = 1f,
+            Supplies = 100f,
+            Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal)
+        });
+        state.Convoys.Add(convoy);
+
+        StrategySim.Tick(state, Context());
+
+        Assert.True(lost.DestroyedAtTick > 0);
+        Assert.Equal(living.Id, convoy.FromStationId);
+        // The only living station is already the From endpoint: To must not collapse onto it
+        // (From == To would make the convoy spin cargo forever instead of pausing on the lost station).
+        Assert.NotEqual(convoy.FromStationId, convoy.ToStationId);
+        Assert.Equal(lost.Id, convoy.ToStationId);
+    }
+
+    [Fact]
+    public void Territory_StationDestroyed_FromLost_DoesNotCollapseOntoTo()
+    {
+        StrategyState state = NewState();
+        StationRecord lost = AddStation(state, 1, 0, new WorldVector2(0f, 0f), health: 0.001f);
+        StationRecord living = AddStation(state, 2, 0, new WorldVector2(100_000f, 0f));
+        FleetRecord raider = AddFleet(state, 1, 2, FleetKind.Large, new WorldVector2(0f, 0f), 0);
+        raider.State = FleetState.Attack;
+        raider.TargetStationId = lost.Id;
+        var convoy = new ConvoyRecord
+        {
+            Id = 1,
+            FactionId = 0,
+            Kind = ConvoyKind.Trade,
+            Position = new WorldVector2(0f, 0f),
+            FromStationId = lost.Id,
+            ToStationId = living.Id,
+            State = ConvoyState.Loading
+        };
+        convoy.Ships.Add(new ShipRecord
+        {
+            Id = 500002,
+            BlueprintId = "Falconet",
+            Role = ShipRole.Combat,
+            FactionId = 0,
+            Class = ShipClass.Small,
+            Position = convoy.Position,
+            HealthFraction = 1f,
+            Supplies = 100f,
+            Cargo = new SortedDictionary<string, float>(StringComparer.Ordinal)
+        });
+        state.Convoys.Add(convoy);
+
+        StrategySim.Tick(state, Context());
+
+        Assert.True(lost.DestroyedAtTick > 0);
+        Assert.Equal(living.Id, convoy.ToStationId);
+        // Symmetric case: the only living station is already To, so From must not move onto it.
+        Assert.NotEqual(convoy.FromStationId, convoy.ToStationId);
+        Assert.Equal(lost.Id, convoy.FromStationId);
     }
 }

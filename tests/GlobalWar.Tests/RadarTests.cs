@@ -457,6 +457,68 @@ public class RadarTests
     }
 
     [Fact]
+    public void DynamicHostility_CapitulatedCoalitions_AreNeutralAndSilentInRwr()
+    {
+        // Stage 6 O-8: hostileOverride = WarSystem.IsHostile after capitulation (coalitions not at war).
+        Assert.Equal(RadarIdentity.Enemy, RadarGeometry.IdentityFor(0, 1));
+        Assert.Equal(RadarIdentity.Neutral, RadarGeometry.IdentityFor(0, 1, (a, b) => false));
+
+        var t = new RadarTuning();
+        RadarEntity BuildOwn() => Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        RadarEntity BuildEnemy() => Ship("e1", 1, 10_000f, 0f, 1, signal: 0.8f, heading: MathF.PI);
+
+        var sysPeace = new RadarSystem(t);
+        var peace = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var peaceEntities = new List<RadarEntity> { BuildOwn(), BuildEnemy() };
+        double time = 0.0;
+        for (int i = 0; i < 90; i++)
+        {
+            time += 0.1;
+            sysPeace.Step(peace, new RadarStepContext
+            {
+                Time = time, Dt = 0.1f, Entities = peaceEntities, IsHostile = (a, b) => false, Tuning = t
+            });
+        }
+        Assert.True(peace.Contacts.TryGetValue("e1", out RadarContact? contact));
+        Assert.True(contact!.Classified);
+        Assert.Equal(RadarIdentity.Neutral, contact.Identity);
+        Assert.Empty(peace.EnemyTracks);
+        Assert.Empty(peace.Rwr);
+        Assert.False(sysPeace.TryTogglePlayerLock(peace, "e1", out _));
+
+        // Control: with the default static matrix the same geometry produces RWR tracks.
+        var sysWar = new RadarSystem(t);
+        var war = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var warEntities = new List<RadarEntity> { BuildOwn(), BuildEnemy() };
+        double warTime = 0.0;
+        for (int i = 0; i < 90; i++)
+        {
+            warTime += 0.1;
+            sysWar.Step(war, new RadarStepContext { Time = warTime, Dt = 0.1f, Entities = warEntities, Tuning = t });
+        }
+        Assert.NotEmpty(war.EnemyTracks);
+        Assert.Equal(RadarIdentity.Enemy, war.Contacts["e1"].Identity);
+    }
+
+    [Fact]
+    public void WorldRadarSources_DestroyedStation_IsNotAlive()
+    {
+        WorldModel world = WorldGenerator.Generate(1234UL, 425_000f);
+        var strategy = StrategyInitializer.Create(1234UL, 425_000f, world);
+        StationRecord station = strategy.Stations[0];
+        station.Health = 1f;
+        station.DestroyedAtTick = 0;
+        StaticRadarSource? alive = WorldRadarSources.Build(world, strategy).FirstOrDefault(s => s.Key == "station:" + station.Id);
+        Assert.NotNull(alive);
+        Assert.True(alive!.IsAlive);
+
+        station.DestroyedAtTick = 77;
+        StaticRadarSource? destroyed = WorldRadarSources.Build(world, strategy).FirstOrDefault(s => s.Key == "station:" + station.Id);
+        Assert.NotNull(destroyed);
+        Assert.False(destroyed!.IsAlive);
+    }
+
+    [Fact]
     public void Step_ZeroDt_DoesNotAdvanceOrCreateContacts()
     {
         var sys = new RadarSystem(new RadarTuning());

@@ -74,6 +74,8 @@ public static class ModEntry
         try
         {
             Log("=== Global War base initializing (pid=" + Environment.ProcessId + ") ===");
+            GlobalWarConfigIO.HotkeyValidator = text => GlobalWarHotkey.TryParse(text, out _);
+            GlobalWarConfigIO.RadarHotkeyValidator = text => RadarHotkey.IsValid(text);
             GlobalWarConfig config = GlobalWarConfigIO.LoadOrCreate(ConfigPath, Log);
             if (!GlobalWarHotkey.TryParse(config.Boost.Hotkey, out _))
             {

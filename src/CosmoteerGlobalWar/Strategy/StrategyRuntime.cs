@@ -51,6 +51,7 @@ internal sealed class StrategyRuntime
     private readonly List<WorldVector2> _anchors = new List<WorldVector2>();
     private readonly Dictionary<long, FailedMaterialization> _failedMaterializations = new Dictionary<long, FailedMaterialization>();
     private string _cachedStateJson = "";
+    private GameRoot? _gameRef;
     private bool _initialized;
     private bool _disabledLogged;
     private bool _skipLogged;
@@ -78,6 +79,7 @@ internal sealed class StrategyRuntime
 
     public void OnGameStarting(GameRoot game, GlobalWarSaveState state, bool loaded)
     {
+        _gameRef = game;
         _shipsByRecordId.Clear();
         _bindings.Clear();
         _failedMaterializations.Clear();
@@ -147,6 +149,7 @@ internal sealed class StrategyRuntime
         {
             return;
         }
+        _gameRef = game;
         if (game.NetManager != null && game.NetManager.IsMultiplayer)
         {
             LogDisabledOnce();
@@ -212,6 +215,10 @@ internal sealed class StrategyRuntime
         string serialized;
         try
         {
+            // Live (pinned) ships carry no StateBytes while materialized: refresh their summaries so the
+            // saved StateJson never keeps stale HP/crew/cargo from the moment of materialization.
+            float maxR = state.World != null ? state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction : 0f;
+            RefreshLiveSummaries(maxR);
             serialized = GlobalWarStateCodec.Serialize(state);
         }
         catch (Exception ex)
@@ -225,6 +232,42 @@ internal sealed class StrategyRuntime
         double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         ModEntry.Log("STRAT cache bytes=" + _cachedStateJson.Length.ToString(CultureInfo.InvariantCulture)
             + " ms=" + ms.ToString("0.00", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>Re-reads live ship state into ShipRecord summaries (used before serializing StateJson).</summary>
+    private void RefreshLiveSummaries(float maxR)
+    {
+        if (_bindings.Count == 0 || _gameRef == null || _gameRef.Sim == null || maxR <= 0f)
+        {
+            return;
+        }
+        foreach (KeyValuePair<int, LiveRecordBinding> kv in _bindings)
+        {
+            LiveRecordBinding binding = kv.Value;
+            if (binding.Record == null)
+            {
+                continue;
+            }
+            if (!_shipsByRecordId.TryGetValue(kv.Key, out Ship? ship) || ship == null)
+            {
+                continue;
+            }
+            try
+            {
+                if (ship.IsDisposed || !ship.ExistsInSim(_gameRef.Sim) || IsJunkShip(ship))
+                {
+                    continue;
+                }
+                StrategyAdapter.CaptureSummary(ship, binding.Record);
+                // CaptureSummary writes the raw ship position: the save validator requires positions
+                // within 0.9R while the world wall is 1.0R, so clamp like SyncLivePositions does.
+                binding.Record.Position = StrategyInitializer.ClampToDisk(binding.Record.Position, maxR);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT summary error ship=" + kv.Key.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
     }
 
     private void LogDisabledOnce()
@@ -318,6 +361,9 @@ internal sealed class StrategyRuntime
                 }
             }
             MaterializationPlan plan = MaterializationPlanner.Plan(records, pinned, _anchors);
+            // Half-live records (partial adopt/preflight) are rolled back to full snapshots first,
+            // so nothing stays half-materialized near the player.
+            DematerializeMixedRecords(game, strategy, maxR, now);
             for (int i = 0; i < plan.ToDematerialize.Count; i++)
             {
                 PlannerRecord rec = plan.ToDematerialize[i];
@@ -462,6 +508,11 @@ internal sealed class StrategyRuntime
                     removedLead = true;
                 }
                 _bindings.Remove(id);
+                // A dead mapping must not leave a ghost pinned ship record (no live Ship behind it):
+                // IsPinned=true would keep the whole unit skipped by ticks/AI/planner forever.
+                ships[i].IsPinned = false;
+                ships[i].StateBytes = null;
+                ships[i].StateBytesVersion = 0;
             }
         }
         if (removedLead)
@@ -720,6 +771,9 @@ internal sealed class StrategyRuntime
         }
         if (encoded.Count == 0)
         {
+            // No live ships left in this record (ghost registry): clear stale pin flags so the
+            // unit becomes tickable/materializable again.
+            ClearNonLivePins(ships);
             return;
         }
         int removed = 0;
@@ -748,6 +802,7 @@ internal sealed class StrategyRuntime
                 removed++;
             }
         }
+        ClearNonLivePins(ships);
         _failedMaterializations.Remove(dematKey);
         _failedDematerializations.Remove(dematKey);
         if (unitPosition.HasValue)
@@ -782,6 +837,71 @@ internal sealed class StrategyRuntime
                 + " bytes=" + bytes.ToString(CultureInfo.InvariantCulture)
                 + " raw=" + rawTotal.ToString(CultureInfo.InvariantCulture));
         }
+    }
+
+    /// <summary>Clears IsPinned on ship records that have no live Ship behind them (snapshot-only or ghost).</summary>
+    private void ClearNonLivePins(List<ShipRecord> ships)
+    {
+        for (int i = 0; i < ships.Count; i++)
+        {
+            ShipRecord record = ships[i];
+            if (!_shipsByRecordId.ContainsKey(record.Id))
+            {
+                record.IsPinned = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Half-live records (some ships live, some snapshot-only) cannot be materialized whole and would
+    /// stay stuck near the player: dematerialize the live part so the record becomes a complete snapshot
+    /// and can be rematerialized as a whole later.
+    /// </summary>
+    private void DematerializeMixedRecords(GameRoot game, StrategyState strategy, float maxR, double now)
+    {
+        if (_shipsByRecordId.Count == 0)
+        {
+            return;
+        }
+        for (int i = 0; i < strategy.Fleets.Count; i++)
+        {
+            FleetRecord fleet = strategy.Fleets[i];
+            if (IsMixedRegistry(fleet.Ships))
+            {
+                DematerializeMixedUnit(game, strategy, StrategyRecordKind.Fleet, fleet.Id, maxR, now);
+            }
+        }
+        for (int i = 0; i < strategy.Convoys.Count; i++)
+        {
+            ConvoyRecord convoy = strategy.Convoys[i];
+            if (IsMixedRegistry(convoy.Ships))
+            {
+                DematerializeMixedUnit(game, strategy, StrategyRecordKind.Convoy, convoy.Id, maxR, now);
+            }
+        }
+    }
+
+    private bool IsMixedRegistry(List<ShipRecord> ships)
+    {
+        int live = 0;
+        for (int i = 0; i < ships.Count; i++)
+        {
+            if (_shipsByRecordId.ContainsKey(ships[i].Id))
+            {
+                live++;
+            }
+        }
+        return live > 0 && live < ships.Count;
+    }
+
+    private void DematerializeMixedUnit(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int recordId, float maxR, double now)
+    {
+        long key = MaterializationPlanner.Key(kind, recordId);
+        if (_failedDematerializations.TryGetValue(key, out double retryAt) && now < retryAt)
+        {
+            return;
+        }
+        DematerializeRecord(game, strategy, kind, recordId, maxR, now);
     }
 
     private void AdoptExisting(GameRoot game, StrategyState strategy, float maxR)
@@ -1247,6 +1367,12 @@ internal sealed class StrategyRuntime
 
     private float NearestAnchorDistance(WorldVector2 pos)
     {
+        // No anchors (no local ships and no camera fallback): treat every record as near, otherwise
+        // the far-prune would wipe StateBytes of the entire strategic layer.
+        if (_anchors.Count == 0)
+        {
+            return 0f;
+        }
         float best = float.MaxValue;
         for (int i = 0; i < _anchors.Count; i++)
         {

@@ -37,6 +37,9 @@ internal sealed class AsteroidFieldLod
     private readonly List<Candidate> _candidates = new List<Candidate>(32);
     private readonly List<(int FieldId, int RockIndex)> _toRemove = new List<(int, int)>();
     private bool _initialized;
+    private bool _worldBound;
+    private ulong _worldSeed;
+    private float _worldRadius;
     private bool _disabledLogged;
     private bool _settledLogged;
     private double _lastTickSeconds = -1000.0;
@@ -69,6 +72,30 @@ internal sealed class AsteroidFieldLod
                 ModEntry.Log("WORLD asteroids disabled reason=multiplayer");
             }
             return;
+        }
+        // Layouts and active rocks belong to one world: loading another save (different seed/radius)
+        // must drop them, otherwise same field ids would reuse a foreign layout / stale state.
+        if (!_worldBound || _worldSeed != state.Seed || MathF.Abs(_worldRadius - state.WorldRadiusMeters) > 0.5f)
+        {
+            if (_worldBound)
+            {
+                ModEntry.Log("WORLD asteroids reset seed=" + state.Seed.ToString(CultureInfo.InvariantCulture)
+                    + " radius=" + state.WorldRadiusMeters.ToString("0", CultureInfo.InvariantCulture));
+            }
+            _worldBound = true;
+            _worldSeed = state.Seed;
+            _worldRadius = state.WorldRadiusMeters;
+            _active.Clear();
+            _layouts.Clear();
+            _rules.Clear();
+            _candidates.Clear();
+            _toRemove.Clear();
+            _initialized = false;
+            _settledLogged = false;
+            _lastTickSeconds = -1000.0;
+            _lastLogSeconds = -1000.0;
+            _spawnedSinceLog = 0;
+            _removedSinceLog = 0;
         }
         if (!_initialized)
         {

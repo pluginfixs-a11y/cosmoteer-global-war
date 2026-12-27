@@ -747,4 +747,24 @@ public class GlobalWarStateTests
         GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
         Assert.Empty(errors);
     }
+
+    [Fact]
+    public void NormalizeStage6_NonFiniteWorldControl_BackfillsAsZero()
+    {
+        GlobalWarSaveState state = GlobalWarStateRules.CreateNew(424242UL, GlobalWarDifficulty.NormalPlus, 425_000f, GlobalWarPlayMode.Main);
+        StrategyState strategy = state.Strategy!;
+        WorldModel world = state.World!;
+        HexSectorState ws = world.Sectors[0];
+        ws.ControlByFaction[0] = float.NaN;
+        ws.ControlByFaction[1] = float.PositiveInfinity;
+        SectorState sector = strategy.Sectors.First(s => s.Q == ws.Q && s.R == ws.R);
+
+        GlobalWarStateMigrations.NormalizeStage6(strategy, world);
+
+        Assert.Equal(0f, sector.ControlA);
+        Assert.Equal(0f, sector.ControlB);
+        Assert.False(float.IsNaN(sector.ControlA));
+        Assert.False(float.IsNaN(sector.ControlB));
+        Assert.Equal(-1, sector.OwnerFactionId);
+    }
 }

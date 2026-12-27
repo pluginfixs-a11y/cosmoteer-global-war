@@ -394,6 +394,26 @@ public class WorldGeneratorTests
     }
 
     [Fact]
+    public void Validate_RejectsNonFiniteTunnelAndSectorCenter()
+    {
+        WorldModel nanTunnel = WorldGenerator.Generate(777UL, 425_000f);
+        nanTunnel.TunnelCandidates[0].A = new WorldVector2(float.NaN, 0f);
+        Assert.Contains(WorldGenerator.Validate(nanTunnel, requireSectors: true), e => e.Contains("not finite"));
+
+        WorldModel badSector = WorldGenerator.Generate(777UL, 425_000f);
+        badSector.Sectors[0].CenterX = float.NaN;
+        Assert.Contains(WorldGenerator.Validate(badSector, requireSectors: true), e => e.Contains("center is not finite"));
+
+        WorldModel shifted = WorldGenerator.Generate(777UL, 425_000f);
+        shifted.Sectors[0].CenterX += 5000f;
+        Assert.Contains(WorldGenerator.Validate(shifted, requireSectors: true), e => e.Contains("does not match its hex"));
+
+        WorldModel badId = WorldGenerator.Generate(777UL, 425_000f);
+        badId.AsteroidFields[0].Id = 0;
+        Assert.Contains(WorldGenerator.Validate(badId, requireSectors: true), e => e.Contains("non-positive id"));
+    }
+
+    [Fact]
     public void Fields_PlaceFieldsFalse_SkipsValidationOfMissingFields()
     {
         WorldModel model = WorldGenerator.Generate(42UL, 425_000f, placeFields: false, validate: false);

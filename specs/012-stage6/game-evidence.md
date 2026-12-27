@@ -30,3 +30,15 @@
 
 - Новые события этапа 6 в живом логе (`StationCaptured`, `StationDestroyed`, `StationBuilt`, `SectorCaptured`, `SectorResettled`, `Capitulation`) не наблюдались: прогон 10 с модельного времени не дошёл до первого решения ИИ (`tick 301`; сейв был на тике 1335, следующее решение 1501). Покрыты юнит-тестами и `SimHarness` 50 ч.
 - Новая игра с этапом 6, 1280x720/EN, 300k/600k, MP не проверялись.
+
+## 5. Смоук итерации 013 (после глубокого iceman-аудита, 27.12.2026 17:35)
+
+- Профиль `.test-run` обновлён `prepare-test-profile.ps1` текущей сборкой (326/326 тестов); запуск `D:\steam\steam.exe -applaunch 799600 --rootsavepath ...`.test-run\save --rootcachepath ...`.test-run\cache --no-audio`.
+- Лог: `17:35:24 CONFIG loaded: charge=10s base=5 max=10`, `PATCHES applied=18 failed=0`, `BOOT ok: all required patches applied`.
+- Загрузка сейва v4 (клик «Продолжить»): `17:35:59 STRAT cache bytes=1765538 ms=98.67`, `MODE loaded: schemaVersion=4 seed=18037263601575199713 ...`, `17:36:08 WORLD loaded radius=425000 doodads=65 ships=113 sectors=151`, `STRAT adopt tagged=106 stale=0`, `STRAT cache bytes=1765467 ms=16.96`, `RADAR reset loaded=true tuning ranges=30/45/55/60 mode=O passive=Shift+O`, `MODE player ship=EC80D3B1 playerIndex=0 isLocal=True`. Исключений/ошибок за сессию (`Exception`/`ERROR`/`BLOCKER`/`STRAT error`) - 0. Игра закрыта.
+- Не проверялось в игре: проявление новых правок 013 (динамическая вражда радара после капитуляции, обновление инспектора карты, деньги Observer, отказ неверного `Boost.Hotkey`) - покрыты Core-тестами/кодом; в живом логе проверены только загрузка и проход материалов/радара без ошибок.
+
+## 6. Смоук финальной сборки 013 (27.12.2026 17:49)
+
+- После волны 2 правок (валидация радарных хоткеев, сброс `AsteroidFieldLod`, кламп сводок, GUI): профиль `.test-run` обновлён, запуск `17:49:31 base initializing`, `17:49:31 CONFIG loaded: charge=10s base=5 max=10`, `PATCHES applied=18 failed=0`, `BOOT ok: all required patches applied`.
+- Загрузка сейва v4 (клик «Продолжить»): `17:49:58 MODE loaded: schemaVersion=4 seed=18037263601575199713 ...`, `17:50:07 WORLD loaded radius=425000 doodads=65 ships=113 sectors=151`, `STRAT adopt tagged=106 stale=0`, `STRAT cache bytes=1765467 ms=19.20`; исключений/ошибок за сессию - 0. Игра закрыта.

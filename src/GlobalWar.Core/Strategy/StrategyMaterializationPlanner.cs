@@ -83,6 +83,10 @@ public static class MaterializationPlanner
         for (int i = 0; i < records.Count; i++)
         {
             PlannerRecord r = records[i];
+            if (r == null || r.ShipCount < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(records), "Planner record is null or has negative ShipCount");
+            }
             if (seenKeys.Add(Key(r.Kind, r.Id))) recordsSorted.Add(r);
         }
         recordsSorted.Sort((a, b) => a.Kind != b.Kind ? a.Kind.CompareTo(b.Kind) : a.Id.CompareTo(b.Id));

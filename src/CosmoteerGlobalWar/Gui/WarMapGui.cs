@@ -110,6 +110,13 @@ internal sealed class WarMapGui : DialogBase
     private readonly List<WorldVector2> _routePoints = new List<WorldVector2>();
     private double _lastHeadingLogAt = -10.0;
     private long _lastSeenEventId;
+    private long _strategyHashTick = long.MinValue;
+    private long _strategyHashEventId = long.MinValue;
+    private StrategyState? _strategyHashRef;
+    private int _strategyHashValue;
+    private int _lastSeenStrategyMapHash;
+    private bool _strategyMapHashSeen;
+    private StrategyState? _lastSeenStrategyRef;
     private double _visibilityHashFrameTime = double.NaN;
     private int _visibilityHashFrameValue;
     private readonly Dictionary<string, double> _lastSlowLogAt = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -183,6 +190,7 @@ internal sealed class WarMapGui : DialogBase
         PreloadLabelGlyphs();
         _inspectorDirty = false;
         _lastSeenEventId = GetStrategy()?.LastEventId ?? 0;
+        _strategyMapHashSeen = false;
         RebuildInspector();
         RestoreExistingOrder();
 
@@ -394,6 +402,93 @@ internal sealed class WarMapGui : DialogBase
         return hash;
     }
 
+    /// <summary>Cached per (strategy instance, Tick, LastEventId): avoids hashing all sectors/stations every frame.</summary>
+    private int StrategyMapHashCached(StrategyState? strategy)
+    {
+        if (strategy == null)
+        {
+            return 0;
+        }
+        if (ReferenceEquals(strategy, _strategyHashRef)
+            && strategy.Tick == _strategyHashTick
+            && strategy.LastEventId == _strategyHashEventId)
+        {
+            return _strategyHashValue;
+        }
+        _strategyHashRef = strategy;
+        _strategyHashTick = strategy.Tick;
+        _strategyHashEventId = strategy.LastEventId;
+        _strategyHashValue = StrategyMapHash(strategy);
+        return _strategyHashValue;
+    }
+
+    /// <summary>Rebuilds the stored inspector data for the current selection after a strategy change.</summary>
+    private void RefreshSelectionInfo(WorldModel world)
+    {
+        if (_selected.IsNone)
+        {
+            return;
+        }
+        MapSelectionInfo? info = BuildInfoForHit(world, _selected);
+        if (info == null)
+        {
+            _selected = MapHit.None;
+            _selectionInfo = null;
+            _selectedTitle = "";
+            _inspectorDirty = true;
+            return;
+        }
+        string nextTitle = BuildTitle(info);
+        // Rebuild the inspector only when the selected object actually changed (a battle in another
+        // sector still changes the global strategy hash every second; no scroll reset/alloc churn).
+        if (_selectionInfo != null && _selectedTitle == nextTitle
+            && string.Equals(_selectionInfo.DebugSummary(), info.DebugSummary(), StringComparison.Ordinal)
+            && SameDescription(_selectionInfo.Description, info.Description))
+        {
+            return;
+        }
+        _selectionInfo = info;
+        _selectedTitle = nextTitle;
+        _inspectorDirty = true;
+    }
+
+    /// <summary>Full description equality: DebugSummary only carries the key, not the localized args.</summary>
+    private static bool SameDescription(MapDescription? a, MapDescription? b)
+    {
+        if (a == null && b == null)
+        {
+            return true;
+        }
+        if (a == null || b == null)
+        {
+            return false;
+        }
+        return string.Equals(a.Key, b.Key, StringComparison.Ordinal)
+            && string.Equals(a.SecondKey, b.SecondKey, StringComparison.Ordinal)
+            && SameArgs(a.Args, b.Args)
+            && SameArgs(a.SecondArgs, b.SecondArgs);
+    }
+
+    private static bool SameArgs(string[]? a, string[]? b)
+    {
+        if (a == null && b == null)
+        {
+            return true;
+        }
+        if (a == null || b == null || a.Length != b.Length)
+        {
+            return false;
+        }
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (!string.Equals(a[i], b[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// <summary>
     /// Stage 6 dynamic map state (sector control/owner, station owner/alive): part of the render cache key
     /// so captures, resettlements and capitulation repaint the map on the next frame.
@@ -439,13 +534,23 @@ internal sealed class WarMapGui : DialogBase
             {
                 return;
             }
-            long eventId = GetStrategy()?.LastEventId ?? 0;
+            StrategyState? currentStrategy = GetStrategy();
+            long eventId = currentStrategy?.LastEventId ?? 0;
             if (eventId != _lastSeenEventId)
             {
                 _lastSeenEventId = eventId;
-                // Also refresh an active selection: stage 6 events (sector/station owner changes)
-                // change the inspector data of the selected sector or point.
                 _inspectorDirty = true;
+            }
+            // Rebuild the stored selection info when sector/station ownership or control changes
+            // (battles can shift control without a new event; the cached strategy hash covers both).
+            // A replaced strategy object (load/new game) also refreshes even if the hash collides.
+            int strategyHash = StrategyMapHashCached(currentStrategy);
+            if (!_strategyMapHashSeen || !ReferenceEquals(currentStrategy, _lastSeenStrategyRef) || strategyHash != _lastSeenStrategyMapHash)
+            {
+                _strategyMapHashSeen = true;
+                _lastSeenStrategyRef = currentStrategy;
+                _lastSeenStrategyMapHash = strategyHash;
+                RefreshSelectionInfo(world);
             }
             if (_inspectorDirty)
             {
@@ -1393,7 +1498,7 @@ internal sealed class WarMapGui : DialogBase
                 return;
             }
             int visibilityHash = _visibilityHashFrameTime.Equals(LogicalSeconds()) ? _visibilityHashFrameValue : VisibilityHash(world);
-            int strategyHash = StrategyMapHash(GetStrategy());
+            int strategyHash = StrategyMapHashCached(GetStrategy());
             var key = new CacheKey(
                 uiScreenRect.X, uiScreenRect.Y, uiScreenRect.Width, uiScreenRect.Height,
                 camera.CenterX, camera.CenterY, camera.Zoom, camera.ViewportWidth, camera.ViewportHeight,

@@ -679,6 +679,15 @@ public static class StrategySim
             {
                 continue;
             }
+            // One unit can be in contact with several enemies in the same tick. The cooldown was
+            // checked before collecting pairs, so re-check it now: after its first battle a unit's
+            // NextBattleTick moves into the future and stale pairs must be skipped (no double fight).
+            long nextA = a.IsFleet ? a.Fleet!.NextBattleTick : a.Convoy!.NextBattleTick;
+            long nextB = b.IsFleet ? b.Fleet!.NextBattleTick : b.Convoy!.NextBattleTick;
+            if (tick < nextA || tick < nextB)
+            {
+                continue;
+            }
             WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
             long nextBattle = tick + StrategyConstants.BattleCooldownTicks;
             if (AutoBattle.RawStrength(shipsA) <= 0f || AutoBattle.RawStrength(shipsB) <= 0f)
@@ -857,10 +866,14 @@ public static class StrategySim
             FleetRecord fleet = state.Fleets[i];
             if (fleet.HomeStationId == station.Id && fleet.FactionId == ownerFaction)
             {
-                fleet.HomeStationId = NearestLiving(living, fleet.Position, excludeId: 0).Id;
-                if (fleet.State == FleetState.Retreat)
+                StationRecord? nextHome = NearestLiving(living, fleet.Position, excludeId: 0);
+                if (nextHome != null)
                 {
-                    fleet.TargetPosition = NearestLiving(living, fleet.Position, excludeId: 0).Position;
+                    fleet.HomeStationId = nextHome.Id;
+                    if (fleet.State == FleetState.Retreat)
+                    {
+                        fleet.TargetPosition = nextHome.Position;
+                    }
                 }
             }
         }
@@ -871,11 +884,23 @@ public static class StrategySim
             // to a living station of the station's owner.
             if (convoy.FromStationId == station.Id)
             {
-                convoy.FromStationId = NearestLiving(living, convoy.Position, excludeId: 0).Id;
+                // Symmetric to the To retarget: never move From onto the current To endpoint.
+                StationRecord? nextFrom = NearestLiving(living, convoy.Position, excludeId: convoy.ToStationId);
+                if (nextFrom != null)
+                {
+                    convoy.FromStationId = nextFrom.Id;
+                }
             }
             if (convoy.ToStationId == station.Id)
             {
-                convoy.ToStationId = NearestLiving(living, convoy.Position, excludeId: convoy.FromStationId).Id;
+                // Never collapse an endpoint onto the other endpoint (From == To loops forever when
+                // it was the owner's only other station): keep the destroyed/foreign reference so
+                // the convoy pauses until another station of that faction exists.
+                StationRecord? nextTo = NearestLiving(living, convoy.Position, excludeId: convoy.FromStationId);
+                if (nextTo != null)
+                {
+                    convoy.ToStationId = nextTo.Id;
+                }
             }
         }
     }
@@ -897,7 +922,7 @@ public static class StrategySim
         RetargetStationReferences(state, station, owner);
     }
 
-    private static StationRecord NearestLiving(List<StationRecord> living, WorldVector2 pos, int excludeId)
+    private static StationRecord? NearestLiving(List<StationRecord> living, WorldVector2 pos, int excludeId)
     {
         StationRecord? best = null;
         float bestDist = float.MaxValue;
@@ -912,7 +937,7 @@ public static class StrategySim
                 bestDist = dist;
             }
         }
-        return best ?? living[0];
+        return best;
     }
 
     /// <summary>O-9: player helps/attacks a faction - shared reputation and sector control change together.</summary>

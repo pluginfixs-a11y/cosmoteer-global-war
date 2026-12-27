@@ -716,8 +716,12 @@ public static class GlobalWarStateMigrations
             {
                 ws.ControlByFaction.TryGetValue(FactionModel.CoalitionA, out float a);
                 ws.ControlByFaction.TryGetValue(FactionModel.CoalitionB, out float b);
-                sector.ControlA = Math.Clamp(a * 100f, 0f, 100f);
-                sector.ControlB = Math.Clamp(b * 100f, 0f, 100f);
+                // Corrupted world data (NaN/Infinity/negative) backfills as no control instead of
+                // poisoning the sector and failing validation on load.
+                float a100 = float.IsNaN(a) || float.IsInfinity(a) ? 0f : Math.Clamp(a * 100f, 0f, 100f);
+                float b100 = float.IsNaN(b) || float.IsInfinity(b) ? 0f : Math.Clamp(b * 100f, 0f, 100f);
+                sector.ControlA = a100;
+                sector.ControlB = b100;
                 float sum = sector.ControlA + sector.ControlB;
                 if (sum > 100f && sum > 0f)
                 {

@@ -100,14 +100,17 @@ public static class StrategyProtocol
 /// </summary>
 public static class StrategyAuthority
 {
+    /// <summary>Upper bound of delta operations in one message (guards deserialization/apply against hostile payloads).</summary>
+    public const int MaxDeltaOps = 4096;
+
     public static bool CanApply(bool localIsHost, StrategyMessageType type, out StrategyRejectReason reason)
     {
-        reason = StrategyRejectReason.NotHost;
         if (localIsHost)
         {
             // Host applies only client acknowledgements/rejections of its own messages.
             if (type == StrategyMessageType.Ack || type == StrategyMessageType.Reject)
             {
+                reason = default;
                 return true;
             }
             reason = StrategyRejectReason.NotHost;
@@ -116,6 +119,7 @@ public static class StrategyAuthority
         // Client applies only host-produced snapshot/delta.
         if (type == StrategyMessageType.Snapshot || type == StrategyMessageType.Delta)
         {
+            reason = default;
             return true;
         }
         reason = StrategyRejectReason.InvalidPayload;
@@ -127,6 +131,10 @@ public static class StrategyAuthority
         if (delta == null)
         {
             return new StrategyReject { Seq = -1, Reason = StrategyRejectReason.InvalidPayload, Detail = "delta is null" };
+        }
+        if (delta.Tick < 0 || delta.Seq < 0 || delta.BaseSeq < 0)
+        {
+            return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "negative tick or seq" };
         }
         if (delta.Seq <= lastAckedSeq)
         {
@@ -140,12 +148,24 @@ public static class StrategyAuthority
         {
             return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "ops is null" };
         }
+        if (delta.Ops.Count > MaxDeltaOps)
+        {
+            return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "too many ops" };
+        }
         for (int i = 0; i < delta.Ops.Count; i++)
         {
             StrategyDeltaOp? op = delta.Ops[i];
             if (op == null)
             {
                 return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "op is null" };
+            }
+            if (!Enum.IsDefined(op.Op) || !Enum.IsDefined(op.EntityKind))
+            {
+                return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "undefined op enum" };
+            }
+            if (op.Id < 0)
+            {
+                return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "negative op id" };
             }
             if (string.IsNullOrEmpty(op.Json) && op.Op != StrategyDeltaOpKind.Remove)
             {

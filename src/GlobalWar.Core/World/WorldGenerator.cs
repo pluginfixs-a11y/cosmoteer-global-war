@@ -738,6 +738,10 @@ public static class WorldGenerator
         for (int i = 0; i < model.CelestialBodies.Count; i++)
         {
             CelestialBody body = model.CelestialBodies[i];
+            if (body.Id <= 0)
+            {
+                errors.Add("celestial has non-positive id " + body.Id);
+            }
             if (!bodyIds.Add(body.Id))
             {
                 errors.Add("duplicate celestial id " + body.Id);
@@ -828,6 +832,10 @@ public static class WorldGenerator
         for (int i = 0; i < model.AsteroidFields.Count; i++)
         {
             AsteroidFieldRecord f = model.AsteroidFields[i];
+            if (f.Id <= 0)
+            {
+                errors.Add("asteroid field has non-positive id " + f.Id);
+            }
             if (!fieldIds.Add(f.Id))
             {
                 errors.Add("duplicate asteroid field id " + f.Id);
@@ -894,6 +902,10 @@ public static class WorldGenerator
         for (int i = 0; i < model.StrategicPoints.Count; i++)
         {
             StrategicPoint p = model.StrategicPoints[i];
+            if (p.Id <= 0)
+            {
+                errors.Add("strategic point has non-positive id " + p.Id);
+            }
             if (!pointIds.Add(p.Id))
             {
                 errors.Add("duplicate strategic point id " + p.Id);
@@ -986,6 +998,7 @@ public static class WorldGenerator
         for (int i = 0; i < model.TunnelCandidates.Count; i++)
         {
             TunnelPair t = model.TunnelCandidates[i];
+            if (t.Id <= 0) errors.Add("tunnel pair has non-positive id " + t.Id);
             if (!tunnelIds.Add(t.Id)) errors.Add("duplicate tunnel pair id " + t.Id);
             if (t.AId == t.BId) errors.Add("tunnel pair " + t.Id + " has equal endpoints");
             if (!tunnelEnds.Add(t.AId) || !tunnelEnds.Add(t.BId)) errors.Add("tunnel pair " + t.Id + " reuses an endpoint");
@@ -993,10 +1006,15 @@ public static class WorldGenerator
             StrategicPoint? b = model.StrategicPoints.FirstOrDefault(p => p.Id == t.BId);
             if (a == null) errors.Add("tunnel pair " + t.Id + " endpoint A missing: " + t.AId);
             if (b == null) errors.Add("tunnel pair " + t.Id + " endpoint B missing: " + t.BId);
-            if (a != null && a.Position.DistanceTo(t.A) > 1f) errors.Add("tunnel pair " + t.Id + " A position mismatch");
-            if (b != null && b.Position.DistanceTo(t.B) > 1f) errors.Add("tunnel pair " + t.Id + " B position mismatch");
-            if (t.A.Length < minTunnelEnd || t.A.Length > maxTunnelEnd) errors.Add("tunnel pair " + t.Id + " endpoint A outside [0.2R..0.8R]");
-            if (t.B.Length < minTunnelEnd || t.B.Length > maxTunnelEnd) errors.Add("tunnel pair " + t.Id + " endpoint B outside [0.2R..0.8R]");
+            if (a != null && a.Kind != StrategicPointKind.Hub && a.Kind != StrategicPointKind.Station) errors.Add("tunnel pair " + t.Id + " endpoint A must be hub or station");
+            if (b != null && b.Kind != StrategicPointKind.Hub && b.Kind != StrategicPointKind.Station) errors.Add("tunnel pair " + t.Id + " endpoint B must be hub or station");
+            // NaN/Infinity would make every range/DistanceTo comparison false and silently pass validation.
+            if (!float.IsFinite(t.A.X) || !float.IsFinite(t.A.Y)) errors.Add("tunnel pair " + t.Id + " endpoint A is not finite");
+            if (!float.IsFinite(t.B.X) || !float.IsFinite(t.B.Y)) errors.Add("tunnel pair " + t.Id + " endpoint B is not finite");
+            if (a != null && !(a.Position.DistanceTo(t.A) <= 1f)) errors.Add("tunnel pair " + t.Id + " A position mismatch");
+            if (b != null && !(b.Position.DistanceTo(t.B) <= 1f)) errors.Add("tunnel pair " + t.Id + " B position mismatch");
+            if (!(t.A.Length >= minTunnelEnd) || !(t.A.Length <= maxTunnelEnd)) errors.Add("tunnel pair " + t.Id + " endpoint A outside [0.2R..0.8R]");
+            if (!(t.B.Length >= minTunnelEnd) || !(t.B.Length <= maxTunnelEnd)) errors.Add("tunnel pair " + t.Id + " endpoint B outside [0.2R..0.8R]");
         }
 
         // Hex sectors.
@@ -1037,6 +1055,18 @@ public static class WorldGenerator
                     if (!Enum.IsDefined(typeof(SectorVisibility), sector.PlayerVisibility))
                     {
                         errors.Add("sector " + sector.Q + "," + sector.R + " has invalid visibility");
+                    }
+                    if (!float.IsFinite(sector.CenterX) || !float.IsFinite(sector.CenterY))
+                    {
+                        errors.Add("sector " + sector.Q + "," + sector.R + " center is not finite");
+                    }
+                    else
+                    {
+                        WorldVector2 expectedCenter = HexSectors.HexToWorldCenter(new HexCoord(sector.Q, sector.R), sectorHexRadius);
+                        if (!(new WorldVector2(sector.CenterX, sector.CenterY).DistanceTo(expectedCenter) <= 2f))
+                        {
+                            errors.Add("sector " + sector.Q + "," + sector.R + " center does not match its hex");
+                        }
                     }
                     float sum = 0f;
                     foreach (KeyValuePair<int, float> pair in sector.ControlByFaction)

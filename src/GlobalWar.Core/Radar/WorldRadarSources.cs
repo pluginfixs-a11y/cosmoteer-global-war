@@ -58,7 +58,7 @@ public static class WorldRadarSources
                     Position = record.Position,
                     RangeMeters = tower ? t.TowerRangeMeters : t.StationRangeMeters,
                     Kind = tower ? RadarTargetKind.Tower : RadarTargetKind.Station,
-                    IsAlive = record.Health > 0f
+                    IsAlive = record.DestroyedAtTick <= 0 && record.Health > 0f
                 });
             }
         }

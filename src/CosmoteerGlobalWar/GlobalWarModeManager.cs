@@ -400,6 +400,19 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             // Money is owned by the game (PlayerState.Money); reputation is a mod profile field with
             // no vanilla source yet, so it is only cached for the background save header.
             PlayerState playerState = Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true);
+            if (State.PlayMode == GlobalWarPlayMode.Observer)
+            {
+                // Observer mode owns no ship and must keep money zero for the whole session, not only
+                // at new game/load: anything that changes PlayerState.Money must not leak into the save.
+                if (playerState.Money != 0)
+                {
+                    playerState.Money = 0;
+                }
+                State.Profile.Money = 0;
+                _cachedMoney = 0;
+                _cachedReputation = State.Profile.Reputation;
+                return;
+            }
             State.Profile.Money = playerState.Money;
             _cachedMoney = State.Profile.Money;
             _cachedReputation = State.Profile.Reputation;
