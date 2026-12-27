@@ -140,7 +140,10 @@ internal sealed class StrategyRuntime
         _commandTargets.Clear();
         _matJob = null;
         _dematJob = null;
-        _saveTask = null;
+        lock (_saveLock)
+        {
+            _saveTask = null;
+        }
         _anchors.Clear();
         _ctx = null;
         _observerAnchorDeband = null;
@@ -343,7 +346,10 @@ internal sealed class StrategyRuntime
             ModEntry.Log("STRAT cache error: " + ex.GetType().Name + ": " + ex.Message);
             throw;
         }
-        _cachedStateJson = serialized;
+        lock (_saveLock)
+        {
+            _cachedStateJson = serialized;
+        }
         double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         ModEntry.Log("STRAT cache bytes=" + _cachedStateJson.Length.ToString(CultureInfo.InvariantCulture)
             + " ms=" + ms.ToString("0.00", CultureInfo.InvariantCulture));
@@ -411,11 +417,14 @@ internal sealed class StrategyRuntime
         }
         if (task == null)
         {
-            if (string.IsNullOrEmpty(_cachedStateJson))
+            lock (_saveLock)
             {
-                throw new InvalidOperationException("No prepared strategy save cache");
+                if (string.IsNullOrEmpty(_cachedStateJson))
+                {
+                    throw new InvalidOperationException("No prepared strategy save cache");
+                }
+                return _cachedStateJson;
             }
-            return _cachedStateJson;
         }
         try
         {
@@ -1517,7 +1526,9 @@ internal sealed class StrategyRuntime
         {
             Kind = kind,
             Id = recordId,
-            Ships = ships,
+            // h1 major: snapshot the ship list; NotifyShipsLost mutates the live unit list between
+            // frames and would shift indices / make the job commit lost records as pinned.
+            Ships = new List<ShipRecord>(ships),
             Fleet = fleetRec,
             Convoy = convoyRec,
             BasePos = basePos,
@@ -1631,10 +1642,24 @@ internal sealed class StrategyRuntime
 
     private void CommitMaterializeJob(GameRoot game, StrategyState strategy, MaterializeJob job)
     {
+        List<ShipRecord>? currentUnitShips = FindRecordShips(strategy, job.Kind, job.Id);
         for (int i = 0; i < job.Spawned.Count; i++)
         {
             ShipRecord rec = job.Spawned[i].Record;
             Ship ship = job.Spawned[i].Ship;
+            if (currentUnitShips == null || !currentUnitShips.Contains(rec))
+            {
+                // h1 major: the record was lost while the job was in flight; never bind it as pinned.
+                try
+                {
+                    if (ship.ExistsInSim(game.Sim)) game.Sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+                }
+                catch (Exception ex)
+                {
+                    ModEntry.LogOnce("STRAT materialize orphan cleanup error: " + ex.GetType().Name + ": " + ex.Message);
+                }
+                continue;
+            }
             if (job.Spawned[i].Blueprint)
             {
                 StrategyAdapter.CaptureSummary(ship, rec);
@@ -1822,7 +1847,8 @@ internal sealed class StrategyRuntime
         {
             Kind = kind,
             Id = recordId,
-            Ships = ships,
+            // h1 major: stable snapshot so a concurrent NotifyShipsLost on the live unit cannot shift indices.
+            Ships = new List<ShipRecord>(ships),
             MaxR = maxR,
             Now = now,
             StartedTs = System.Diagnostics.Stopwatch.GetTimestamp()
@@ -1854,10 +1880,15 @@ internal sealed class StrategyRuntime
         long dematKey = MaterializationPlanner.Key(job.Kind, job.Id);
         long frameStart = System.Diagnostics.Stopwatch.GetTimestamp();
         int frameProcessed = 0;
+        List<ShipRecord>? liveUnitShips = FindRecordShips(strategy, job.Kind, job.Id);
         while (job.NextIndex < job.Ships.Count)
         {
             ShipRecord record = job.Ships[job.NextIndex];
             job.NextIndex++;
+            if (liveUnitShips == null || !liveUnitShips.Contains(record))
+            {
+                continue; // record lost while the job was in flight
+            }
             if (!_shipsByRecordId.TryGetValue(record.Id, out Ship? ship) || ship == null)
             {
                 continue;
@@ -1865,7 +1896,8 @@ internal sealed class StrategyRuntime
             try
             {
                 // H6-3: boost is not serialized; a forced snapshot cancel restores shields first.
-                BoostManager.PrepareForSnapshot(ship, job.Now);
+                double dematNow = game.Sim != null ? game.Sim.LogicalTime.Seconds : job.Now;
+                BoostManager.PrepareForSnapshot(ship, dematNow);
                 string encodedBytes = StrategyAdapter.EncodeShipState(ship, out int rawBytes);
                 job.Encoded.Add((record, ship, encodedBytes, rawBytes));
                 frameProcessed++;

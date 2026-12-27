@@ -2,7 +2,7 @@
 
 Волна новых багхантеров по диффу 015 (6 `opencode-go/hy4-flash` + 6 `opencode-go/iceman-contributor-free`); все read-only, правили только свои отчёты.
 
-- h1-runtime-save.md — runtime/материализация/сейв (отчёт в работе/не поступил к коммиту; находки по runtime вошли через ревью deepseek и drift-check, см. audit.md «Итерация 015»).
+- h1-runtime-save.md — runtime/материализация/сейв: 1 major (job держал живые списки Ships и мог закоммитить потерянную запись/съехавшие индексы), 2 minor, 1 nit — major и minor починены (снимок списков в job, проверка записи при commit, текущее время сима для boost-снимка, lock вокруг `_saveTask`/`_cachedStateJson`).
 - h2-core-battle-ai.md — Core бой/ИИ: 3 major (RealBattleTracker вайп/атрибуция, MoveTowardPinned допуск станции), 1 medium, 2 minor — major/medium починены.
 - h3-world-lod.md — мир/LOD: 1 major (giant вытеснялся обычными), 2 medium, 3 low — major починен (giant первым проходом), medium/low в отчёт.
 - h4-radar.md — радар/СПО: blocker/major нет, 3 minor — инвалидация при ремонте починена.
