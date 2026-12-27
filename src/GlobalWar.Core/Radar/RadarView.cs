@@ -17,30 +17,59 @@ public static class RadarView
         return tuning.BearingLineAlpha * Math.Clamp(contact.Progress / Math.Max(0.01f, tuning.DetectSeconds), 0.15f, 1f);
     }
 
-    /// <summary>Jitter (degrees) grows for noisy/decaying contacts; GUI wobbles marker by this.</summary>
-    public static float ContactJitterDegrees(RadarContact contact, RadarTuning tuning, double time)
-    {
-        if (contact == null) throw new ArgumentNullException(nameof(contact));
-        float baseError = contact.State == ContactState.Tracked ? contact.SnapshotBearingErrorDeg : tuning.BearingErrorDegrees / Math.Max(0.05f, contact.Quality + 0.05f);
-        float wave = 0.5f + 0.5f * MathF.Sin((float)(time * 2.1) + contact.NoisePhase);
-        return MathF.Min(12f, baseError + wave * (1f - Math.Clamp(contact.Quality, 0f, 1f)) * 4f);
-    }
-
     public static bool IsVisibleOnPanel(RadarContact contact)
     {
         return contact != null && contact.Detected && contact.Revealed && !contact.IsAlly;
     }
 
-    /// <summary>Project a contact into panel circle coordinates: +X right, +Y down (0..1 radius of circle).</summary>
-    public static (float X, float Y) PanelPosition(RadarContact contact, float maxRangeMeters, float centerX, float centerY, float circleRadiusPx, RadarTuning tuning, double time, float ownHeadingDegrees = 0f)
+    /// <summary>Project a world bearing/range into panel circle coordinates (+X right, +Y down; nose up = -90).</summary>
+    public static (float X, float Y) PanelPositionFromPolar(float bearingDegrees, float rangeMeters, float maxRangeMeters, float centerX, float centerY, float circleRadiusPx, float ownHeadingDegrees)
     {
-        if (contact == null) throw new ArgumentNullException(nameof(contact));
-        float bearing = RadarGeometry.NormalizeDegrees(contact.BearingDegrees - ownHeadingDegrees + ContactJitterDegrees(contact, tuning, time));
+        float bearing = RadarGeometry.NormalizeDegrees(bearingDegrees - ownHeadingDegrees);
         float radians = bearing * (MathF.PI / 180f);
-        float range = maxRangeMeters > 0f ? Math.Clamp(contact.RangeMeters / maxRangeMeters, 0f, 1f) : 1f;
+        float range = maxRangeMeters > 0f ? Math.Clamp(rangeMeters / maxRangeMeters, 0f, 1f) : 1f;
         float x = centerX + MathF.Cos(radians) * range * circleRadiusPx;
         float y = centerY + MathF.Sin(radians) * range * circleRadiusPx;
         return (x, y);
+    }
+
+    /// <summary>Project a contact into panel circle coordinates using its snapshot polar values (no per-frame jitter).</summary>
+    public static (float X, float Y) PanelPosition(RadarContact contact, float maxRangeMeters, float centerX, float centerY, float circleRadiusPx, RadarTuning tuning, double time, float ownHeadingDegrees = 0f)
+    {
+        if (contact == null) throw new ArgumentNullException(nameof(contact));
+        return PanelPositionFromPolar(contact.BearingDegrees, contact.RangeMeters, maxRangeMeters, centerX, centerY, circleRadiusPx, ownHeadingDegrees);
+    }
+
+    /// <summary>
+    /// World position of a tracked contact in meters: the noisy snapshot point dead-reckoned by the
+    /// target velocity at snapshot time, smoothly blended from the previous snapshot path.
+    /// Stays fixed in space (does not follow the observer); false when no snapshot exists yet.
+    /// </summary>
+    public static bool ContactWorldPosition(RadarContact contact, double time, RadarTuning tuning, out float x, out float y)
+    {
+        if (contact == null) throw new ArgumentNullException(nameof(contact));
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        x = 0f;
+        y = 0f;
+        if (!contact.HasSnapshotPosition) return false;
+        double t = double.IsNaN(time) || double.IsInfinity(time)
+            ? contact.SnapshotTime
+            : Math.Max(time, contact.SnapshotTime);
+        double newAge = Math.Clamp(t - contact.SnapshotTime, 0.0, tuning.DeadReckonMaxSeconds);
+        double nx = contact.SnapshotWorldX + contact.SnapshotVelocityX * newAge;
+        double ny = contact.SnapshotWorldY + contact.SnapshotVelocityY * newAge;
+        double prevTime = contact.PrevSnapshotTime;
+        double oldAge = double.IsNaN(prevTime) || double.IsInfinity(prevTime)
+            ? 0.0
+            : Math.Clamp(t - prevTime, 0.0, tuning.DeadReckonMaxSeconds);
+        double ox = contact.PrevSnapshotWorldX + contact.PrevSnapshotVelocityX * oldAge;
+        double oy = contact.PrevSnapshotWorldY + contact.PrevSnapshotVelocityY * oldAge;
+        double blend = tuning.SnapshotBlendSeconds;
+        double u = blend <= 1e-4 ? 1.0 : Math.Clamp((t - contact.SnapshotTime) / blend, 0.0, 1.0);
+        double s = u * u * (3.0 - 2.0 * u);
+        x = (float)(ox + (nx - ox) * s);
+        y = (float)(oy + (ny - oy) * s);
+        return !(float.IsNaN(x) || float.IsNaN(y) || float.IsInfinity(x) || float.IsInfinity(y));
     }
 
     public static string FormatDistance(float meters, string kmUnit = "km")
@@ -101,6 +130,7 @@ public static class RadarView
     public static string? CardTitleKey(RadarContact contact)
     {
         if (contact == null) return null;
+        if (contact.Kind == RadarTargetKind.Wreck) return "GlobalWar/Radar/TitleWreck";
         if (!contact.Classified)
         {
             return "GlobalWar/Radar/TitleUnknown";

@@ -87,7 +87,7 @@ public sealed class RadarSystem
                 break;
             }
         }
-        if (best == null || !best.IsAlive)
+        if (best == null || !best.IsAlive || best.Kind == RadarTargetKind.Wreck)
         {
             observer.HasBestShip = false;
             observer.Contacts.Clear();
@@ -116,6 +116,7 @@ public sealed class RadarSystem
         {
             RadarEntity source = entities[s];
             if (source == null || !source.IsAlive || !source.IsObserverOwn) continue;
+            if (source.Kind == RadarTargetKind.Wreck) continue;
             if (!source.IsStation && !source.Active) continue;
             if (!source.IsStation && source.RadarBlocks <= 0 && source.Key != best.Key) continue;
             RadarProfile sp = RadarGeometry.Profile(source, t);
@@ -167,14 +168,20 @@ public sealed class RadarSystem
             moved.TargetKey = newKey;
             moved.Kind = newTarget.Kind;
             moved.FactionId = newTarget.FactionId;
-            if (moved.Classified)
+            if (newTarget.Kind == RadarTargetKind.Wreck)
+            {
+                moved.Identity = RadarIdentity.Neutral;
+                moved.Name = "";
+                moved.ClassLabel = "Wreck";
+            }
+            else
             {
                 moved.Identity = RadarGeometry.IdentityFor(observer.FactionId, moved.FactionId);
                 moved.Name = newTarget.Name;
-                moved.ShipCount = newTarget.ShipCount;
-                moved.PartCountEstimate = newTarget.PartCount;
                 moved.ClassLabel = newTarget.ClassName;
             }
+            moved.ShipCount = newTarget.ShipCount;
+            moved.PartCountEstimate = newTarget.PartCount;
             observer.Contacts[newKey] = moved;
         }
 
@@ -184,6 +191,15 @@ public sealed class RadarSystem
         foreach (KeyValuePair<string, RadarContact> kv in observer.Contacts)
         {
             RadarContact c = kv.Value;
+            RadarEntity? target = FindEntity(entities, c.TargetKey);
+            // Destroyed/removed targets disappear from radar immediately instead of lingering as
+            // threats for DecaySeconds. (Record->ship migration above already moved such contacts.)
+            if (target == null || !target.IsAlive)
+            {
+                remove.Add(c.TargetKey);
+                continue;
+            }
+            SyncContactTarget(c, target, observer.FactionId);
             if (lit.TryGetValue(c.TargetKey, out Illumination info))
             {
                 c.Progress += dt * info.Clarity;
@@ -213,21 +229,8 @@ public sealed class RadarSystem
             if (c.State == ContactState.Tracked && c.ClassifyProgress >= t.ClassifySeconds)
             {
                 c.Classified = true;
-                c.Identity = RadarGeometry.IdentityFor(observer.FactionId, c.FactionId);
             }
-            if (c.Classified)
-            {
-                // Identification appears as soon as classification completes; position/range/speed
-                // refresh separately on beam crossings (once per 6 s).
-                RadarEntity? classifiedTarget = FindEntity(entities, c.TargetKey);
-                if (classifiedTarget != null)
-                {
-                    c.Name = classifiedTarget.Name;
-                    c.ShipCount = classifiedTarget.ShipCount;
-                    c.PartCountEstimate = classifiedTarget.PartCount;
-                    c.ClassLabel = classifiedTarget.ClassName;
-                }
-            }
+            SyncContactTarget(c, target, observer.FactionId);
             c.Quality = Math.Clamp(c.Progress / t.TrackSeconds, 0f, 1f);
         }
         for (int i = 0; i < remove.Count; i++)
@@ -248,6 +251,7 @@ public sealed class RadarSystem
             c.Progress = Math.Min(t.TrackSeconds * 0.5f, dt * kv.Value.Clarity);
             c.ClassifyProgress = 0f;
             c.State = c.Progress >= t.TrackSeconds ? ContactState.Tracked : ContactState.BearingOnly;
+            c.Detected = c.Progress >= t.DetectSeconds;
             observer.Contacts[key] = c;
         }
 
@@ -256,7 +260,7 @@ public sealed class RadarSystem
         {
             RadarContact c = kv.Value;
             RadarEntity? target = FindEntity(entities, c.TargetKey);
-            if (target == null) continue;
+            if (target == null || !target.IsAlive) continue;
             float bearing = RadarGeometry.AngleDegrees(best.Position, target.Position);
             // A zero-dt step (pause or a paused mode/passive toggle) must not count as a beam crossing:
             // prevSweep == sweep there, and an exact bearing == sweep would fake a reveal/snapshot.
@@ -283,6 +287,30 @@ public sealed class RadarSystem
 
         // RWR + enemy tracking/locks.
         UpdateRwr(observer, entities, best, t, dt, inNebula);
+    }
+
+    /// <summary>Keep an existing contact in sync with the live entity (kind/faction/identity/labels).</summary>
+    private static void SyncContactTarget(RadarContact c, RadarEntity target, int observerFaction)
+    {
+        c.Kind = target.Kind;
+        c.FactionId = target.FactionId;
+        if (target.Kind == RadarTargetKind.Wreck)
+        {
+            c.Identity = RadarIdentity.Neutral;
+            c.Name = "";
+            c.ClassLabel = "Wreck";
+            c.ShipCount = 1;
+            c.PartCountEstimate = target.PartCount;
+            return;
+        }
+        if (c.Classified)
+        {
+            c.Identity = RadarGeometry.IdentityFor(observerFaction, c.FactionId);
+            c.Name = target.Name;
+            c.ShipCount = target.ShipCount;
+            c.PartCountEstimate = target.PartCount;
+            c.ClassLabel = target.ClassName;
+        }
     }
 
     private static RadarEntity? FindEntity(List<RadarEntity> entities, string key)
@@ -332,7 +360,33 @@ public sealed class RadarSystem
         c.SnapshotBearingErrorDeg = MathF.Abs(bearingErr);
         c.SnapshotRangeErrorMeters = trueRange * MathF.Abs(rangeFactor - 1f);
         c.SnapshotSpeedError = trueSpeed * MathF.Abs(speedFactor - 1f) + 5f;
-        c.LastSnapshotTime = (float)time;
+        // Noisy snapshot point in world meters: fixed in space until the next snapshot, dead-reckoned
+        // by the target velocity and smoothly blended from the previous snapshot path in RadarView.
+        float rad = c.BearingDegrees * (MathF.PI / 180f);
+        float newWorldX = observerPos.X + MathF.Cos(rad) * c.RangeMeters;
+        float newWorldY = observerPos.Y + MathF.Sin(rad) * c.RangeMeters;
+        if (c.HasSnapshotPosition)
+        {
+            c.PrevSnapshotWorldX = c.SnapshotWorldX;
+            c.PrevSnapshotWorldY = c.SnapshotWorldY;
+            c.PrevSnapshotVelocityX = c.SnapshotVelocityX;
+            c.PrevSnapshotVelocityY = c.SnapshotVelocityY;
+            c.PrevSnapshotTime = c.SnapshotTime;
+        }
+        else
+        {
+            c.PrevSnapshotWorldX = newWorldX;
+            c.PrevSnapshotWorldY = newWorldY;
+            c.PrevSnapshotVelocityX = target.Velocity.X;
+            c.PrevSnapshotVelocityY = target.Velocity.Y;
+            c.PrevSnapshotTime = (float)time;
+        }
+        c.SnapshotWorldX = newWorldX;
+        c.SnapshotWorldY = newWorldY;
+        c.SnapshotVelocityX = target.Velocity.X;
+        c.SnapshotVelocityY = target.Velocity.Y;
+        c.SnapshotTime = (float)time;
+        c.HasSnapshotPosition = true;
         if (c.State == ContactState.Tracked && c.Classified)
         {
             c.Name = target.Name;
@@ -351,7 +405,7 @@ public sealed class RadarSystem
             RadarLock l = observer.Locks[i];
             bool valid = false;
             RadarEntity? target = null;
-            if (observer.BestActive && observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out RadarContact? c) && c.State == ContactState.Tracked && c.Classified && c.Identity == RadarIdentity.Enemy)
+            if (observer.BestActive && observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out RadarContact? c) && c.Kind != RadarTargetKind.Wreck && c.State == ContactState.Tracked && c.Classified && c.Identity == RadarIdentity.Enemy)
             {
                 target = FindEntity(entities, l.TargetKey);
                 if (target != null && target.IsAlive)
@@ -405,7 +459,7 @@ public sealed class RadarSystem
             reason = "passive";
             return false;
         }
-        if (!observer.Contacts.TryGetValue(targetKey, out RadarContact? c) || c.State != ContactState.Tracked || !c.Classified || c.Identity != RadarIdentity.Enemy)
+        if (!observer.Contacts.TryGetValue(targetKey, out RadarContact? c) || c.Kind == RadarTargetKind.Wreck || c.State != ContactState.Tracked || !c.Classified || c.Identity != RadarIdentity.Enemy)
         {
             reason = "not_tracked_enemy";
             return false;
@@ -423,11 +477,14 @@ public sealed class RadarSystem
     private void UpdateRwr(RadarObserver observer, List<RadarEntity> entities, RadarEntity best, RadarTuning t, float dt, Func<WorldVector2, bool> inNebula)
     {
         observer.Rwr.Clear();
-        if (best.IsStation || best.RadarBlocks <= 0)
+        if (best.IsStation)
         {
             observer.EnemyTracks.Clear();
             return;
         }
+        // Owner 27.12.2026: RWR seemed completely dead on a cabin-only starter ship (Model-S, 0 radar
+        // blocks). A passive RWR receiver does not need an emitting radar block, so cabin ships also
+        // receive bursts. Emitting enemy cabin radars (5 km circle) are handled below without locks.
         HashSet<string> activeKeys = _activeRwrKeys;
         activeKeys.Clear();
         List<RadarRwrBurst> bursts = _bursts;
@@ -436,8 +493,11 @@ public sealed class RadarSystem
         {
             RadarEntity enemy = entities[i];
             if (enemy == null || !enemy.IsAlive) continue;
+            if (enemy.Kind == RadarTargetKind.Wreck) continue;
             if (!RadarGeometry.IsHostile(observer.FactionId, enemy.FactionId)) continue;
-            if (!enemy.IsStation && (!enemy.Active || enemy.RadarBlocks <= 0)) continue;
+            // Any active enemy radar emits, including the default 5 km cabin radar (0 blocks): it can
+            // illuminate/detect but cannot lock (no radar slots below).
+            if (!enemy.IsStation && !enemy.Active) continue;
             if (enemy.Key == best.Key) continue;
             RadarProfile ep = RadarGeometry.Profile(enemy, t);
             bool neb = inNebula(best.Position) || inNebula(enemy.Position);
@@ -465,7 +525,8 @@ public sealed class RadarSystem
             }
             if (entry.TrackProgress >= t.TrackSeconds + t.LockStartDelaySeconds && illuminates)
             {
-                int slots = ep.IsStation ? 1 : Math.Max(1, ep.Blocks);
+                // 1 radar block = 1 lock; cabin (0 blocks) and passive units cannot lock.
+                int slots = ep.IsStation ? 1 : Math.Max(0, ep.Blocks);
                 if (slots >= 1)
                 {
                     entry.LockProgress = MathF.Min(1f, entry.LockProgress + dt * clarity / t.LockSeconds);
@@ -492,8 +553,7 @@ public sealed class RadarSystem
                 });
             }
         }
-        // Prune stale enemy tracks.
-        if (observer.EnemyTracks.Count > activeKeys.Count)
+        // Prune stale enemy tracks unconditionally (equal key counts used to keep dead-enemy tracks).
         {
             List<string> stale = _staleTracks;
             stale.Clear();

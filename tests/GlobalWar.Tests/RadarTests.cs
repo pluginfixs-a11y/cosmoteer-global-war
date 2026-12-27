@@ -179,7 +179,7 @@ public class RadarTests
     }
 
     [Fact]
-    public void Cabin_HasFiveKmCircle_NoRwr()
+    public void Cabin_HasFiveKmCircle_ReceivesRwr()
     {
         var t = new RadarTuning();
         var cabin = new RadarEntity { RadarBlocks = 0, Mode = RadarMode.Cone };
@@ -199,7 +199,9 @@ public class RadarTests
         Run(sys, obs, entities, ref time, 0.5f, 3.0);
         Assert.True(obs.Contacts.ContainsKey("behind")); // cabin 360 circle
         Assert.True(obs.Contacts.ContainsKey("enemy")); // 4 km within 5 km cabin range
-        Assert.Empty(obs.Rwr); // cabin has no RWR
+        // Owner 27.12.2026: a cabin-only ship still receives RWR from enemy radars.
+        Run(sys, obs, entities, ref time, 0.5f, 6.0);
+        Assert.Contains(obs.Rwr, b => b.State == RwrState.Illuminated || b.State == RwrState.Detected || b.State == RwrState.Locking || b.State == RwrState.Locked);
     }
 
     [Fact]
@@ -602,12 +604,11 @@ public class RadarTests
         // RWR bearing points to enemy (0 degrees from observer).
         Assert.InRange(RadarGeometry.AngleDiffDegrees(obs.Rwr[0].BearingDegrees, 0f), -5f, 5f);
 
-        // Own/neutral/cabin/passive enemies give no RWR.
+        // Own/neutral/passive/ally ships give no RWR.
         var neutrals = new List<RadarEntity>
         {
             own,
             Ship("n", 3, 8_000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f),
-            Ship("cabin", 1, 2000f, 0f, 0, RadarMode.Sphere, 0f, 0.8f),
             Ship("passive", 1, 3000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f, active: false),
             Ship("ally", 0, 4000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f)
         };
@@ -616,6 +617,18 @@ public class RadarTests
         Run(sys, obs2, neutrals, ref time2, 0.5f, 30.0);
         Assert.Empty(obs2.Rwr);
         Assert.True(obs2.Contacts.ContainsKey("n"));
+
+        // Enemy cabin radar (0 blocks, 5 km circle) illuminates/detects but never locks.
+        var cabinEnemy = new List<RadarEntity>
+        {
+            own,
+            Ship("cabin", 1, 2000f, 0f, 0, RadarMode.Sphere, 0f, 0.8f)
+        };
+        var obsCabin = new RadarObserver { Key = "pc", FactionId = 0, BestShipKey = "own" };
+        double timeCabin = 0.0;
+        Run(sys, obsCabin, cabinEnemy, ref timeCabin, 0.5f, 30.0);
+        Assert.Contains(obsCabin.Rwr, b => b.State == RwrState.Illuminated || b.State == RwrState.Detected);
+        Assert.DoesNotContain(obsCabin.Rwr, b => b.State == RwrState.Locking || b.State == RwrState.Locked);
 
         // Enemy station gives RWR.
         var station = Ship("station:5", 1, 12_000f, 0f, 1, RadarMode.Sphere, 0f, t.SignalStation, station: true, staticRange: t.StationRangeMeters);
@@ -731,6 +744,198 @@ public class RadarTests
     }
 
     [Fact]
+    public void Step_MissingTarget_RemovesContactImmediately()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
+        var enemy = Ship("e", 1, 10_000f, 0f, 1, RadarMode.Cone, 0f, 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, enemy };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 9.0);
+        Assert.True(obs.Contacts.ContainsKey("e"));
+        entities.Remove(enemy);
+        Run(sys, obs, entities, ref time, 0.1f, 0.3);
+        Assert.False(obs.Contacts.ContainsKey("e"));
+    }
+
+    [Fact]
+    public void Step_Wreck_UpdatesKindIdentity_NoLockNoRwr()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var enemy = Ship("e", 1, 10_000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, enemy };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 14.0);
+        Assert.True(obs.Contacts.TryGetValue("e", out RadarContact? c));
+        Assert.True(c!.Classified);
+        Assert.Equal(RadarIdentity.Enemy, c.Identity);
+        // The ship is destroyed/reduced to junk: same entity key becomes a Wreck.
+        enemy.Kind = RadarTargetKind.Wreck;
+        enemy.FactionId = -1;
+        enemy.RadarBlocks = 0;
+        enemy.Active = false;
+        enemy.Name = "";
+        enemy.ClassName = "Wreck";
+        Run(sys, obs, entities, ref time, 0.1f, 0.3);
+        Assert.Equal(RadarTargetKind.Wreck, c.Kind);
+        Assert.Equal(RadarIdentity.Neutral, c.Identity);
+        Assert.Equal("Wreck", c.ClassLabel);
+        Assert.False(sys.TryTogglePlayerLock(obs, "e", out string reason));
+        Assert.Equal("not_tracked_enemy", reason);
+        Assert.DoesNotContain(obs.Rwr, b => b.SourceKey == "e");
+        Assert.Equal("GlobalWar/Radar/TitleWreck", RadarView.CardTitleKey(c));
+    }
+
+    [Fact]
+    public void Step_NewContact_WithLargeDt_SetsDetectedImmediately()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var enemy = Ship("e", 1, 10_000f, 0f, 1, RadarMode.Cone, 0f, 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, enemy };
+        sys.Step(obs, new RadarStepContext { Time = 0.1, Dt = 3.0f, Entities = entities, Tuning = sys.Tuning });
+        Assert.True(obs.Contacts.TryGetValue("e", out RadarContact? c));
+        Assert.True(c!.Detected);
+    }
+
+    [Fact]
+    public void Step_StaleEnemyTracks_PrunedWhenEnemyLeaves()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var enemy = Ship("er", 1, 9_000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, enemy };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 4.0);
+        Assert.True(obs.EnemyTracks.ContainsKey("er|own"));
+        entities.Remove(enemy);
+        Run(sys, obs, entities, ref time, 0.1f, 0.2);
+        Assert.False(obs.EnemyTracks.ContainsKey("er|own"));
+        Assert.Empty(obs.EnemyTracks);
+    }
+
+    [Fact]
+    public void Step_Migration_UpdatesIdentityAndLabelsBeforeClassification()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
+        var far = Ship("fleet:1", 1, 10_000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f, kind: RadarTargetKind.Fleet, recordKey: "r1", name: "Old Fleet");
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, far };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.5f, 2.0);
+        Assert.True(obs.Contacts.ContainsKey("fleet:1"));
+        var ship = Ship("ship:77", 2, 10_000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f, kind: RadarTargetKind.Ship, recordKey: "r1", name: "New Ship");
+        entities.Remove(far);
+        entities.Add(ship);
+        Run(sys, obs, entities, ref time, 0.1f, 0.2);
+        Assert.False(obs.Contacts.ContainsKey("fleet:1"));
+        Assert.True(obs.Contacts.TryGetValue("ship:77", out RadarContact? moved));
+        Assert.Equal(RadarTargetKind.Ship, moved!.Kind);
+        Assert.Equal(RadarGeometry.IdentityFor(0, 2), moved.Identity);
+        Assert.Equal("New Ship", moved.Name);
+        Assert.True(obs.Contacts.ContainsKey("ship:77"));
+    }
+
+    [Fact]
+    public void Wreck_WithActiveFalse_KeepsSignalAndPassiveObserverStillReceivesRwr()
+    {
+        var t = new RadarTuning();
+        var wreck = Ship("w", -1, 20_000f, 0f, 0, RadarMode.Sphere, 0f, 0.45f, active: false, kind: RadarTargetKind.Wreck);
+        float wreckSig = RadarGeometry.EffectiveSignal(wreck, t);
+        Assert.Equal(0.45f, wreckSig, 3);
+        var passive = Ship("p", 1, 20_000f, 0f, 0, RadarMode.Sphere, 0f, 0.45f, active: false);
+        Assert.Equal(0.225f, RadarGeometry.EffectiveSignal(passive, t), 3);
+
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var ownCabinPassive = Ship("own", 0, 0f, 0f, 0, RadarMode.Cone, 0f, 0.57f, active: false, own: true);
+        var enemy = Ship("er", 1, 4_000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f);
+        obs.BestShipKey = ownCabinPassive.Key;
+        var entities = new List<RadarEntity> { ownCabinPassive, enemy };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.5f, 12.0);
+        Assert.Contains(obs.Rwr, b => b.State == RwrState.Illuminated || b.State == RwrState.Detected || b.State == RwrState.Locking || b.State == RwrState.Locked);
+    }
+
+    [Fact]
+    public void Cabin_PassiveDisablesCabinCircle()
+    {
+        var sys = new RadarSystem(new RadarTuning());
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 0, RadarMode.Cone, 0f, 0.57f, own: true);
+        var enemy = Ship("e", 1, 4_000f, 0f, 0, signal: 0.57f);
+        obs.BestShipKey = own.Key;
+        var entities = new List<RadarEntity> { own, enemy };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.5f, 3.0);
+        Assert.True(obs.Contacts.ContainsKey("e"));
+        own.Active = false;
+        Run(sys, obs, entities, ref time, 0.5f, 20.0);
+        Assert.False(obs.Contacts.ContainsKey("e"));
+    }
+
+    [Fact]
+    public void View_ContactWorldPosition_DeadReckonBlendAndEdgeCases()
+    {
+        var t = new RadarTuning();
+        var c = new RadarContact
+        {
+            HasSnapshotPosition = true,
+            SnapshotWorldX = 1000f,
+            SnapshotWorldY = 2000f,
+            SnapshotVelocityX = 100f,
+            SnapshotVelocityY = -50f,
+            SnapshotTime = 10f,
+            PrevSnapshotWorldX = 1000f,
+            PrevSnapshotWorldY = 2000f,
+            PrevSnapshotVelocityX = 100f,
+            PrevSnapshotVelocityY = -50f,
+            PrevSnapshotTime = 10f
+        };
+        Assert.True(RadarView.ContactWorldPosition(c, 10.0, t, out float x, out float y));
+        Assert.Equal(1000f, x, 1);
+        Assert.Equal(2000f, y, 1);
+        Assert.True(RadarView.ContactWorldPosition(c, 12.0, t, out x, out y));
+        Assert.Equal(1200f, x, 1);
+        Assert.Equal(1900f, y, 1);
+        Assert.True(RadarView.ContactWorldPosition(c, 5.0, t, out x, out y));
+        Assert.Equal(1000f, x, 1);
+        Assert.True(RadarView.ContactWorldPosition(c, double.NaN, t, out x, out y));
+        Assert.Equal(1000f, x, 1);
+        // Between two snapshots the marker blends smoothly from the old path to the new one.
+        c.PrevSnapshotWorldX = 0f;
+        c.PrevSnapshotWorldY = 0f;
+        c.PrevSnapshotVelocityX = 0f;
+        c.PrevSnapshotVelocityY = 0f;
+        c.PrevSnapshotTime = 0f;
+        c.SnapshotWorldX = 1000f;
+        c.SnapshotWorldY = 0f;
+        c.SnapshotVelocityX = 0f;
+        c.SnapshotVelocityY = 0f;
+        c.SnapshotTime = 10f;
+        Assert.True(RadarView.ContactWorldPosition(c, 10.0, t, out x, out _));
+        Assert.Equal(0f, x, 1);
+        Assert.True(RadarView.ContactWorldPosition(c, 10.4, t, out x, out _));
+        Assert.Equal(500f, x, 1);
+        Assert.True(RadarView.ContactWorldPosition(c, 10.8, t, out x, out _));
+        Assert.Equal(1000f, x, 1);
+        // No snapshot yet -> false.
+        var untracked = new RadarContact();
+        Assert.False(RadarView.ContactWorldPosition(untracked, 1.0, t, out _, out _));
+    }
+
+    [Fact]
     public void Tuning_DefaultsValid_InvalidRejected()
     {
         var t = new RadarTuning();
@@ -747,6 +952,10 @@ public class RadarTests
         Assert.NotEmpty(bad5.Validate());
         var bad6 = new RadarTuning { OverlayPanEndWidths = 2.5f };
         Assert.NotEmpty(bad6.Validate());
+        var bad7 = new RadarTuning { SnapshotBlendSeconds = -0.1f };
+        Assert.NotEmpty(bad7.Validate());
+        var bad8 = new RadarTuning { DeadReckonMaxSeconds = 0f };
+        Assert.NotEmpty(bad8.Validate());
     }
 }
 

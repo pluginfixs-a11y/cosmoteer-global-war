@@ -17,7 +17,8 @@ public enum RadarTargetKind
     Fleet = 1,
     Convoy = 2,
     Station = 3,
-    Tower = 4
+    Tower = 4,
+    Wreck = 5
 }
 
 public enum RadarIdentity
@@ -93,11 +94,22 @@ public sealed class RadarContact
     public string Name { get; set; } = "";
     public int PartCountEstimate { get; set; }
     public int ShipCount { get; set; }
-    public float LastSnapshotTime { get; set; } = -1000f;
+    public float SnapshotTime { get; set; } = -1000f;
     public float SnapshotBearingErrorDeg { get; set; }
     public float SnapshotRangeErrorMeters { get; set; }
     public float SnapshotSpeedError { get; set; }
     public float NoisePhase { get; set; }
+    /// <summary>Noisy snapshot point in world meters (observer position at snapshot time + noisy bearing/range).</summary>
+    public bool HasSnapshotPosition { get; set; }
+    public float SnapshotWorldX { get; set; }
+    public float SnapshotWorldY { get; set; }
+    public float SnapshotVelocityX { get; set; }
+    public float SnapshotVelocityY { get; set; }
+    public float PrevSnapshotWorldX { get; set; }
+    public float PrevSnapshotWorldY { get; set; }
+    public float PrevSnapshotVelocityX { get; set; }
+    public float PrevSnapshotVelocityY { get; set; }
+    public float PrevSnapshotTime { get; set; } = -1000f;
 }
 
 public sealed class RadarLock

@@ -179,6 +179,7 @@ internal sealed class RadarRuntime
                 _disabledLogged = true;
                 ModEntry.Log("RADAR disabled reason=multiplayer");
             }
+            RadarGui.UpdateVisibility(game, this);
             return;
         }
         _disabledLogged = false;
@@ -237,6 +238,7 @@ internal sealed class RadarRuntime
         UpdateContactLog();
         UpdateRwrLog();
         LogPerformance(time);
+        RadarGui.UpdateVisibility(game, this);
         RadarGui.TickInput(game, this);
     }
 
@@ -272,6 +274,10 @@ internal sealed class RadarRuntime
         {
             return;
         }
+        if (!RadarGui.ShouldShowRadar(game, this))
+        {
+            return;
+        }
         if (_modeInput != null && _modeInput.WasPressed)
         {
             CycleMode();
@@ -285,8 +291,14 @@ internal sealed class RadarRuntime
     /// <summary>Cycles Cone -> Hemisphere -> Sphere for the best radar ship (hotkey O and panel click).</summary>
     public void CycleMode()
     {
-        if (BestShip == null || !_observer.HasBestShip || _observer.BestRadarBlocks <= 0)
+        if (BestShip == null || !_observer.HasBestShip)
         {
+            return;
+        }
+        if (_observer.BestRadarBlocks <= 0)
+        {
+            // Cabin radar is a fixed 360-degree 5 km circle (owner answer 13): nothing to cycle.
+            ModEntry.Log("RADAR mode ignored ship=" + _observer.BestShipKey + " reason=cabin_fixed");
             return;
         }
         string key = _observer.BestShipKey;
@@ -300,7 +312,8 @@ internal sealed class RadarRuntime
     /// <summary>Toggles active/passive radar for the best radar ship (hotkey Shift+O and panel click).</summary>
     public void TogglePassive()
     {
-        if (BestShip == null || !_observer.HasBestShip || _observer.BestRadarBlocks <= 0)
+        // Passive also works for cabin-only ships: it turns the 5 km cabin circle off/on.
+        if (BestShip == null || !_observer.HasBestShip)
         {
             return;
         }
@@ -432,6 +445,7 @@ internal sealed class RadarRuntime
             if (!alive) continue;
             string key = EntityKey(ship);
             ShipRadarScan scan = GetScan(ship, key, time);
+            bool wreck = IsWreckShip(ship);
             int faction = FactionForShip(ship, recordInfo);
             Vector2 pos = ship.DetWorldCenter;
             // Nose direction in world radians (DetRotation alone misses the ship's FlightDirection,
@@ -456,7 +470,16 @@ internal sealed class RadarRuntime
             int partCount = scan.PartCount;
             int shipCount = 1;
             float power = 0f;
-            if (TryGetShipRecordInfo(ship, recordInfo, out ShipRecordInfo info))
+            if (wreck)
+            {
+                // Junk/remnants (PlayerIndex -3): debris marker, neutral non-threat, no emission/RWR/lock.
+                faction = StrategyFactions.Neutral;
+                kind = RadarTargetKind.Wreck;
+                className = "Wreck";
+                name = "";
+                signal = MathF.Max(0.15f, RadarShipScanner.SignalForNonStrategicShip(ship, Cfg) * 0.75f);
+            }
+            else if (TryGetShipRecordInfo(ship, recordInfo, out ShipRecordInfo info))
             {
                 signal = info.RecordSignal;
                 recordKey = info.RecordKey;
@@ -471,7 +494,7 @@ internal sealed class RadarRuntime
             }
             // Best radar/observer: only ships commandable by the local player (plan 007, answer 22),
             // not allied faction ships (materialized fleets with PlayerIndex 300/301 etc.).
-            bool own = ship.IsLocalPlayerShip;
+            bool own = !wreck && ship.IsLocalPlayerShip;
             if (!_shipEntities.TryGetValue(key, out RadarEntity? entity) || entity == null)
             {
                 entity = new RadarEntity { Key = key };
@@ -490,9 +513,9 @@ internal sealed class RadarRuntime
             entity.PartCount = partCount;
             entity.ShipCount = shipCount;
             entity.Power = power;
-            entity.RadarBlocks = scan.RadarBlocks;
+            entity.RadarBlocks = wreck ? 0 : scan.RadarBlocks;
             entity.Mode = mode;
-            entity.Active = !passive;
+            entity.Active = !passive && !wreck;
             entity.IsStation = false;
             entity.StaticRangeMeters = 0f;
             entity.IsAlive = true;
@@ -555,6 +578,13 @@ internal sealed class RadarRuntime
         BestShip = bestShip;
         _enabled = true;
 
+        // Remember the selected contact's record key so a fleet/convoy record -> ship migration
+        // (fleet:N -> ship:uid) keeps the card/selection on the same contact.
+        string selectedRecordKey = "";
+        if (!string.IsNullOrEmpty(SelectedContactKey) && _observer.Contacts.TryGetValue(SelectedContactKey, out RadarContact? selectedBefore))
+        {
+            selectedRecordKey = selectedBefore.RecordKey;
+        }
         // Ensure best entity reflects current mode/passive state.
         var ctx = new RadarStepContext
         {
@@ -565,6 +595,22 @@ internal sealed class RadarRuntime
             Tuning = Cfg
         };
         _system.Step(_observer, ctx);
+        if (!string.IsNullOrEmpty(SelectedContactKey)
+            && !_observer.Contacts.ContainsKey(SelectedContactKey)
+            && !string.IsNullOrEmpty(selectedRecordKey)
+            && (SelectedContactKey.StartsWith("fleet:", StringComparison.Ordinal) || SelectedContactKey.StartsWith("convoy:", StringComparison.Ordinal)))
+        {
+            foreach (KeyValuePair<string, RadarContact> kv in _observer.Contacts)
+            {
+                if (kv.Value.RecordKey == selectedRecordKey)
+                {
+                    string oldKey = SelectedContactKey;
+                    SelectedContactKey = kv.Key;
+                    ModEntry.Log("RADAR select remap old=" + oldKey + " new=" + kv.Key);
+                    break;
+                }
+            }
+        }
 
         if (!_initLogged || _lastBestKey != bestKey)
         {
@@ -646,6 +692,18 @@ internal sealed class RadarRuntime
         return "ship:" + ship.UniqueID.ToString();
     }
 
+    private static bool IsWreckShip(Ship ship)
+    {
+        try
+        {
+            return ship.IsJunk;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static string BestNameForKey(List<RadarEntity> entities, string key)
     {
         for (int i = 0; i < entities.Count; i++)
@@ -666,6 +724,7 @@ internal sealed class RadarRuntime
 
     private static int FactionForShip(Ship ship, Dictionary<string, ShipRecordInfo> recordInfo)
     {
+        if (IsWreckShip(ship)) return StrategyFactions.Neutral;
         int playerIndex = ship.Metadata != null ? ship.Metadata.PlayerIndex : 0;
         if (ship.IsLocalPlayerShip) return StrategyFactions.CoalitionA;
         int faction = FactionForPlayerIndex(playerIndex);
@@ -858,7 +917,7 @@ internal sealed class RadarRuntime
         for (int i = 0; i < _entities.Count; i++)
         {
             RadarEntity e = _entities[i];
-            if (!e.IsObserverOwn || e.IsStation || !e.IsAlive) continue;
+            if (!e.IsObserverOwn || e.IsStation || !e.IsAlive || !e.Active) continue;
             RadarProfile p = RadarGeometry.Profile(e, Cfg);
             if (p.RangeMeters > 0f)
             {
@@ -879,10 +938,13 @@ internal sealed class RadarRuntime
             bool changed = !_contactLog.TryGetValue(kv.Key, out ContactLogState prev)
                 || prev.State != c.State
                 || prev.Identity != c.Identity;
+            if (changed)
+            {
+                _contactLog[kv.Key] = new ContactLogState { State = c.State, Identity = c.Identity };
+            }
             if (changed && logged < 8)
             {
                 logged++;
-                _contactLog[kv.Key] = new ContactLogState { State = c.State, Identity = c.Identity };
                 ModEntry.Log("RADAR contact key=" + kv.Key
                     + " kind=" + c.Kind
                     + " state=" + c.State

@@ -71,6 +71,10 @@ public sealed class RadarTuning
     public float FalseContactChance { get; set; } = 0f;
 
     public float TickIntervalSeconds { get; set; } = 0.10f;
+    /// <summary>Smooth blend from the previous snapshot path to the new one (seconds).</summary>
+    public float SnapshotBlendSeconds { get; set; } = 0.8f;
+    /// <summary>How long the contact marker keeps moving by its last snapshot velocity in space.</summary>
+    public float DeadReckonMaxSeconds { get; set; } = 6.0f;
     public float LabelViewFactor { get; set; } = 2.2f;
     public float MaxViewWidthMeters { get; set; } = 96_000f;
 
@@ -111,6 +115,8 @@ public sealed class RadarTuning
         if (DetectSeconds <= 0 || TrackSeconds <= DetectSeconds || ClassifySeconds <= 0 || DecaySeconds <= 0) errors.Add("Radar contact timings invalid");
         if (SweepSecondsPer90 <= 0) errors.Add("Radar.SweepSecondsPer90 must be > 0");
         if (BearingErrorDegrees < 0 || RangeErrorFraction < 0 || SpeedErrorFraction < 0) errors.Add("Radar error values must be >= 0");
+        if (SnapshotBlendSeconds < 0) errors.Add("Radar.SnapshotBlendSeconds must be >= 0");
+        if (DeadReckonMaxSeconds <= 0) errors.Add("Radar.DeadReckonMaxSeconds must be > 0");
         if (LockSeconds <= 0 || LockDecaySeconds <= 0 || LockStartDelaySeconds < 0) errors.Add("Radar lock timings must be > 0");
         if (PassiveSignalFactor <= 0 || PassiveSignalFactor > 1) errors.Add("Radar.PassiveSignalFactor must be in (0, 1]");
         if (MaxRwrBursts < 1) errors.Add("Radar.MaxRwrBursts must be >= 1");

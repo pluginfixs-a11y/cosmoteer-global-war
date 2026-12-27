@@ -121,7 +121,9 @@ public static class RadarGeometry
     public static float EffectiveSignal(RadarEntity target, RadarTuning t)
     {
         float signal = target.Signal > 0f ? target.Signal : SignalForEntity(target, t);
-        if (!target.IsStation && !target.Active)
+        // Wrecks have Active=false only to suppress radar emission/RWR; they are not stealthed
+        // passive ships, so their debris signal must not be halved by PassiveSignalFactor.
+        if (!target.IsStation && !target.Active && target.Kind != RadarTargetKind.Wreck)
         {
             signal *= t.PassiveSignalFactor;
         }
