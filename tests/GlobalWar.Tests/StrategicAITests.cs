@@ -318,4 +318,44 @@ public class StrategicAITests
         Assert.Equal(FleetState.Attack, sieging.State);
         Assert.Equal(2, sieging.TargetStationId);
     }
+
+    [Fact]
+    public void AI_AfterCapitulation_WinnerTargetsPirateStations()
+    {
+        StrategyState state = NewState();
+        state.War.CoalitionACapitulated = true;
+        state.War.WinnerFactionId = 1;
+        state.War.CapitulatedTick = 10;
+        AddStation(state, 1, 0, new WorldVector2(0f, 0f));
+        AddStation(state, 2, 1, new WorldVector2(100_000f, 0f));
+        AddStation(state, 3, FactionModel.Pirates, new WorldVector2(200_000f, 0f));
+        FleetRecord fleetB = AddFleet(state, 2, 1, FleetKind.Large, new WorldVector2(90_000f, 0f), 2);
+
+        for (int i = 0; i < 5; i++)
+        {
+            StrategySim.Tick(state, Context());
+        }
+
+        Assert.Equal(FleetState.Attack, fleetB.State);
+        Assert.Equal(3, fleetB.TargetStationId);
+        Assert.NotNull(fleetB.TargetPosition);
+        Assert.Equal(200_000f, fleetB.TargetPosition!.Value.X, 2);
+    }
+
+    [Fact]
+    public void AI_AfterCapitulation_WinnerDoesNotHuntPlayer()
+    {
+        StrategyState state = NewState();
+        state.War.CoalitionACapitulated = true;
+        state.War.WinnerFactionId = 1;
+        state.War.CapitulatedTick = 10;
+        AddStation(state, 1, 1, new WorldVector2(0f, 0f));
+        FleetRecord fleetB = AddFleet(state, 2, 1, FleetKind.Large, new WorldVector2(50_000f, 0f), 1);
+        var assets = new List<PlayerAssetInfo> { new PlayerAssetInfo { Position = new WorldVector2(300_000f, 200_000f), Power = 12f } };
+
+        StrategySim.Tick(state, Context(assets));
+
+        Assert.False(fleetB.HuntPlayer);
+        Assert.Equal(0, state.War.Stats.PlayerThreatDispatches);
+    }
 }
