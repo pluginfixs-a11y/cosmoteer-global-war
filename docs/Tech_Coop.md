@@ -44,14 +44,14 @@
 - Способ подключения (Steam invite / LAN / direct IP): в хост-логе не зафиксирован; конкретный канал не записан.
 - Режим и сценарий: кооп 2 ПК/2 аккаунта; корабли `1E4C1AAE` (Model-L 73 т) и `725EDDC6` (Model-S 65,7 т, с 19:17:04 `Assimilator 1.1` 4621,2 т), разгон K, Charging/Active/Recovery, авто-торможение по `MoveCommand`.
 - Результаты пунктов 1-10 (pass/fail + хвосты логов обоих ПК): по хост-логу - `PATCHES applied=14 failed=0`, `BOOT ok`, Charging 10,0 с (6 запусков), Recovery 7,5-7,97 с, авто-торможение 3 раза (дистанции 115,3/122/158 м сходятся с формулой), ошибок/`BOOST net rejected`/`unauthorized` нет; чек-лист 1-10 на клиенте (`GUI installed`, сверка `at=` фаз, локальные переключения) не приложен - подтверждён только владельцем и хост-логом.
-- Desync/краши за 10+ минут: в хост-логе за 19:10-19:18 ошибок нет; сессия ~8 минут; игровые логи (буферизуются до выхода) и desync на клиенте не сверялись.
+- Desync/краши за 10+ минут: в хост-логе за 19:10-19:19 ошибок нет; сессия ~9,5 минут (лог до 19:19:59, это меньше 10+ DoD); игровые логи (буферизуются до выхода) и desync на клиенте не сверялись.
 - Вывод: G1 pass (25.12.2026: реальная MP-сессия на 2 ПК/2 аккаунтах, владелец хост, подтвердил «всё работает»; по хост-логу ошибок нет, тайминги фаз и тормозной путь сходятся с формулами; лог клиента не приложен)
 
 ## Промежуточные данные: MP-сессия 25.12.2026 19:10 (хост-лог)
 
 Игра на первом ПК (хост) запущена 18:47:54, мод 14 патчей. В `Logs` идёт активная запись `mp 2026-12-25 19_10_28.rec` (MP-сессия с 19:10:28). Ниже только то, что видно в хост-логе `Mods/globalwar/global-war.log` (лог клиента не проверялся):
 
-- Ошибок нет: за 19:10-19:18 нет `error`/`exception`/`BOOST net rejected`/`BOOST net unauthorized`/`cancelled by damage`; `BOOST toggle ignored ... phase=Recovery` 4 раза (19:17:21-23) - штатный отказ в фазе Recovery.
+- Ошибок нет: за 19:10-19:19 нет `error`/`exception`/`BOOST net rejected`/`BOOST net unauthorized`/`cancelled by damage`; `BOOST toggle ignored ... phase=Recovery` 4 раза (19:17:21-23) - штатный отказ в фазе Recovery.
 - Два корабля: `1E4C1AAE` (Model-L, 73 т) и `725EDDC6` (сначала Model-S 65,7 т, с 19:17:04 - `Assimilator 1.1` 4621,2 т). Все переключения обоих кораблей исполнены на хосте (`BOOST toggle`).
 - Фазы: Charging ровно 10,0 с на всех 6 запусках; Recovery 7,5 с у лёгких и 7,95-7,97 с у `Assimilator 1.1` (7,95 расчётное по массе).
 - Торможение (Recovery, сверка с формулой `v*0,99/rate`): `725EDDC6` ручной K на 96,3 м/с (19:11:40.463): прошёл ~157 м (расчёт 155 м), Recovery 7,54 с; `1E4C1AAE` авто-торможение на 71,3 м/с (19:11:44.383): прошёл 115,3 м (расчёт 115 м); `725EDDC6` авто на 76,5 м/с: 122,2 м (расчёт 123,3 м); `Assimilator 1.1` авто на 24,7 м/с: 42,7 м (расчёт 42,2 м), Recovery 7,95 с (19:17:19,245 -> 19:17:27,385). После Recovery скорость 0,2-1,0 м/с и Idle.
@@ -67,7 +67,7 @@
 
 ## Итерация 016 (28.12.2026)
 
-- Восстановлен транспорт буста в Career/Creative (SP и MP): `BoostPatches.AllowInputPostfix` разрешает `MPBoostInput` для `CareerGameModeManager`/`CreativeGameModeManager`/`GlobalWarGameModeManager`; в SP `BaseSPManager` передаёт `LocalPlayerID = MessengerID.Zero` и `IsMultiplayer == false`, такой локальный вход не отклоняется.
+- Восстановлен транспорт буста в Career/Creative (SP и MP; в Career/Creative в игре не проверено - живой смоук 016 только GlobalWar SP, см. ниже): `BoostPatches.AllowInputPostfix` разрешает `MPBoostInput` для `CareerGameModeManager`/`CreativeGameModeManager`/`GlobalWarGameModeManager`; в SP `BaseSPManager` передаёт `LocalPlayerID = MessengerID.Zero` и `IsMultiplayer == false`, такой локальный вход не отклоняется.
 - `MPStrategyInputV1.Execute` дополнительно требует `TryGetHumanPlayerIndex(playerID) == playerIndex` и `Seq >= 0`; `MPBoostInput.Execute` - подпись настроек и `{"sig","ids"}`-парсер с лимитами (256 id, 4096 символов, без дублей/отрицательных/дробных).
 - Сохранение в MP не снимает активные бусты локально (`STRAT save: boost snapshots skipped reason=multiplayer`), чтобы не расходились фазы; полный MP-протокол буста остаётся этапом 13.
 - Живое применение настроек мода в MP запрещено (диалог «Настройки нельзя менять в сетевой игре», запись конфига не выполняется).
