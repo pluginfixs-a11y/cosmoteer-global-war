@@ -46,7 +46,14 @@
 - `GUI installed for GlobalWarGameModeManager` (15:55:20.686), `RADAR gui installed panel=(-184,-366,174,174) overlay=fill`, `WORLD loaded radius=425000 doodads=65 ships=113 sectors=151`, `STRAT adopt tagged=106 stale=0`, `RADAR reset loaded=true tuning ranges=30/45/55/60 mode=O passive=Shift+O`.
 - Ошибок нет: 188 строк сессии, `Exception`/`ERROR`/` error`/`FAIL` (кроме `failed=0`) - 0 совпадений. Игра закрыта.
 
+## Четвертый смоук: буст по клавише K в SP (сборка после раунда 3 гейта качества, 16:03:57 - 16:05:20)
+
+- `PATCHES applied=18 failed=0`, `BOOT ok`, `MODE loaded: schemaVersion=4 ... worldRadius=425000 playMode=Main` (16:04:54.461), `GUI installed for GlobalWarGameModeManager` (16:05:04.348), `RADAR gui installed`, `STRAT adopt tagged=106 stale=0`.
+- Нажатие K при выбранном Enforcer (список управления, `RADAR init best=ship:126EE4F3 name="Enforcer"`) в 16:05:15.578: `BOOST toggle ship=126EE4F3 -> Charging plannedM=4,891 super=0 mass=4180 recovery=7,83`, `BOOST ship=126EE4F3 name="Enforcer" Idle->Charging m=4,891 ... v=76,7`; на скриншоте `D:\Temp\gw016_k_boost.png` HUD «РАЗГОН: ЗАРЯДКА 10 с» и полоса, панель радара/СПО/миникарта, `x1 ПАУЗА`.
+- Это живое подтверждение цепочки `BoostGui` -> `BoostNetwork.RequestToggle` -> `NetManager.EnqueueInput(MPBoostInput)` -> `BoostPatches.AllowInputPostfix` (SP) -> `MPBoostInput.Execute` (подпись настроек, sender, owner) -> `BoostManager.HandleToggle` на 18 патчах в SP GlobalWar. MP 2 ПК (Career/Creative) и Creative default по-прежнему только код/юнит-тесты + ручная проверка владельца.
+- Ошибок нет (190 строк сессии, `Exception`/`ERROR`/` error`/`FAIL` кроме `failed=0` - 0). Игра закрыта.
+
 ## Сборка и установка
 
-- `scripts\build.ps1`: 419/419 тестов, SimHarness smoke ok (`--quick --determinism`, `--stage7-loop --hours 0.1 --determinism`), `GlobalWar.dll` 330752 Б SHA256 `8C9A74DCCAC742DBD2318E95A0D80041616009FA92E6722C43A1FF488A9A1BB9`, `A_GlobalWarCore.dll` 253952 Б SHA256 `874FA7D1568177C7948B4D232E71529D8D3B6CF9707AEEE2B5757609EDE18290`.
-- `scripts\install-mod.ps1` при закрытой игре (15:55:55): бэкап `settings.rules.bak-globalwar-20261228-155555`, профиль владельца обновлён, SHA256 установленных DLL совпадает с `build\mod`.
+- `scripts\build.ps1`: 421/421 тестов, SimHarness smoke ok (`--quick --determinism`, `--stage7-loop --hours 0.1 --determinism`), `GlobalWar.dll` 330752 Б SHA256 `6A62C2A32098047BA93C281A4C7F55A40F7BB4BA251ECF3F920DFE6D9900402F`, `A_GlobalWarCore.dll` 253952 Б SHA256 `196720100337CEBCAE23B5A829B02AA5239153092904276589C5BD2BA441BBD9`.
+- `scripts\install-mod.ps1` при закрытой игре (16:06:18): бэкап `settings.rules.bak-globalwar-20261228-160618`, профиль владельца обновлён, SHA256 установленных DLL совпадает с `build\mod`.

@@ -282,11 +282,13 @@ internal static class BoostGui
         {
             return false;
         }
-        if (game.Mode is CreativeGameModeManager && game.LocalPlayerIndex == BoostNetRules.CreativePlayerIndex)
-        {
-            return ship.Commands.IsCommandableBy(game.LocalPlayerIndex);
-        }
-        return ship.Metadata.PlayerIndex == game.LocalPlayerIndex && ship.Commands.IsCommandableBy(game.LocalPlayerIndex);
+        bool creativeSentinel = game.Mode is CreativeGameModeManager
+            && game.LocalPlayerIndex == BoostNetRules.CreativePlayerIndex
+            && game.NetManager != null
+            && game.TryGetHumanPlayerIndex(game.NetManager.LocalPlayerID, out int self)
+            && self == BoostNetRules.CreativePlayerIndex;
+        return BoostNetRules.IsShipOwnedByLocal(
+            creativeSentinel, game.LocalPlayerIndex, ship.Metadata.PlayerIndex, ship.Commands.IsCommandableBy(game.LocalPlayerIndex));
     }
 
     private static void Hide(BoostGuiWidgets widgets)

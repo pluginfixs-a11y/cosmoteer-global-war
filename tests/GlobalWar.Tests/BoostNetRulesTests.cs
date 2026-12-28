@@ -83,6 +83,27 @@ public class BoostNetRulesTests
     }
 
     [Fact]
+    public void Ownership_LocalPlayer_RequiresOwnerMatchAndCommandable_ExceptCreativeSentinel()
+    {
+        Assert.True(BoostNetRules.IsShipOwnedByLocal(creativeSentinel: false, localPlayerIndex: 1, shipOwnerPlayerIndex: 1, commandableByLocal: true));
+        Assert.False(BoostNetRules.IsShipOwnedByLocal(creativeSentinel: false, localPlayerIndex: 1, shipOwnerPlayerIndex: 2, commandableByLocal: true));
+        Assert.False(BoostNetRules.IsShipOwnedByLocal(creativeSentinel: false, localPlayerIndex: 1, shipOwnerPlayerIndex: 1, commandableByLocal: false));
+        Assert.False(BoostNetRules.IsShipOwnedByLocal(creativeSentinel: false, localPlayerIndex: -1, shipOwnerPlayerIndex: 0, commandableByLocal: true));
+        Assert.True(BoostNetRules.IsShipOwnedByLocal(creativeSentinel: true, localPlayerIndex: BoostNetRules.CreativePlayerIndex, shipOwnerPlayerIndex: 0, commandableByLocal: true));
+        Assert.False(BoostNetRules.IsShipOwnedByLocal(creativeSentinel: true, localPlayerIndex: BoostNetRules.CreativePlayerIndex, shipOwnerPlayerIndex: 0, commandableByLocal: false));
+    }
+
+    [Fact]
+    public void RequestToggle_Guard_ReplayAndLocalIndex_WithCreativeSentinel()
+    {
+        Assert.True(BoostNetRules.CanSendBoostRequest(isViewingReplay: false, localPlayerIndex: 0, creativeSentinel: false));
+        Assert.True(BoostNetRules.CanSendBoostRequest(isViewingReplay: false, localPlayerIndex: BoostNetRules.CreativePlayerIndex, creativeSentinel: true));
+        Assert.False(BoostNetRules.CanSendBoostRequest(isViewingReplay: false, localPlayerIndex: BoostNetRules.CreativePlayerIndex, creativeSentinel: false));
+        Assert.False(BoostNetRules.CanSendBoostRequest(isViewingReplay: false, localPlayerIndex: -1, creativeSentinel: false));
+        Assert.False(BoostNetRules.CanSendBoostRequest(isViewingReplay: true, localPlayerIndex: 0, creativeSentinel: true));
+    }
+
+    [Fact]
     public void InputSource_SinglePlayer_AllowsAnyLocalIndex()
     {
         Assert.True(BoostNetRules.IsInputSourceAllowed(0, isMultiplayer: false, hasResolvedSender: false, resolvedSenderIndex: -1, creativeSentinel: false));

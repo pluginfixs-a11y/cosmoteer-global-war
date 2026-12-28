@@ -30,15 +30,38 @@ public static class BoostNetRules
     /// </summary>
     public static bool IsShipAuthorizedForBoost(int playerIndex, int shipOwnerPlayerIndex, bool commandableBySender, bool creativeMode)
     {
-        if (!commandableBySender)
+        return IsShipOwnedByLocal(creativeMode, playerIndex, shipOwnerPlayerIndex, commandableBySender);
+    }
+
+    /// <summary>
+    /// T05: may the local player toggle boost on this ship? In Career/GlobalWar the ship owner index
+    /// must equal the local index; in Creative (sentinel -4) any commandable ship is allowed (vanilla
+    /// CommandManager.IsCommandableBy(-4) == true).
+    /// </summary>
+    public static bool IsShipOwnedByLocal(bool creativeSentinel, int localPlayerIndex, int shipOwnerPlayerIndex, bool commandableByLocal)
+    {
+        if (!commandableByLocal)
         {
             return false;
         }
-        if (playerIndex == CreativePlayerIndex)
+        if (creativeSentinel)
         {
-            return creativeMode;
+            return true;
         }
-        return playerIndex >= 0 && shipOwnerPlayerIndex == playerIndex;
+        return localPlayerIndex >= 0 && shipOwnerPlayerIndex == localPlayerIndex;
+    }
+
+    /// <summary>
+    /// T05: may the local player enqueue a boost request? Replays never send; negative local indexes
+    /// are only valid for the Creative sentinel (-4), not for observers in other modes.
+    /// </summary>
+    public static bool CanSendBoostRequest(bool isViewingReplay, int localPlayerIndex, bool creativeSentinel)
+    {
+        if (isViewingReplay)
+        {
+            return false;
+        }
+        return localPlayerIndex >= 0 || creativeSentinel;
     }
 
     /// <summary>

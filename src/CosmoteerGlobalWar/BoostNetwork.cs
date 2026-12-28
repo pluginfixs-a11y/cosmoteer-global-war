@@ -79,8 +79,8 @@ internal static class BoostNetwork
             && game.Mode is CreativeGameModeManager && game.NetManager != null
             && game.TryGetHumanPlayerIndex(game.NetManager.LocalPlayerID, out int self)
             && self == BoostNetRules.CreativePlayerIndex;
-        if (game == null || game.NetManager == null || game.NetManager.IsViewingReplay
-            || (game.LocalPlayerIndex < 0 && !creativeSentinel))
+        if (game == null || game.NetManager == null
+            || !BoostNetRules.CanSendBoostRequest(game.NetManager.IsViewingReplay, game.LocalPlayerIndex, creativeSentinel))
         {
             return;
         }
