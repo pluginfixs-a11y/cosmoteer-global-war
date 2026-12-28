@@ -18,6 +18,7 @@ using Cosmoteer.Simulation;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Halfling;
+using Halfling.Events;
 using Halfling.Geometry;
 using Halfling.Graphics;
 using Halfling.Graphics.Text;
@@ -93,6 +94,7 @@ internal sealed class WarMapGui : DialogBase
     private MapLayerFlags _layers = MapLayerFlags.Sectors | MapLayerFlags.Tunnels | MapLayerFlags.Labels;
     private bool _inspectorDirty;
     private bool _inspectorUrgent;
+    private string _lastInspectorLanguage = "";
     private double _lastInspectorRebuildLogical = double.NaN;
     private MapSelectionInfo? _selectionInfo;
     private string _selectedTitle = "";
@@ -204,6 +206,9 @@ internal sealed class WarMapGui : DialogBase
         WidgetRules.AddBlur(_frame);
 
         ((IFrameEvents)this).BeforeFrameInput += OnBeforeFrameInput;
+        // T21: language switch rebuilds the inspector strings and preloads glyphs for the new language.
+        _lastInspectorLanguage = CurrentLanguageId();
+        WeakEventHandler.SubscribeStatic<EventArgs>(typeof(Strings), "LanguageLoaded", OnLanguageChanged);
 
         LogAssetReadiness();
         PreloadLabelGlyphs();
@@ -219,10 +224,25 @@ internal sealed class WarMapGui : DialogBase
         ModEntry.Log("WORLD map opened radius=" + radius.ToString("0", CultureInfo.InvariantCulture));
     }
 
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        _inspectorDirty = true;
+        _inspectorUrgent = true;
+        PreloadLabelGlyphs();
+    }
+
     public override void PoppedDelayed()
     {
         base.PoppedDelayed();
         ((IFrameEvents)this).BeforeFrameInput -= OnBeforeFrameInput;
+        try
+        {
+            WeakEventHandler.UnsubscribeStatic<EventArgs>(typeof(Strings), "LanguageLoaded", OnLanguageChanged);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("WORLD map language unsubscribe error: " + ex.GetType().Name + ": " + ex.Message);
+        }
         _orderTargetValid = false;
         _orderTargetLabel = "";
         _routePoints.Clear();
@@ -583,6 +603,15 @@ internal sealed class WarMapGui : DialogBase
             if (world == null)
             {
                 return;
+            }
+            // T21 fallback: also detect a language change by comparing the current language id each frame.
+            string language = CurrentLanguageId();
+            if (!string.Equals(language, _lastInspectorLanguage, StringComparison.Ordinal))
+            {
+                _lastInspectorLanguage = language;
+                _inspectorDirty = true;
+                _inspectorUrgent = true;
+                PreloadLabelGlyphs();
             }
             double logicalNow = LogicalSeconds();
             StrategyState? currentStrategy = GetStrategy();
@@ -1456,8 +1485,9 @@ internal sealed class WarMapGui : DialogBase
         }
         catch (Exception ex)
         {
+            // T74: never show a raw enum/key to the player; log the failure and skip the line.
             ModEntry.LogOnce("WORLD map event format error: " + ex.GetType().Name + ": " + ex.Message);
-            return ev.Kind.ToString();
+            return "";
         }
     }
 
@@ -1477,10 +1507,14 @@ internal sealed class WarMapGui : DialogBase
 
     private static string FormatDescription(string key, string[] args)
     {
-        string template = L(key);
+        if (!Strings.TryGetText(key, out string? template) || string.IsNullOrEmpty(template))
+        {
+            ModEntry.LogOnce("WORLD map missing description key=" + key);
+            return "";
+        }
         if (args == null || args.Length == 0)
         {
-            return template;
+            return template!;
         }
         object[] resolved = new object[args.Length];
         for (int i = 0; i < args.Length; i++)
@@ -1492,9 +1526,11 @@ internal sealed class WarMapGui : DialogBase
         {
             return string.Format(CultureInfo.InvariantCulture, template, resolved);
         }
-        catch (FormatException)
+        catch (FormatException ex)
         {
-            return template;
+            // T74: a broken template must not show raw "{0}" text; log once and hide the line.
+            ModEntry.LogOnce("WORLD map description format error key=" + key + ": " + ex.Message);
+            return "";
         }
     }
 
@@ -2464,6 +2500,11 @@ internal sealed class WarMapGui : DialogBase
             }
             Font.Default.PreloadCharacters(chars, 12, FontStyle.Regular);
             Font.Default.PreloadCharacters(chars, 13, FontStyle.Regular);
+            // T20: inspector labels also use 14/15/16/20 px; warm them too so the first open does not hitch.
+            Font.Default.PreloadCharacters(chars, 14, FontStyle.Regular);
+            Font.Default.PreloadCharacters(chars, 15, FontStyle.Regular);
+            Font.Default.PreloadCharacters(chars, 16, FontStyle.Regular);
+            Font.Default.PreloadCharacters(chars, 20, FontStyle.Regular);
         }
         catch (Exception ex)
         {
@@ -2515,26 +2556,30 @@ internal sealed class WarMapGui : DialogBase
         }
 
         // Player marker (heading = ship nose direction; game world and Quad angles share the same Y-down frame).
+        // T23: without a local ship (Observer / no ship yet) do not draw a fake marker at the home spawn.
         Ship? playerShip = FindPlayerShip();
-        Vector2 player = playerShip != null ? playerShip.DetWorldCenter : GetPlayerPosition(world);
-        float heading = playerShip != null ? (float)playerShip.DetWorldFlightDirection : 0f;
-        Vector2 playerScreen = ToScreen(new WorldVector2(player.X, player.Y));
-        if (playerScreen.X > rect.Left - 24f && playerScreen.X < rect.Right + 24f && playerScreen.Y > rect.Top - 24f && playerScreen.Y < rect.Bottom + 24f)
+        if (playerShip != null)
         {
-            if (_ftlShipSprite != null)
+            Vector2 player = playerShip.DetWorldCenter;
+            float heading = (float)playerShip.DetWorldFlightDirection;
+            Vector2 playerScreen = ToScreen(new WorldVector2(player.X, player.Y));
+            if (playerScreen.X > rect.Left - 24f && playerScreen.X < rect.Right + 24f && playerScreen.Y > rect.Top - 24f && playerScreen.Y < rect.Bottom + 24f)
             {
-                gfx.SetToMaterial(_ftlShipSprite);
-                Quad marker = new Quad(Rect.CenteredOn(playerScreen, new Vector2(22f, 22f)), heading, _ftlShipSprite);
-                marker.SetColor(PlayerMarkerColor);
-                gfx.Draw(in marker);
-                gfx.SetToMaterial(null);
-            }
-            else
-            {
-                gfx.SetToMaterial(null);
-                DrawDiscImmediate(gfx, playerScreen, 8f, new Color(0.96f, 0.96f, 0.96f, 1f));
-                Vector2 nose = new Vector2(playerScreen.X + MathF.Cos(heading) * 14f, playerScreen.Y + MathF.Sin(heading) * 14f);
-                DrawLineImmediate(gfx, playerScreen, nose, 2f, new Color(0.96f, 0.96f, 0.96f, 1f));
+                if (_ftlShipSprite != null)
+                {
+                    gfx.SetToMaterial(_ftlShipSprite);
+                    Quad marker = new Quad(Rect.CenteredOn(playerScreen, new Vector2(22f, 22f)), heading, _ftlShipSprite);
+                    marker.SetColor(PlayerMarkerColor);
+                    gfx.Draw(in marker);
+                    gfx.SetToMaterial(null);
+                }
+                else
+                {
+                    gfx.SetToMaterial(null);
+                    DrawDiscImmediate(gfx, playerScreen, 8f, new Color(0.96f, 0.96f, 0.96f, 1f));
+                    Vector2 nose = new Vector2(playerScreen.X + MathF.Cos(heading) * 14f, playerScreen.Y + MathF.Sin(heading) * 14f);
+                    DrawLineImmediate(gfx, playerScreen, nose, 2f, new Color(0.96f, 0.96f, 0.96f, 1f));
+                }
             }
         }
 

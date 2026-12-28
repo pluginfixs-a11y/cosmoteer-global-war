@@ -15,6 +15,7 @@ using Cosmoteer.Modes.Career;
 using Cosmoteer.Modes.Creative;
 using Cosmoteer.Ships;
 using Halfling;
+using Halfling.Events;
 using Halfling.Geometry;
 using Halfling.Graphics;
 using Halfling.Graphics.Text;
@@ -31,6 +32,19 @@ internal static class BoostGui
     private static readonly ConditionalWeakTable<GameGui, InstalledWidgets> Installed = new ConditionalWeakTable<GameGui, InstalledWidgets>();
     private static Texture? _iconTexture;
     private static Sprite? _iconSprite;
+    private static bool _languageSubscribed;
+
+    // T73: the listener is a process-lifetime singleton (no GameGui captured); WeakEventHandler drops
+    // the subscription only if the target dies, which for this singleton never happens while loaded.
+    private sealed class LanguageListener
+    {
+        public void OnLanguageChanged(object? sender, EventArgs e)
+        {
+            RefreshHotkey();
+        }
+    }
+
+    private static readonly LanguageListener Listener = new LanguageListener();
 
     private sealed class InstalledWidgets
     {
@@ -48,6 +62,11 @@ internal static class BoostGui
             }
             harmony.Patch(target, postfix: new HarmonyMethod(typeof(BoostGui), nameof(CreateModeSpecificGuiPostfix)) { priority = 600 });
             report.Ok("gui.CreateModeSpecificGui");
+            if (!_languageSubscribed)
+            {
+                _languageSubscribed = true;
+                WeakEventHandler.SubscribeStatic<EventArgs>(typeof(Strings), "LanguageLoaded", Listener.OnLanguageChanged);
+            }
         }
         catch (Exception ex)
         {
@@ -59,6 +78,8 @@ internal static class BoostGui
     {
         try
         {
+            // T06: must run before any early return, otherwise MP Career/Creative never sets the flag.
+            ModEntry.SetCurrentGame(__instance.Game);
             if (__instance is not CareerGameModeManager && __instance is not CreativeGameModeManager && __instance is not GlobalWarGameModeManager)
             {
                 return;

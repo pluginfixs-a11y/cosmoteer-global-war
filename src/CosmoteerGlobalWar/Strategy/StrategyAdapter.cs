@@ -214,7 +214,8 @@ internal static class StrategyAdapter
         ShipRecord record,
         Vector2 position,
         out string error,
-        out bool restored)
+        out bool restored,
+        float maxR = 0f)
     {
         error = "";
         restored = false;
@@ -267,6 +268,12 @@ internal static class StrategyAdapter
                 ship.Metadata.PlayerIndex = StrategyFactions.PlayerIndexFor(record.FactionId, record.Class == ShipClass.Civilian);
             }
             Vector2 spawnPos = AvoidAsteroidOverlap(game.Sim, ship, position);
+            if (maxR > 0f)
+            {
+                // T34: asteroid push-out must not leave the ship outside the strategic disk (0.9R).
+                WorldVector2 clamped = StrategyInitializer.ClampToDisk(new WorldVector2(spawnPos.X, spawnPos.Y), maxR);
+                spawnPos = new Vector2(clamped.X, clamped.Y);
+            }
             ship.WorldCenter = spawnPos;
             ship.Tags ??= new HashSet<ID<SimObjectSpawner>>();
             ship.Tags.Add(new ID<SimObjectSpawner>(TagFor(record.Id)));

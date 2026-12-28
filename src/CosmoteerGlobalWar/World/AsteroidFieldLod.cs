@@ -193,7 +193,6 @@ internal sealed class AsteroidFieldLod
         List<Vector2> humanShips = _humanShips;
         WorldAnchors.Collect(game, state.PlayMode, anchors, humanShips);
 
-        // Anchor speed is measured from the raw anchors (camera in Observer, local ships otherwise).
         // Observer deband is applied only here in the consumer, not in WorldAnchors.Collect, so
         // visibility/strategy anchors are not delayed.
         List<Vector2> rawAnchors = _rawAnchors;
@@ -202,9 +201,6 @@ internal sealed class AsteroidFieldLod
         {
             rawAnchors.Add(anchors[i]);
         }
-        float dt = _lastUpdateSeconds > -500.0 ? (float)(now - _lastUpdateSeconds) : 0f;
-        float speed = ComputeAnchorSpeed(rawAnchors, _prevAnchors, dt);
-        _lastUpdateSeconds = now;
         if (state.PlayMode == GlobalWarPlayMode.Observer)
         {
             Vector2 raw = rawAnchors.Count > 0 ? rawAnchors[0] : Vector2.Zero;
@@ -224,10 +220,16 @@ internal sealed class AsteroidFieldLod
         {
             _hasObserverAnchor = false;
         }
+        // T19: anchor speed is measured from the SAME debanded anchors the LOD consumes (Observer
+        // camera jitter no longer inflates the lead radius); dt is clamped against hitches/zero steps.
+        float dt = _lastUpdateSeconds > -500.0 ? Math.Clamp((float)(now - _lastUpdateSeconds), 0.001f, 1.0f) : 0f;
+        float speed = ComputeAnchorSpeed(anchors, _prevAnchors, dt);
+        _lastUpdateSeconds = now;
+        // Previous anchors are updated only AFTER the speed sample (otherwise speed is always 0).
         _prevAnchors.Clear();
-        for (int i = 0; i < rawAnchors.Count; i++)
+        for (int i = 0; i < anchors.Count; i++)
         {
-            _prevAnchors.Add(rawAnchors[i]);
+            _prevAnchors.Add(anchors[i]);
         }
 
         float leadRadius = AsteroidLodRules.LeadRadiusMeters(speed, ActiveRadiusMeters);
@@ -531,12 +533,24 @@ internal sealed class AsteroidFieldLod
         return layout;
     }
 
+    private sealed class AdoptCandidate
+    {
+        public Ship Ship = null!;
+        public int FieldId;
+        public int RockIndex;
+        public AsteroidRockSpec Spec = null!;
+        public Vector2 LayoutPos;
+        public int Weight;
+    }
+
     private void AdoptExisting(SimRoot sim, GlobalWarSaveState state)
     {
         WorldModel world = state.World!;
         int adopted = 0;
         int snapped = 0;
-        var cleanup = new List<Ship>();
+        var candidates = new List<AdoptCandidate>();
+        var tagged = new List<Ship>();
+        var keep = new HashSet<Ship>(ReferenceEqualityComparer.Instance);
         foreach (Ship ship in sim.Ships)
         {
             if (!ship.Rules.IsAsteroid || ship.Tags == null || ship.Tags.Count == 0)
@@ -544,7 +558,7 @@ internal sealed class AsteroidFieldLod
                 continue;
             }
             bool hasOurTag = false;
-            bool adoptedThisShip = false;
+            bool alreadyAdopted = false;
             foreach (ID<SimObjectSpawner> tag in ship.Tags)
             {
                 if (!AsteroidFieldLayout.TryParseTag(tag.ToString(), out int fieldId, out int rockIndex))
@@ -570,34 +584,81 @@ internal sealed class AsteroidFieldLod
                     {
                         // Retry after an exception mid-adopt: this rock was already adopted by
                         // this same ship, so keep it instead of treating it as stale.
-                        adoptedThisShip = true;
-                        break;
+                        alreadyAdopted = true;
                     }
-                    // Duplicate tagged ship: keep the first adopted one; the extra tagged copy is
-                    // a stale LOD rock and is removed below so it cannot duplicate the layout.
-                    continue;
+                    // Duplicate tagged ship: keep the first adopted/accepted one; the extra tagged copy
+                    // is a stale LOD rock and is removed below so it cannot duplicate the layout.
+                    break;
                 }
-                var layoutPos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
-                if ((ship.WorldCenter - layoutPos).Length > 0.01f
-                    && !IsBlockedByShipExcept(sim, layoutPos, spec.SpawnRadiusMeters, ship))
+                candidates.Add(new AdoptCandidate
                 {
-                    ship.WorldCenter = layoutPos;
+                    Ship = ship,
+                    FieldId = fieldId,
+                    RockIndex = rockIndex,
+                    Spec = spec,
+                    LayoutPos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY),
+                    Weight = AsteroidLodRules.SlotWeight(spec)
+                });
+                break;
+            }
+            if (hasOurTag)
+            {
+                tagged.Add(ship);
+                if (alreadyAdopted)
+                {
+                    keep.Add(ship);
+                }
+            }
+        }
+        // T18: deterministic order (field, rock, ship id) and a strict ActiveRockSlots cap: excess
+        // or duplicate tagged rocks go to cleanup so the slot budget cannot be exceeded on load.
+        candidates.Sort((a, b) =>
+        {
+            int c = a.FieldId.CompareTo(b.FieldId);
+            if (c != 0) return c;
+            c = a.RockIndex.CompareTo(b.RockIndex);
+            if (c != 0) return c;
+            return ((uint)a.Ship.UniqueID._id).CompareTo((uint)b.Ship.UniqueID._id);
+        });
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            AdoptCandidate cand = candidates[i];
+            var key = (cand.FieldId, cand.RockIndex);
+            if (_active.ContainsKey(key))
+            {
+                continue;
+            }
+            if (_activeSlots + cand.Weight > ActiveRockSlots)
+            {
+                continue;
+            }
+            Ship ship = cand.Ship;
+            try
+            {
+                if ((ship.WorldCenter - cand.LayoutPos).Length > 0.01f
+                    && !IsBlockedByShipExcept(sim, cand.LayoutPos, cand.Spec.SpawnRadiusMeters, ship))
+                {
+                    ship.WorldCenter = cand.LayoutPos;
                     sim.Ships.RefreshShipPosition(ship);
                     snapped++;
                 }
-                int weight = AsteroidLodRules.SlotWeight(spec);
-                _active[key] = new ActiveRock(ship, weight);
-                _activeSlots += weight;
-                adopted++;
-                adoptedThisShip = true;
-                break;
             }
-            if (hasOurTag && !adoptedThisShip)
+            catch
             {
-                // Only LOD rocks carry globalwar.rock.* tags; foreign ships and legacy vanilla
-                // rocks never do, so stale/duplicate/out-of-tolerance tagged ships are safe to
-                // clean up (otherwise the layout would spawn a second rock on the same slot).
-                cleanup.Add(ship);
+                // Disposed/partially loaded rock: leave it for cleanup below.
+                continue;
+            }
+            _active[key] = new ActiveRock(ship, cand.Weight);
+            _activeSlots += cand.Weight;
+            adopted++;
+            keep.Add(ship);
+        }
+        var cleanup = new List<Ship>();
+        for (int i = 0; i < tagged.Count; i++)
+        {
+            if (!keep.Contains(tagged[i]))
+            {
+                cleanup.Add(tagged[i]);
             }
         }
         for (int i = 0; i < cleanup.Count; i++)

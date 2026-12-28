@@ -86,8 +86,7 @@ public static class MaterializationPlanner
         var busy = busyKeys == null ? new HashSet<long>() : new HashSet<long>(busyKeys);
         var byKey = new Dictionary<long, PlannerRecord>();
         var distances = new Dictionary<long, float>();
-        // De-duplicate in input order first (deterministic winner among duplicates), then sort.
-        var seenKeys = new HashSet<long>();
+        // T27: canonical order BEFORE de-duplication so the duplicate winner never depends on input order.
         var recordsSorted = new List<PlannerRecord>(records.Count);
         for (int i = 0; i < records.Count; i++)
         {
@@ -96,9 +95,36 @@ public static class MaterializationPlanner
             {
                 throw new ArgumentOutOfRangeException(nameof(records), "Planner record is null or has negative ShipCount");
             }
-            if (seenKeys.Add(Key(r.Kind, r.Id))) recordsSorted.Add(r);
+            recordsSorted.Add(r);
         }
-        recordsSorted.Sort((a, b) => a.Kind != b.Kind ? a.Kind.CompareTo(b.Kind) : a.Id.CompareTo(b.Id));
+        recordsSorted.Sort((a, b) =>
+        {
+            int c = a.Kind != b.Kind ? a.Kind.CompareTo(b.Kind) : a.Id.CompareTo(b.Id);
+            if (c != 0) return c;
+            c = a.Position.X.CompareTo(b.Position.X);
+            if (c != 0) return c;
+            c = a.Position.Y.CompareTo(b.Position.Y);
+            if (c != 0) return c;
+            c = a.ShipCount.CompareTo(b.ShipCount);
+            if (c != 0) return c;
+            c = a.IsCritical.CompareTo(b.IsCritical);
+            if (c != 0) return c;
+            return a.IsPendingPair.CompareTo(b.IsPendingPair);
+        });
+        var seenKeys = new HashSet<long>();
+        int write = 0;
+        for (int i = 0; i < recordsSorted.Count; i++)
+        {
+            PlannerRecord r = recordsSorted[i];
+            if (seenKeys.Add(Key(r.Kind, r.Id)))
+            {
+                recordsSorted[write++] = r;
+            }
+        }
+        if (write < recordsSorted.Count)
+        {
+            recordsSorted.RemoveRange(write, recordsSorted.Count - write);
+        }
         for (int i = 0; i < recordsSorted.Count; i++)
         {
             PlannerRecord r = recordsSorted[i];

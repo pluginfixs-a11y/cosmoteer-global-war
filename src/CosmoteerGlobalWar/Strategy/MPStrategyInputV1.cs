@@ -50,6 +50,17 @@ internal sealed class MPStrategyInputV1 : MPInput
             ModEntry.LogOnce("STRAT net rejected reason=invalid-sender");
             return;
         }
+        // T08: the claimed player index must belong to the messenger sender.
+        if (!game.TryGetHumanPlayerIndex(playerID, out int resolved) || resolved != playerIndex)
+        {
+            ModEntry.LogOnce("STRAT net rejected reason=sender-mismatch playerIndex=" + playerIndex + " sender=" + playerID);
+            return;
+        }
+        if (Seq < 0)
+        {
+            ModEntry.LogOnce("STRAT net rejected reason=negative-seq seq=" + Seq.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return;
+        }
         if (!IsAllowedMessageType(MessageType))
         {
             ModEntry.LogOnce("STRAT net rejected reason=unknown-message-type type=" + (MessageType ?? "null"));

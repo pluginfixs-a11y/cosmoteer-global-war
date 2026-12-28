@@ -118,8 +118,20 @@ public static class WarSystem
     /// </summary>
     public static float ControlShare(StrategyState state, int factionId)
     {
-        int ownedA = 0;
-        int ownedB = 0;
+        CountCoalitionPoints(state, out int ownedA, out int ownedB);
+        int total = ownedA + ownedB;
+        if (total <= 0)
+        {
+            return 0f;
+        }
+        int owned = factionId == FactionModel.CoalitionA ? ownedA : factionId == FactionModel.CoalitionB ? ownedB : 0;
+        return (float)owned / total;
+    }
+
+    private static void CountCoalitionPoints(StrategyState state, out int ownedA, out int ownedB)
+    {
+        ownedA = 0;
+        ownedB = 0;
         List<SectorState> sectors = state.Sectors;
         for (int i = 0; i < sectors.Count; i++)
         {
@@ -134,13 +146,6 @@ public static class WarSystem
             if (station.FactionId == FactionModel.CoalitionA) ownedA++;
             else if (station.FactionId == FactionModel.CoalitionB) ownedB++;
         }
-        int total = ownedA + ownedB;
-        if (total <= 0)
-        {
-            return 0f;
-        }
-        int owned = factionId == FactionModel.CoalitionA ? ownedA : factionId == FactionModel.CoalitionB ? ownedB : 0;
-        return (float)owned / total;
     }
 
     /// <summary>Control share with the mother-ship loss penalty (O-7 / Q37: -15% per lost mother-ship).</summary>
@@ -229,6 +234,15 @@ public static class WarSystem
             return;
         }
         StrategyTuning tuning = state.Tuning ?? new StrategyTuning();
+        // T47: with zero coalition control points (empty/sandbox world) there is no war score to
+        // capitulate on; reset the hold timers instead of letting the mother-ship penalty capsize a void.
+        CountCoalitionPoints(state, out int pointsA, out int pointsB);
+        if (pointsA + pointsB == 0)
+        {
+            war.ControlBelowTicksA = 0;
+            war.ControlBelowTicksB = 0;
+            return;
+        }
         // Evaluate both coalitions before resolving: with mother-ship penalties both effective
         // shares can drop below the threshold in the same tick (e.g. 50/50 and one loss each).
         bool qualifiesA = UpdateCoalition(state, war, tuning, FactionModel.CoalitionA, tick);

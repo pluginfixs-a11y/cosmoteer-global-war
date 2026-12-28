@@ -413,7 +413,9 @@ public class Iteration015Tests
         Assert.Equal(StrategyHash.Compute(a), StrategyHash.Compute(b));
         reused.ResetScratch();
         Assert.Empty(reused.PendingScratch);
-        Assert.Empty(reused.GridScratch);
+        // T25: GridScratch keeps cleared bucket lists for reuse (reset only above 8192 cells); no stale entries.
+        Assert.All(reused.GridScratch.Values, bucket => Assert.Empty(bucket));
+        Assert.True(reused.GridScratch.Count <= 8192);
     }
 
     // ---------- T3: save codec H5-5/6/7/10, migration step ----------

@@ -1,13 +1,17 @@
 using System;
 using System.Reflection;
+using System.Threading.Tasks;
 using Cosmoteer.Game.Multiplayer;
 using Cosmoteer.Modes;
+using Cosmoteer.Modes.Career;
+using Cosmoteer.Modes.Creative;
 using Cosmoteer.Ships;
 using Cosmoteer.Ships.Parts;
 using Cosmoteer.Ships.Parts.Defenses;
 using Cosmoteer.Ships.Parts.Thrusters;
 using Cosmoteer.Ships.Parts.Weapons;
 using Cosmoteer.Simulation;
+using Halfling.Network;
 using HarmonyLib;
 
 namespace GlobalWar;
@@ -15,8 +19,6 @@ namespace GlobalWar;
 internal static class BoostPatches
 {
     private static int _tickErrors;
-    private static int _tickErrorsLogged;
-    private static int _tickErrorsSuppressed;
 
     public static void Patch(Harmony harmony, PatchReport report)
     {
@@ -64,19 +66,9 @@ internal static class BoostPatches
         catch (Exception ex)
         {
             _tickErrors++;
-            if (_tickErrors <= 5)
+            if (_tickErrors <= 5 || _tickErrors % 100 == 0)
             {
-                _tickErrorsLogged++;
                 ModEntry.Log("BOOST tick error #" + _tickErrors + ": " + ex);
-            }
-            else if (_tickErrors % 100 == 0)
-            {
-                _tickErrorsLogged++;
-                ModEntry.Log("BOOST tick errors total=" + _tickErrors + " suppressed=" + _tickErrorsSuppressed + ": " + ex);
-            }
-            else
-            {
-                _tickErrorsSuppressed++;
             }
         }
     }
@@ -192,6 +184,10 @@ internal static class BoostPatches
     private static void PartHealthChangedPrefix(Part __instance, int oldHealth, int newHealth)
     {
         bool damaged = newHealth < oldHealth;
+        if (damaged)
+        {
+            DamageAttribution.Record(__instance, oldHealth, newHealth);
+        }
         BoostManager.OnPartDamaged(__instance, damaged);
         // H4-M2: damage/destruction AND repair invalidate the radar part scan cache for this ship
         // (a repaired radar block must restore RadarBlocks before the 5 s fallback TTL).
@@ -217,19 +213,58 @@ internal static class BoostPatches
         }
     }
 
-    private static void SavePreparePrefix(Cosmoteer.Game.GameSaveHandler __instance)
+    private static bool SavePreparePrefix(Cosmoteer.Game.GameSaveHandler __instance, ref Task<bool> __result)
     {
-        if (__instance._game?.Mode is GlobalWarGameModeManager manager)
+        Cosmoteer.Game.GameRoot? game = __instance._game;
+        if (game?.Mode is not GlobalWarGameModeManager manager)
         {
+            return true;
+        }
+        try
+        {
+            // T31: skip preparation when the original call will reject the save anyway (blocked/saving
+            // or mode disallows saving): return true = run the original, which shows its own error dialog.
+            if (__instance.IsGameSavingBlocked || __instance.IsSavingAsync || game.Mode == null || !game.Mode.AllowSaveGame)
+            {
+                return true;
+            }
             manager.PrepareStrategySaveCache();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // T31: fail closed without crashing QuickSave/AutoSave (async void callers): abort this save.
+            ModEntry.Log("STRAT cache fail (save aborted) in prefix: " + ex.GetType().Name + ": " + ex.Message);
+            __result = Task.FromResult(false);
+            return false;
         }
     }
 
-    private static void AllowInputPostfix(GameModeManager __instance, MPInput mpInput, ref bool __result)
+    private static void AllowInputPostfix(GameModeManager __instance, MPInput mpInput, int sourcePlayerIndex, MessengerID sourcePlayerID, ref bool __result)
     {
-        if (__instance is GlobalWarGameModeManager && mpInput is MPBoostInput)
+        if (mpInput is not MPBoostInput)
         {
-            __result = true;
+            return;
         }
+        // T05: G1 boost transport must work in Career/Creative (SP and MP) as well as Global War.
+        if (__instance is not CareerGameModeManager && __instance is not CreativeGameModeManager && __instance is not GlobalWarGameModeManager)
+        {
+            return;
+        }
+        // T08: sender validation. In single player BaseSPManager passes LocalPlayerID = MessengerID.Zero
+        // (IsMultiplayer == false), so only multiplayer sessions require a resolvable human player id.
+        if (sourcePlayerIndex < 0)
+        {
+            ModEntry.LogOnce("BOOST net rejected reason=input-player-index playerIndex=" + sourcePlayerIndex);
+            return;
+        }
+        var game = __instance.Game;
+        if (game?.NetManager != null && game.NetManager.IsMultiplayer
+            && (!game.TryGetHumanPlayerIndex(sourcePlayerID, out int resolved) || resolved != sourcePlayerIndex))
+        {
+            ModEntry.LogOnce("BOOST net rejected reason=input-sender playerIndex=" + sourcePlayerIndex + " sender=" + sourcePlayerID);
+            return;
+        }
+        __result = true;
     }
 }

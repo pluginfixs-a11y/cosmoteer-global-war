@@ -46,6 +46,9 @@ GlobalWar
 	SettingsRadarModeHotkeyInvalidFmt = "неизвестная клавиша режима радара: {0}"
 	SettingsRadarPassiveHotkeyInvalidFmt = "неизвестная клавиша пассивного радара: {0}"
 	SettingsApplyError = "Не удалось сохранить настройки. Подробности в логе."
+	SettingsLoadError = "Не удалось загрузить настройки. Подробности в логе."
+	SettingsInvalidGeneric = "Настройки не сохранены: проверьте значения. Подробности в логе."
+	SettingsMultiplayerLocked = "Настройки нельзя менять в сетевой игре."
 
 	WarMap
 	{

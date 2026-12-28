@@ -30,6 +30,7 @@ internal sealed class RadarRuntime
     private static WeakReference<RadarRuntime>? _activeRuntime;
 
     private RadarSystem _system = new RadarSystem(Cfg);
+    private RadarTuning? _appliedCfg;
     private readonly RadarObserver _observer = new RadarObserver { Key = "player:0", FactionId = 0 };
     private readonly List<RadarEntity> _entities = new List<RadarEntity>();
     private readonly Dictionary<string, RadarMode> _modes = new Dictionary<string, RadarMode>(StringComparer.Ordinal);
@@ -263,6 +264,8 @@ internal sealed class RadarRuntime
         _observer.EnemyTracks.Clear();
         _observer.BestShipKey = "";
         _observer.HasBestShip = false;
+        // T43: never carry a sweep timestamp from the previous session/save into the first step.
+        _observer.ResetStepState();
         _lastLogicalTime = -1.0;
         _accumulator = 0.0;
         _forceStep = false;
@@ -278,6 +281,7 @@ internal sealed class RadarRuntime
         BestShip = null;
         BestShipName = "";
         _system = new RadarSystem(Cfg);
+        _appliedCfg = Cfg;
         _modeInputText = "";
         _passiveInputText = "";
         _modeInput = null;
@@ -295,6 +299,7 @@ internal sealed class RadarRuntime
             return;
         }
         EnsureActiveRuntime();
+        ApplyConfigIfChanged();
         _observer.FactionId = state.World != null ? state.World.PlayerFactionId : 0;
         if (game.NetManager != null && game.NetManager.IsMultiplayer)
         {
@@ -302,6 +307,18 @@ internal sealed class RadarRuntime
             if (!_disabledLogged)
             {
                 _disabledLogged = true;
+                // T40: entering multiplayer must not leave the last SP picture/selection in the observer.
+                _observer.Contacts.Clear();
+                _observer.Locks.Clear();
+                _observer.Rwr.Clear();
+                _observer.EnemyTracks.Clear();
+                _observer.Migrations.Clear();
+                _observer.BestShipKey = "";
+                _observer.HasBestShip = false;
+                _lastBestKey = "";
+                SelectedContactKey = null;
+                BestShip = null;
+                BestShipName = "";
                 ModEntry.Log("RADAR disabled reason=multiplayer");
             }
             RadarGui.UpdateVisibility(game, this);
@@ -323,6 +340,8 @@ internal sealed class RadarRuntime
             // Scan cache entries carry old logical timestamps; drop them and restart the round-robin cursor.
             _scanCache.Clear();
             _scanCursor = 0;
+            // T43: a time rewind must not feed a negative dt / reverse sweep into the observer.
+            _observer.ResetStepState();
         }
         double dtLogical = time - _lastLogicalTime;
         _lastLogicalTime = time;
@@ -369,7 +388,58 @@ internal sealed class RadarRuntime
         UpdateRwrLog();
         LogPerformance(time);
         RadarGui.UpdateVisibility(game, this);
-        RadarGui.TickInput(game, this);
+        // T72: radar clicks are consumed in Gui.Input (RadarGui.OnAfterFrameInput), not in Update.
+    }
+
+    /// <summary>
+    /// T68: live config applies a new RadarTuning instance (Configure replaces Cfg). Drop the RadarSystem
+    /// and every 1 Hz/static/ship cache derived from the old tuning so ranges/modes take effect at once.
+    /// </summary>
+    private void ApplyConfigIfChanged()
+    {
+        if (ReferenceEquals(_appliedCfg, Cfg))
+        {
+            return;
+        }
+        _appliedCfg = Cfg;
+        _system = new RadarSystem(Cfg);
+        _recordInfoStrategy = null;
+        _recordInfoTick = -1;
+        _recordInfoCache = null;
+        _seenRecordInfoKeys.Clear();
+        _pruneRecordInfoKeys.Clear();
+        _shipRecordTagCache.Clear();
+        _shipRecordInfoCache.Clear();
+        _staticWorldRef = null;
+        _staticStrategyRef = null;
+        _staticTick = -1;
+        _staticSources.Clear();
+        _staticEntities.Clear();
+        _staticByKey.Clear();
+        _seenStaticKeys.Clear();
+        _pruneStaticKeys.Clear();
+        _farRecords.Clear();
+        _farByKey.Clear();
+        _farPruneKeys.Clear();
+        _farStrategy = null;
+        _farTick = -1;
+        _farLastTime = -1.0;
+        _shipEntities.Clear();
+        _shipKeyCache.Clear();
+        _seenShips.Clear();
+        _seenShipKeys.Clear();
+        _liveRecordKeys.Clear();
+        _pruneShipKeys.Clear();
+        _modes.Clear();
+        _passive.Clear();
+        _scanCache.Clear();
+        _scanRequests.Clear();
+        _fallbackIndices.Clear();
+        _scanCursor = 0;
+        _scansThisWindow = 0;
+        _recordPositions.Clear();
+        _coverage.Clear();
+        ModEntry.Log("RADAR config applied ranges=30/45/55/60 mode=" + Cfg.ModeHotkey + " passive=" + Cfg.PassiveHotkey);
     }
 
     private void EnsureInputs()
@@ -1112,10 +1182,14 @@ internal sealed class RadarRuntime
     {
         if (strategy == null)
         {
+            // T38: the null-strategy branch must clear every far/velocity cache, not only the entity list.
             _farRecords.Clear();
             _farByKey.Clear();
             _farStrategy = null;
             _farTick = -1;
+            _farLastTime = -1.0;
+            _recordPositions.Clear();
+            _seenRecordKeys.Clear();
             return;
         }
         if (ReferenceEquals(_farStrategy, strategy) && _farTick == strategy.Tick) return;

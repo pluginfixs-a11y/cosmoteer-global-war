@@ -359,6 +359,11 @@ public static class HexSectors
         IReadOnlyList<GlobalWar.Core.Radar.RadarCoverageCircle>? friendlyRadarCoverage,
         GlobalWar.Core.Strategy.StrategyState? strategy)
     {
+        // T22: a NaN/negative sight radius would make every distance check false and hide every sector.
+        if (!float.IsFinite(sightRadiusMeters) || sightRadiusMeters < 0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sightRadiusMeters), sightRadiusMeters, "sightRadiusMeters must be finite and >= 0");
+        }
         float sightSq = sightRadiusMeters * sightRadiusMeters;
         // H3-m4: static radar sources do not change while one visibility pass runs over all sectors.
         IReadOnlyList<GlobalWar.Core.Radar.StaticRadarSource> radarSources = GlobalWar.Core.Radar.WorldRadarSources.Build(world, strategy);

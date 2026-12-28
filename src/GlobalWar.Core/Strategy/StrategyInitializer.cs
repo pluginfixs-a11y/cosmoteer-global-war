@@ -493,6 +493,11 @@ public static class StrategyInitializer
 
     public static WorldVector2 ClampToDisk(WorldVector2 pos, float maxRadius)
     {
+        // T28: a non-finite position degrades to the origin instead of poisoning the record.
+        if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y))
+        {
+            return default;
+        }
         float len = pos.Length;
         if (len <= maxRadius || len <= 1e-6f)
         {

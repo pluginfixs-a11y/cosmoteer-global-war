@@ -326,7 +326,7 @@ public sealed class MapSelectionInfo
             Q = sector.Q,
             R = sector.R,
             TitleKey = KindKey(point.Kind),
-            Description = MapDescriptions.ForPoint(world, point, EffectivePointFaction(point, strategy))
+            Description = MapDescriptions.ForPoint(world, point, EffectivePointFaction(point, strategy), strategy)
         };
         return info;
     }
@@ -453,6 +453,29 @@ public sealed class MapSelectionInfo
             {
                 var e = entries[i];
                 entries[i] = (e.FactionId, e.Fraction, e.Exact, e.Floor + 1);
+            }
+            entries.Sort((a, b) => a.FactionId.CompareTo(b.FactionId));
+        }
+        else if (remaining < 0)
+        {
+            // T69: the +1e-4 floor guard can overshoot 100; give back from the smallest fractional
+            // remainder (most negative first) while keeping every floor >= 0.
+            entries.Sort((a, b) =>
+            {
+                float remA = a.Exact - a.Floor;
+                float remB = b.Exact - b.Floor;
+                int c = remA.CompareTo(remB);
+                return c != 0 ? c : a.FactionId.CompareTo(b.FactionId);
+            });
+            for (int i = 0; i < entries.Count && remaining < 0; i++)
+            {
+                var e = entries[i];
+                if (e.Floor <= 0)
+                {
+                    continue;
+                }
+                entries[i] = (e.FactionId, e.Fraction, e.Exact, e.Floor - 1);
+                remaining++;
             }
             entries.Sort((a, b) => a.FactionId.CompareTo(b.FactionId));
         }

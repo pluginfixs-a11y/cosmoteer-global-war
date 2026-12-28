@@ -162,6 +162,14 @@ public sealed class RadarObserver
     internal float SweepDegrees { get; set; }
     internal float PreviousSweepDegrees { get; set; }
     internal double LastStepTime { get; set; } = double.NaN;
+
+    /// <summary>T43: drop sweep/time continuity on a new session, load or logical-time rewind.</summary>
+    public void ResetStepState()
+    {
+        LastStepTime = double.NaN;
+        SweepDegrees = 0f;
+        PreviousSweepDegrees = 0f;
+    }
 }
 
 public sealed class RadarStepContext

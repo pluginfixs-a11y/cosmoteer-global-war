@@ -46,6 +46,9 @@ GlobalWar
 	SettingsRadarModeHotkeyInvalidFmt = "unknown radar mode key: {0}"
 	SettingsRadarPassiveHotkeyInvalidFmt = "unknown radar passive key: {0}"
 	SettingsApplyError = "Could not save settings. See the log for details."
+	SettingsLoadError = "Could not load settings. See the log for details."
+	SettingsInvalidGeneric = "Settings were not saved: check the values. See the log for details."
+	SettingsMultiplayerLocked = "Settings cannot be changed in a multiplayer game."
 
 	WarMap
 	{

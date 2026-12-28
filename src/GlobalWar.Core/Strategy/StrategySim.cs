@@ -39,7 +39,11 @@ public sealed class StrategyTickContext
         {
             bucket.Clear();
         }
-        GridScratch.Clear();
+        // T25: keep bucket lists for reuse; only drop the dictionary if it grew unusually large.
+        if (GridScratch.Count > 8192)
+        {
+            GridScratch.Clear();
+        }
         PendingScratch.Clear();
         NearPairsScratch.Clear();
         FleetShipIndexScratch.Clear();
@@ -645,7 +649,7 @@ public static class StrategySim
 
         const float cell = StrategyConstants.ContactMeters;
         Dictionary<long, List<int>> grid = ctx.GridScratch;
-        grid.Clear();
+        // T25: ResetScratch already cleared every bucket this tick; reuse the lists instead of reallocating.
         for (int i = 0; i < units.Count; i++)
         {
             long key = CellKey(units[i].Position, cell);
@@ -953,8 +957,8 @@ public static class StrategySim
         station.DestroyedAtTick = 0;
         station.LastProductionTick = tick;
         string summary = "station-captured station=" + station.Id + " from=" + oldOwner + " to=" + fleet.FactionId + " tick=" + tick;
-        AddEvent(state, StrategyEventKind.StationCaptured, fleet.FactionId, oldOwner, station.Position, summary);
-        WarSystem.AddNews(state, WarNewsKind.StationCaptured, fleet.FactionId, oldOwner, station.Position, summary);
+        AddEventAt(state, tick, StrategyEventKind.StationCaptured, fleet.FactionId, oldOwner, station.Position, summary);
+        WarSystem.AddNewsAt(state, tick, WarNewsKind.StationCaptured, fleet.FactionId, oldOwner, station.Position, summary);
         WarState war = state.War ??= new WarState();
         war.Stats ??= new WarStats();
         war.Stats.StationsCaptured++;
@@ -1035,8 +1039,8 @@ public static class StrategySim
         station.Health = 0f;
         station.DestroyedAtTick = tick;
         string summary = "station-destroyed station=" + station.Id + " owner=" + owner + " by=" + byFaction + " tick=" + tick;
-        AddEvent(state, StrategyEventKind.StationDestroyed, owner, byFaction, station.Position, summary);
-        WarSystem.AddNews(state, WarNewsKind.StationDestroyed, owner, byFaction, station.Position, summary);
+        AddEventAt(state, tick, StrategyEventKind.StationDestroyed, owner, byFaction, station.Position, summary);
+        WarSystem.AddNewsAt(state, tick, WarNewsKind.StationDestroyed, owner, byFaction, station.Position, summary);
         WarState war = state.War ??= new WarState();
         war.Stats ??= new WarStats();
         war.Stats.StationsDestroyed++;
@@ -1069,6 +1073,13 @@ public static class StrategySim
     {
         if (state == null) throw new ArgumentNullException(nameof(state));
         if (world == null) throw new ArgumentNullException(nameof(world));
+        // T46: reject non-finite/out-of-world positions before any reputation/sector/event mutation
+        // (AddEventAt/ValidateStrategy would otherwise persist an invalid event position).
+        float eventMaxR = world.RadiusMeters + HexSectors.HexRadiusMetersFor(world.RadiusMeters) + 1f;
+        if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || pos.Length > eventMaxR)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pos), "Player action position must be finite and inside the world");
+        }
         state.Factions ??= FactionState.CreateInitial();
         WarSystem.Initialize(state);
         if (tick < 0) tick = state.Tick;
@@ -1417,6 +1428,19 @@ public static class StrategySim
 
     private static bool MoveToward(WorldVector2 pos, WorldVector2 target, float speed, out WorldVector2 next)
     {
+        // T28: never propagate NaN/Infinity from corrupt waypoints into fleet positions.
+        bool posFinite = float.IsFinite(pos.X) && float.IsFinite(pos.Y);
+        bool targetFinite = float.IsFinite(target.X) && float.IsFinite(target.Y);
+        if (!targetFinite || !posFinite)
+        {
+            next = targetFinite ? target : posFinite ? pos : default;
+            return true;
+        }
+        if (!float.IsFinite(speed) || speed <= 0f)
+        {
+            next = pos;
+            return false;
+        }
         float dx = target.X - pos.X;
         float dy = target.Y - pos.Y;
         float distSq = dx * dx + dy * dy;
@@ -1502,15 +1526,11 @@ public static class StrategySim
 
     private static bool PendingUnitExists(string key, HashSet<int> fleetIds, HashSet<int> convoyIds)
     {
-        if (key.Length < 2 || !int.TryParse(key.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id))
+        if (!TryParseUnitKey(key, out StrategyRecordKind kind, out int id))
         {
             return false;
         }
-        if (key[0] == 'F')
-        {
-            return fleetIds.Contains(id);
-        }
-        return key[0] == 'C' && convoyIds.Contains(id);
+        return kind == StrategyRecordKind.Fleet ? fleetIds.Contains(id) : convoyIds.Contains(id);
     }
 
     private static string PairKey(UnitRef a, UnitRef b)

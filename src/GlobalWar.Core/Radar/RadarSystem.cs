@@ -254,6 +254,11 @@ public sealed class RadarSystem
 
     public static bool BeamCrossed(float previousDeg, float currentDeg, float bearingDeg)
     {
+        // T39: a sweep step of a full turn or more crosses every bearing.
+        if (MathF.Abs(currentDeg - previousDeg) >= 360f)
+        {
+            return true;
+        }
         float p = RadarGeometry.NormalizeDegrees(previousDeg);
         float c = RadarGeometry.NormalizeDegrees(currentDeg);
         float b = RadarGeometry.NormalizeDegrees(bearingDeg);
@@ -610,6 +615,11 @@ public sealed class RadarSystem
 
     private static void Snapshot(RadarContact c, RadarEntity target, WorldVector2 observerPos, float clarity, RadarTuning t, double time)
     {
+        // T37: never write a non-finite timestamp/velocity/position into a snapshot (NaN breaks ContactWorldPosition).
+        if (!double.IsFinite(time))
+        {
+            time = double.IsFinite(c.SnapshotTime) ? c.SnapshotTime : 0.0;
+        }
         float q = Math.Max(0.05f, clarity);
         float trueBearing = RadarGeometry.AngleDegrees(observerPos, target.Position);
         float trueRange = observerPos.DistanceTo(target.Position);

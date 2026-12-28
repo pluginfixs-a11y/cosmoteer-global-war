@@ -162,6 +162,12 @@ public static class GlobalWarStateRules
         {
             if (state.Profile.Owner < 0) errors.Add("profile.owner must be >= 0");
             if (state.Profile.Money < 0) errors.Add("profile.money must be >= 0");
+            // T12: non-Main modes own no ship and must never carry money.
+            if (Enum.IsDefined(typeof(GlobalWarPlayMode), state.PlayMode)
+                && state.PlayMode != GlobalWarPlayMode.Main && state.Profile.Money != 0)
+            {
+                errors.Add("profile.money must be 0 for playMode " + state.PlayMode + ", got " + state.Profile.Money);
+            }
             if (state.Profile.ShipSlots < 0) errors.Add("profile.shipSlots must be >= 0");
             if (state.Profile.FleetSlots < 0) errors.Add("profile.fleetSlots must be >= 0");
         }
@@ -329,9 +335,13 @@ public static class GlobalWarStateRules
             if (Finite(sector.ControlA) && Finite(sector.ControlB) && sector.ControlA + sector.ControlB > 100.5f) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] control sum exceeds 100");
             if (sector.FullControlTicks < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative fullControlTicks");
             if (sector.OwnerSinceTick < 0) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] negative ownerSinceTick");
-            if (sector.OwnerFactionId != FactionModel.Neutral && !FactionModel.IsKnown(sector.OwnerFactionId)) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] invalid ownerFactionId " + sector.OwnerFactionId);
-            else if ((sector.OwnerFactionId == FactionModel.Neutral || sector.OwnerFactionId == FactionModel.CoalitionA || sector.OwnerFactionId == FactionModel.CoalitionB)
-                && Finite(sector.ControlA) && Finite(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] owner does not match control");
+            // T45: sectors can only be owned by a coalition (0/1) or be neutral (-1); every other id
+            // (pirates/traders/mining/mercenaries) is invalid, and the owner must always match control.
+            bool validOwner = sector.OwnerFactionId == FactionModel.Neutral
+                || sector.OwnerFactionId == FactionModel.CoalitionA
+                || sector.OwnerFactionId == FactionModel.CoalitionB;
+            if (!validOwner) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] invalid ownerFactionId " + sector.OwnerFactionId);
+            else if (Finite(sector.ControlA) && Finite(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) errors.Add("strategy.sectors[" + sector.Q + "," + sector.R + "] owner does not match control");
             if (i > 0 && strategy.Sectors[i - 1] != null)
             {
                 SectorState prev = strategy.Sectors[i - 1];
@@ -954,6 +964,13 @@ public static class GlobalWarStateCodec
         if (state.Strategy != null && version < 4)
         {
             GlobalWarStateRules.PruneUnknownPendingPairs(state.Strategy);
+        }
+        // T12: only legacy saves (pre-v4) may carry non-zero money in Observer/DevShow; normalize them
+        // on load. A v4 save with non-zero non-Main money is corrupt and rejected by ValidateState.
+        if (version < CurrentSchemaVersion && state.Profile != null && state.Profile.Money != 0
+            && Enum.IsDefined(typeof(GlobalWarPlayMode), state.PlayMode) && state.PlayMode != GlobalWarPlayMode.Main)
+        {
+            state.Profile.Money = 0;
         }
         var errors = GlobalWarStateRules.ValidateState(state);
         if (errors.Count > 0)

@@ -25,6 +25,22 @@ if ($LASTEXITCODE -ne 0) { throw "SimHarness build failed with exit code $LASTEX
 & dotnet build $proj -c Release -o $out --nologo
 if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 
+if (-not $SkipTests) {
+    # T77: fast SimHarness smoke gates (Core determinism + stage-7 synthetic contract). The long
+    # 50 h and --records 1000 runs stay manual and are recorded in docs/Tech_Sim.md / Tech_Perf.md.
+    $quickOut = & dotnet run -c Release --no-build --project $harness -- --quick --determinism 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (($quickOut -join "`n") -match 'DETERMINISM ok')) {
+        $quickOut | Write-Output
+        throw "SimHarness --quick --determinism failed (exit $LASTEXITCODE)"
+    }
+    $loopOut = & dotnet run -c Release --no-build --project $harness -- --stage7-loop --hours 0.1 --determinism 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (($loopOut -join "`n") -match 'DETERMINISM ok')) {
+        $loopOut | Write-Output
+        throw "SimHarness --stage7-loop --hours 0.1 --determinism failed (exit $LASTEXITCODE)"
+    }
+    Write-Output "SimHarness smoke ok: --quick --determinism, --stage7-loop --hours 0.1 --determinism"
+}
+
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item -Path (Join-Path $mod '*') -Destination $out -Recurse -Force
 foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll')) {

@@ -16,6 +16,7 @@ using Halfling.Geometry;
 using Halfling.Gui;
 using Halfling.Gui.Components;
 using Halfling.Gui.Components.Graphics;
+using Halfling.Gui.Components.Hierarchy;
 using Halfling.Graphics;
 using Halfling.Graphics.Text;
 
@@ -32,6 +33,13 @@ internal static class RadarGui
     {
         public LayoutBox? Overlay;
         public LayoutBox? Panel;
+        public GameGui? Gui;
+        public EventHandler<EventArgs>? AfterFrameInput;
+    }
+
+    private static Color FadeColor(Color c, float fade)
+    {
+        return new Color(c.R, c.G, c.B, c.A * fade);
     }
 
     private sealed class SilhouetteEntry
@@ -121,7 +129,16 @@ internal static class RadarGui
         }
         try
         {
-            // A new GameGui means a new game/load: drop stale widget caches of the old GUI/runtime.
+            // A new GameGui means a new game/load: drop stale widget caches of the old GUI/runtime and
+            // detach the old frame-input handler so it cannot keep the old GameRoot alive.
+            foreach (KeyValuePair<GameGui, Installed> oldEntry in InstalledByGui)
+            {
+                Installed old = oldEntry.Value;
+                if (old?.Gui != null && old.AfterFrameInput != null)
+                {
+                    ((IFrameEvents)old.Gui).AfterFrameInput -= old.AfterFrameInput;
+                }
+            }
             InstalledByGui.Clear();
             SilhouetteCache.Clear();
             TextMeasureCache.Clear();
@@ -155,7 +172,10 @@ internal static class RadarGui
             panel.Components.Add(WidgetFader.ShowWhenMapHidden(game, controlActiveState: false, controlOpacity: true, new Vector2(0f, 200f)));
             game.Gui.RootWidget.AddChild(panel);
 
-            InstalledByGui[game.Gui] = new Installed { Overlay = overlay, Panel = panel };
+            // T72: the click must be consumed inside Gui.Input (before GameRoot calls Sim.Input(!Gui.Reacted)).
+            EventHandler<EventArgs> afterFrameInput = (_, _) => OnAfterFrameInput(game, runtime);
+            ((IFrameEvents)game.Gui).AfterFrameInput += afterFrameInput;
+            InstalledByGui[game.Gui] = new Installed { Overlay = overlay, Panel = panel, Gui = game.Gui, AfterFrameInput = afterFrameInput };
             ModEntry.Log("RADAR gui installed panel=(-184,-366,174,174) overlay=fill");
         }
         catch (Exception ex)
@@ -193,7 +213,8 @@ internal static class RadarGui
             return false;
         }
         Minimap? minimap = game.Gui.Minimap;
-        if (minimap == null || !minimap.SelfActive || minimap.RenderSettings.ColorScale.A <= 0f)
+        // T44: same 0.01 alpha threshold as the panel fade and the canvas check.
+        if (minimap == null || !minimap.SelfActive || minimap.RenderSettings.ColorScale.A <= 0.01f)
         {
             return false;
         }
@@ -228,37 +249,57 @@ internal static class RadarGui
         }
     }
 
-    public static void TickInput(GameRoot game, RadarRuntime runtime)
+    private static void OnAfterFrameInput(GameRoot game, RadarRuntime runtime)
     {
-        if (game == null || game.Gui == null || game.Sim == null || runtime == null || !runtime.Enabled || runtime.BestShip == null)
-        {
-            return;
-        }
         try
         {
-            if (!Inputs.General.UIClick.WasPressed || game.Gui.Reacted)
+            if (!TickInput(game, runtime))
             {
                 return;
             }
+            // T72: GuiRoot<TRoot>.Reacted is copied into GameGui.Reacted by GameGui.Input (line 813) right
+            // after AfterFrameInput; setting it here makes GameRoot.Input pass !Gui.Reacted=false to Sim.Input.
+            var guiRoot = (GuiRoot<LayoutBox>)game.Gui;
+            guiRoot.Reacted = true;
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("RADAR input error: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    /// <summary>Returns true when the click was consumed by the radar panel/contact (world input must not see it).</summary>
+    public static bool TickInput(GameRoot game, RadarRuntime runtime)
+    {
+        if (game == null || game.Gui == null || game.Sim == null || runtime == null || !runtime.Enabled || runtime.BestShip == null)
+        {
+            return false;
+        }
+        try
+        {
+            if (!Inputs.General.UIClick.WasPressed || ((GuiRoot<LayoutBox>)game.Gui).Reacted)
+            {
+                return false;
+            }
             if (!ShouldShowRadar(game, runtime))
             {
-                return;
+                return false;
             }
             Vector2 mouse = game.Gui.UIMouseLocation;
             InstalledByGui.TryGetValue(game.Gui, out Installed? inst);
             if (inst?.Panel != null && inst.Panel.SelfActive && inst.Panel.RenderSettings.ColorScale.A > 0.01f && inst.Panel.ScreenRect.Contains(mouse))
             {
                 HandlePanelClick(inst.Panel.ScreenRect, mouse, runtime);
-                return;
+                return true;
             }
             if (game.Gui.Minimap != null && game.Gui.Minimap.ScreenRect.Contains(mouse))
             {
-                return;
+                return false;
             }
             RadarObserver observer = runtime.Observer;
             if (observer == null || !observer.HasBestShip)
             {
-                return;
+                return false;
             }
             RadarTuning tuning = runtime.Tuning;
             double time = SimTime(game);
@@ -274,7 +315,7 @@ internal static class RadarGui
                 Rect cardRect = PlaceCard(selAnchor, view, card.Width, card.Height);
                 if (cardRect.Contains(mouse))
                 {
-                    return;
+                    return false;
                 }
             }
 
@@ -311,10 +352,12 @@ internal static class RadarGui
                     ModEntry.Log("RADAR select key=" + hit + " on=1");
                 }
             }
+            return hit != null;
         }
         catch (Exception ex)
         {
             ModEntry.LogOnce("RADAR input error: " + ex.GetType().Name + ": " + ex.Message);
+            return false;
         }
     }
 
@@ -346,13 +389,20 @@ internal static class RadarGui
 
     private static string T(string key)
     {
+        // T74: never show a raw localization key to the player; log the missing key once instead.
         try
         {
-            return Strings.GetText(key);
+            if (Strings.TryGetText(key, out string? text) && !string.IsNullOrEmpty(text))
+            {
+                return text;
+            }
+            ModEntry.LogOnce("RADAR missing string key=" + key);
+            return "";
         }
-        catch
+        catch (Exception ex)
         {
-            return key;
+            ModEntry.LogOnce("RADAR string error key=" + key + ": " + ex.GetType().Name);
+            return "";
         }
     }
 
@@ -457,6 +507,13 @@ internal static class RadarGui
         {
             return;
         }
+        // T41: the panel receives the minimap ColorScale (fade when the galaxy/war map opens). Multiply
+        // every color's alpha by it, matching the vanilla minimap fade instead of ignoring the argument.
+        float fade = float.IsFinite(colorScale.A) ? Math.Clamp(colorScale.A, 0f, 1f) : 1f;
+        if (fade <= 0.01f)
+        {
+            return;
+        }
         try
         {
             RadarObserver observer = runtime.Observer;
@@ -474,24 +531,26 @@ internal static class RadarGui
             using (gfx.PushClipperIntersect(pixelRect))
             {
                 gfx.SetToMaterial(null);
-                DrawFilledRectImmediate(gfx, uiScreenRect.Left, uiScreenRect.Top, uiScreenRect.Right, uiScreenRect.Bottom, PanelFill);
-                DrawLineImmediate(gfx, new Vector2(uiScreenRect.Left, uiScreenRect.Top), new Vector2(uiScreenRect.Right, uiScreenRect.Top), 1f, PanelBorder);
-                DrawLineImmediate(gfx, new Vector2(uiScreenRect.Left, uiScreenRect.Bottom), new Vector2(uiScreenRect.Right, uiScreenRect.Bottom), 1f, PanelBorder);
-                DrawLineImmediate(gfx, new Vector2(uiScreenRect.Left, uiScreenRect.Top), new Vector2(uiScreenRect.Left, uiScreenRect.Bottom), 1f, PanelBorder);
-                DrawLineImmediate(gfx, new Vector2(uiScreenRect.Right, uiScreenRect.Top), new Vector2(uiScreenRect.Right, uiScreenRect.Bottom), 1f, PanelBorder);
+                Color panelFill = FadeColor(PanelFill, fade);
+                Color panelBorder = FadeColor(PanelBorder, fade);
+                DrawFilledRectImmediate(gfx, uiScreenRect.Left, uiScreenRect.Top, uiScreenRect.Right, uiScreenRect.Bottom, panelFill);
+                DrawLineImmediate(gfx, new Vector2(uiScreenRect.Left, uiScreenRect.Top), new Vector2(uiScreenRect.Right, uiScreenRect.Top), 1f, panelBorder);
+                DrawLineImmediate(gfx, new Vector2(uiScreenRect.Left, uiScreenRect.Bottom), new Vector2(uiScreenRect.Right, uiScreenRect.Bottom), 1f, panelBorder);
+                DrawLineImmediate(gfx, new Vector2(uiScreenRect.Left, uiScreenRect.Top), new Vector2(uiScreenRect.Left, uiScreenRect.Bottom), 1f, panelBorder);
+                DrawLineImmediate(gfx, new Vector2(uiScreenRect.Right, uiScreenRect.Top), new Vector2(uiScreenRect.Right, uiScreenRect.Bottom), 1f, panelBorder);
 
-                DrawButtonBox(gfx, modeRect, modeRect.Contains(mouse) && modeEnabled, modeEnabled);
-                DrawButtonBox(gfx, passiveRect, passiveRect.Contains(mouse), true);
+                DrawButtonBox(gfx, modeRect, modeRect.Contains(mouse) && modeEnabled, modeEnabled, fade);
+                DrawButtonBox(gfx, passiveRect, passiveRect.Contains(mouse), true, fade);
 
                 float cx = uiScreenRect.X + width * 0.5f;
                 float cy = uiScreenRect.Y + height * 0.5f + 8f;
                 float radius = MathF.Min(width, height) * 0.38f;
                 Vector2 center = new Vector2(cx, cy);
-                float circleAlpha = observer.BestActive ? 0.62f : 0.62f * PassiveFovAlphaFactor;
+                float circleAlpha = (observer.BestActive ? 0.62f : 0.62f * PassiveFovAlphaFactor) * fade;
                 DrawCircleOutlineImmediate(gfx, center, radius, 0.9f, new Color(0.72f, 0.76f, 0.80f, circleAlpha), 56);
 
                 // Best radar ship silhouette (green, nose up), behind contact markers.
-                DrawSilhouette(gfx, runtime, center, 40f);
+                DrawSilhouette(gfx, runtime, center, 40f, fade);
 
                 // Sweep bar: 1.5 s per 90 deg, ship-relative frame, logical time (stops on pause).
                 // Passive radar does not sweep (owner 27.12.2026 12:20).
@@ -513,7 +572,7 @@ internal static class RadarGui
                     }
                     float sweepRad = sweep * (MathF.PI / 180f);
                     Vector2 sweepEnd = new Vector2(cx + MathF.Cos(sweepRad) * radius, cy + MathF.Sin(sweepRad) * radius);
-                    DrawLineImmediate(gfx, center, sweepEnd, 1.0f, new Color(0.90f, 0.93f, 0.96f, 0.72f));
+                    DrawLineImmediate(gfx, center, sweepEnd, 1.0f, new Color(0.90f, 0.93f, 0.96f, 0.72f * fade));
                 }
 
                 float displayRange = MathF.Max(1000f, observer.BestRangeMeters);
@@ -521,11 +580,13 @@ internal static class RadarGui
                 FillVisibleContacts(observer, contacts, ownWorld, tuning, time);
                 List<(Vector2 Pos, float Range, Color Color, bool Selected)> labelItems = PanelLabelsScratch;
                 labelItems.Clear();
+                Color markerHalo = FadeColor(MarkerHalo, fade);
+                Color selectedRing = FadeColor(SelectedRing, fade);
                 for (int i = 0; i < contacts.Count; i++)
                 {
                     RadarContact c = contacts[i];
                     bool selected = runtime.SelectedContactKey == c.TargetKey;
-                    float baseAlpha = MathF.Max(0.75f, RadarView.ContactAlpha(c, tuning));
+                    float baseAlpha = MathF.Max(0.75f, RadarView.ContactAlpha(c, tuning)) * fade;
                     Color color = ColorForContact(c, baseAlpha);
                     if (c.State == ContactState.BearingOnly)
                     {
@@ -534,11 +595,11 @@ internal static class RadarGui
                         Vector2 edge = new Vector2(cx + MathF.Cos(rad) * radius, cy + MathF.Sin(rad) * radius);
                         Vector2 inner = new Vector2(cx + MathF.Cos(rad) * (radius - 9f), cy + MathF.Sin(rad) * (radius - 9f));
                         DrawLineImmediate(gfx, inner, edge, 1.8f, color);
-                        DrawDiscImmediate(gfx, edge, 3.2f, MarkerHalo);
+                        DrawDiscImmediate(gfx, edge, 3.2f, markerHalo);
                         DrawDiamondImmediate(gfx, edge, c.Kind == RadarTargetKind.Wreck ? 2.6f : 3.0f, color);
                         if (selected)
                         {
-                            DrawCircleOutlineImmediate(gfx, edge, 6.0f, 1.2f, SelectedRing, 16);
+                            DrawCircleOutlineImmediate(gfx, edge, 6.0f, 1.2f, selectedRing, 16);
                         }
                     }
                     else
@@ -559,11 +620,11 @@ internal static class RadarGui
                         (float px, float py) = RadarView.PanelPositionFromPolar(bearingDeg, rangeMeters, displayRange, cx, cy, radius - 5f, ownHeadingDeg);
                         Vector2 p = new Vector2(px, py);
                         float dotRadius = c.Kind == RadarTargetKind.Wreck ? 3.0f : 3.6f;
-                        DrawDiscImmediate(gfx, p, 5.8f, MarkerHalo);
+                        DrawDiscImmediate(gfx, p, 5.8f, markerHalo);
                         DrawDiscImmediate(gfx, p, dotRadius, color);
                         if (selected)
                         {
-                            DrawCircleOutlineImmediate(gfx, p, 7.8f, 1.4f, SelectedRing, 18);
+                            DrawCircleOutlineImmediate(gfx, p, 7.8f, 1.4f, selectedRing, 18);
                         }
                         labelItems.Add((p, rangeMeters, color, selected));
                     }
@@ -586,8 +647,8 @@ internal static class RadarGui
                     });
                 }
                 string passiveText = observer.BestActive ? T("GlobalWar/Radar/Active") : T("GlobalWar/Radar/Passive");
-                DrawCenteredText(gfx, modeText, modeRect, new Color(0.86f, 0.91f, 0.96f, modeEnabled ? 0.95f : 0.42f), PanelFontSize);
-                DrawCenteredText(gfx, passiveText, passiveRect, new Color(0.86f, 0.91f, 0.96f, observer.BestActive ? 0.72f : 0.95f), PanelFontSize);
+                DrawCenteredText(gfx, modeText, modeRect, new Color(0.86f, 0.91f, 0.96f, (modeEnabled ? 0.95f : 0.42f) * fade), PanelFontSize);
+                DrawCenteredText(gfx, passiveText, passiveRect, new Color(0.86f, 0.91f, 0.96f, (observer.BestActive ? 0.72f : 0.95f) * fade), PanelFontSize);
 
                 // Distance labels: selected first, then nearest contacts; a label that would overlap
                 // an already placed label is skipped so a cluster of contacts never turns into mush.
@@ -613,7 +674,7 @@ internal static class RadarGui
                         continue;
                     }
                     occupied.Add(Rect.FromEdges(topLeft.X, topLeft.Y, topLeft.X + tw, topLeft.Y + labelHeight));
-                    Font.Default.DrawText(gfx, dist, topLeft, color, LabelBackdrop, PanelFontSize, 1f, FontStyle.Regular, 0f, orthographic: false);
+                    Font.Default.DrawText(gfx, dist, topLeft, color, FadeColor(LabelBackdrop, fade), PanelFontSize, 1f, FontStyle.Regular, 0f, orthographic: false);
                 }
             }
         }
@@ -623,17 +684,20 @@ internal static class RadarGui
         }
     }
 
-    private static void DrawButtonBox(GraphicsManager gfx, Rect rect, bool hovered, bool enabled = true)
+    private static void DrawButtonBox(GraphicsManager gfx, Rect rect, bool hovered, bool enabled = true, float fade = 1f)
     {
-        DrawFilledRectImmediate(gfx, rect.Left, rect.Top, rect.Right, rect.Bottom, hovered ? PanelButtonHover : enabled ? PanelButtonFill : new Color(0.08f, 0.11f, 0.16f, 0.48f));
+        Color fill = hovered ? PanelButtonHover : enabled ? PanelButtonFill : new Color(0.08f, 0.11f, 0.16f, 0.48f);
         Color border = hovered ? new Color(0.72f, 0.84f, 0.95f, 0.85f) : enabled ? new Color(0.32f, 0.50f, 0.68f, 0.45f) : new Color(0.32f, 0.40f, 0.50f, 0.25f);
+        fill = FadeColor(fill, fade);
+        border = FadeColor(border, fade);
+        DrawFilledRectImmediate(gfx, rect.Left, rect.Top, rect.Right, rect.Bottom, fill);
         DrawLineImmediate(gfx, new Vector2(rect.Left, rect.Top), new Vector2(rect.Right, rect.Top), 0.8f, border);
         DrawLineImmediate(gfx, new Vector2(rect.Left, rect.Bottom), new Vector2(rect.Right, rect.Bottom), 0.8f, border);
         DrawLineImmediate(gfx, new Vector2(rect.Left, rect.Top), new Vector2(rect.Left, rect.Bottom), 0.8f, border);
         DrawLineImmediate(gfx, new Vector2(rect.Right, rect.Top), new Vector2(rect.Right, rect.Bottom), 0.8f, border);
     }
 
-    private static void DrawSilhouette(GraphicsManager gfx, RadarRuntime runtime, Vector2 center, float maxSize)
+    private static void DrawSilhouette(GraphicsManager gfx, RadarRuntime runtime, Vector2 center, float maxSize, float fade = 1f)
     {
         Ship? ship = runtime.BestShip;
         if (ship == null || ship.Parts == null || ship.Parts.Count == 0)
@@ -664,6 +728,7 @@ internal static class RadarGui
         float ox = center.X - (entry.MinX + entry.MaxX) * 0.5f * scale;
         float oy = center.Y - (entry.MinY + entry.MaxY) * 0.5f * scale;
         gfx.SetToMaterial(null);
+        Color silhouetteColor = FadeColor(SilhouetteColor, fade);
         for (int i = 0; i < prepared.Count; i++)
         {
             (float pcx, float pcy, float pw, float ph) = prepared[i];
@@ -671,10 +736,10 @@ internal static class RadarGui
             float py = oy + pcy * scale;
             float hw = pw * scale * 0.5f;
             float hh = ph * scale * 0.5f;
-            Quad q = new Quad(Rect.FromEdges(px - hw, py - hh, px + hw, py + hh), delta, SilhouetteColor);
+            Quad q = new Quad(Rect.FromEdges(px - hw, py - hh, px + hw, py + hh), delta, silhouetteColor);
             gfx.Draw(in q);
         }
-        DrawLineImmediate(gfx, new Vector2(center.X, oy - 4f), new Vector2(center.X, oy - 1f), 1.4f, SilhouetteColor);
+        DrawLineImmediate(gfx, new Vector2(center.X, oy - 4f), new Vector2(center.X, oy - 1f), 1.4f, silhouetteColor);
     }
 
     private static void FillSilhouetteEntry(SilhouetteEntry entry, Ship ship, long signature)
@@ -1141,7 +1206,13 @@ internal static class RadarGui
         center = new Vector2(
             Math.Clamp(center.X, mm.X + margin, MathF.Max(mm.X + margin, mm.Right - margin)),
             Math.Clamp(center.Y, mm.Y + margin, MathF.Max(mm.Y + margin, mm.Bottom - margin)));
-        DrawRwrAround(gfx, center, observer, tuning, time, 1f, radius, -rotation * (180f / MathF.PI));
+        // T41: minimap RWR follows the minimap's own fade (ColorScale.A) instead of a hard-coded 1.
+        float mmFade = float.IsFinite(minimap.RenderSettings.ColorScale.A) ? Math.Clamp(minimap.RenderSettings.ColorScale.A, 0f, 1f) : 1f;
+        if (mmFade <= 0.01f)
+        {
+            return;
+        }
+        DrawRwrAround(gfx, center, observer, tuning, time, mmFade, radius, -rotation * (180f / MathF.PI));
     }
 
     private static readonly System.Reflection.FieldInfo? MinimapWorldRectField =

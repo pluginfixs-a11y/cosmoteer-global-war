@@ -35,8 +35,6 @@ internal sealed class ShipBoostState
 
     public bool TurnCapApplied { get; set; }
 
-    public float StoredMaxAngularVelocity { get; set; }
-
     public float StoredBaseAngularVelocity { get; set; }
 
     public bool BaseAngularCaptured { get; set; }

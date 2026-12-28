@@ -136,6 +136,11 @@ public static class StrategyAuthority
         {
             return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "negative tick or seq" };
         }
+        if (delta.Seq <= delta.BaseSeq)
+        {
+            // T71: a delta must advance the sequence it is based on.
+            return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "seq <= baseSeq" };
+        }
         if (delta.Seq <= lastAckedSeq)
         {
             return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.StaleSeq, Detail = "seq <= lastAckedSeq" };

@@ -72,6 +72,12 @@ public static class GlobalWarConfigIO
 
     public static GlobalWarConfig Load(string path)
     {
+        return LoadInternal(path, out _);
+    }
+
+    private static GlobalWarConfig LoadInternal(string path, out bool migrated)
+    {
+        migrated = false;
         if (!File.Exists(path))
         {
             throw new FileNotFoundException("Config file not found: " + path, path);
@@ -117,6 +123,7 @@ public static class GlobalWarConfigIO
                 config.Boost.AiBoostEnabled = true;
             }
             config.ConfigVersion = CurrentConfigVersion;
+            migrated = true;
         }
         var errors = ValidateAll(config);
         if (errors.Count > 0)
@@ -131,7 +138,13 @@ public static class GlobalWarConfigIO
         GlobalWarConfig config;
         if (File.Exists(path))
         {
-            config = Load(path);
+            config = LoadInternal(path, out bool migrated);
+            if (migrated)
+            {
+                // T13: persist the migrated schema once so the next load does not re-run migration.
+                Save(path, config, log);
+                log("CONFIG migrated to v" + CurrentConfigVersion + " at " + path);
+            }
         }
         else
         {

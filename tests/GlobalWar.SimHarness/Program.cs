@@ -330,9 +330,11 @@ internal static class Program
     {
         Stage7Result first = RunStage7Once(hours, seed, radius);
         bool perfSmoke = false; // stage7 loop has no perf sampling/record trimming
+        // T79: this is a synthetic contract smoke (RealBattleTracker + StrategySim.ResolveRealBattle on
+        // Core records), NOT the live game runtime contour (StrategyRuntime/physical ships); stage 7.
         string line = string.Format(
             CultureInfo.InvariantCulture,
-            "STAGE7 hours={0:0.##} ticks={1} realBattles={2} materializations={3} dematerializations={4} pendingEvents={5} pendingEnd={6} playerActions={7} invariants={8} negative={9} nan={10} outside={11} perfSmoke={12} stateHash={13}",
+            "STAGE7 hours={0:0.##} ticks={1} realBattles={2} materializations={3} dematerializations={4} pendingEvents={5} pendingEnd={6} playerActions={7} invariants={8} negative={9} nan={10} outside={11} perfSmoke={12} syntheticContract=1 stateHash={13}",
             hours, first.Ticks, first.RealBattles, first.Materializations, first.Dematerializations, first.PendingEvents, first.PendingAtEnd, first.PlayerActions,
             first.Invariants ? 1 : 0, first.Negative ? 1 : 0, first.Nan ? 1 : 0, first.Outside ? 1 : 0, perfSmoke ? 1 : 0, first.Hash);
         Console.WriteLine(line);
@@ -340,8 +342,12 @@ internal static class Program
         {
             Stage7Result second = RunStage7Once(hours, seed, radius);
             bool secondClean = !second.Invariants && !second.Negative && !second.Nan && !second.Outside;
+            // T80: compare every counter a successful run reports, not only hash/battles/ticks.
             bool ok = secondClean && second.Hash == first.Hash && second.RealBattles == first.RealBattles && second.Ticks == first.Ticks
-                && second.PendingAtEnd == first.PendingAtEnd && second.PlayerActions == first.PlayerActions;
+                && second.PendingAtEnd == first.PendingAtEnd && second.PlayerActions == first.PlayerActions
+                && second.PendingEvents == first.PendingEvents
+                && second.Materializations == first.Materializations
+                && second.Dematerializations == first.Dematerializations;
             Console.WriteLine("DETERMINISM " + (ok ? "ok" : "FAIL") + " hash1=" + first.Hash + " hash2=" + second.Hash);
             if (!ok) return 3;
         }
@@ -351,6 +357,7 @@ internal static class Program
             var report = new Dictionary<string, object?>
             {
                 ["stage7Loop"] = true,
+                ["syntheticContract"] = true,
                 ["hours"] = hours,
                 ["ticks"] = first.Ticks,
                 ["realBattles"] = first.RealBattles,
@@ -477,6 +484,12 @@ internal static class Program
                     result.RealBattles++;
                     battleDone = true;
                 }
+                else
+                {
+                    // T59: a rejected resolution is a contract failure, never a silent success.
+                    Console.Error.WriteLine("STAGE7 resolve rejected pair=" + r.PairKey + " tick=" + state.Tick.ToString(CultureInfo.InvariantCulture));
+                    result.Invariants = true;
+                }
             }
             if (state.PendingPairs.Count > 0)
             {
@@ -516,6 +529,12 @@ internal static class Program
                                     result.RealBattles++;
                                     battleDone = true;
                                     engagedLoserKey = null;
+                                }
+                                else
+                                {
+                                    // T59: wiped unit closed but resolution rejected -> stop as a failure.
+                                    Console.Error.WriteLine("STAGE7 resolve rejected pair=" + r.PairKey + " tick=" + state.Tick.ToString(CultureInfo.InvariantCulture));
+                                    result.Invariants = true;
                                 }
                             }
                         }

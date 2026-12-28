@@ -10,6 +10,29 @@ public static class ModEntry
 {
     private static bool _initialized;
     private static readonly HashSet<string> LoggedOnce = new HashSet<string>(StringComparer.Ordinal);
+    private static WeakReference<Cosmoteer.Game.GameRoot>? _currentGame;
+
+    /// <summary>T06: tracks the active game weakly so settings can refuse live apply in multiplayer.</summary>
+    internal static void SetCurrentGame(Cosmoteer.Game.GameRoot? game)
+    {
+        _currentGame = game == null ? null : new WeakReference<Cosmoteer.Game.GameRoot>(game);
+    }
+
+    internal static bool IsMultiplayerGame()
+    {
+        try
+        {
+            if (_currentGame != null && _currentGame.TryGetTarget(out Cosmoteer.Game.GameRoot? game) && game != null && game.NetManager != null)
+            {
+                return game.NetManager.IsMultiplayer;
+            }
+        }
+        catch
+        {
+            // Disposed game/net manager: treat as single player (nothing to lock).
+        }
+        return false;
+    }
 
     internal static string ModDir
     {
@@ -109,6 +132,17 @@ public static class ModEntry
 
             if (report.Failures > 0)
             {
+                // T60: roll back already-applied Harmony patches before throwing so ModLoader does not
+                // continue with a half-patched mod (silent degradation).
+                try
+                {
+                    harmony.UnpatchAll("globalwar.cosmoteer_mod");
+                    Log("PATCH rollback: UnpatchAll globalwar.cosmoteer_mod");
+                }
+                catch (Exception rollbackEx)
+                {
+                    Log("PATCH rollback error: " + rollbackEx.GetType().Name + ": " + rollbackEx.Message);
+                }
                 throw new InvalidOperationException("Global War base failed to apply " + report.Failures + " required patch(es); see global-war.log. Mod disabled to avoid silent degradation.");
             }
             Log("BOOT ok: all required patches applied");

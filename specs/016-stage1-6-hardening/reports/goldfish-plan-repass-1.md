@@ -1,0 +1,30 @@
+# Goldfish повторный проход плана 016 (комплектность + правда о коде), 28.12.2026
+
+Вердикт: **blocker/major нет**. Все blocker/major из `goldfish-plan-1/2/3` внесены в `plan.md` и Verify по исходнику; масштаб этапа 7 не затронут, требования `requirements.md` отражены полностью.
+
+## 1. Проверка предыдущих blocker/major
+
+- **A3/T47 (`plan.md:28`, ранее ломал `Iteration015Tests.cs:527,544`)**: исправлено верно. `WarState.cs:119-144` `ControlShare` сохраняет `0f` при `total<=0`, а guard propose в `WarSystem.Tick`/`UpdateCoalition` (`WarState.cs:223-273`) при `ownedA+ownedB==0` сбрасывает `ControlBelowTicksA/B` и выходит; `EffectiveControlShare` (`:147-162`) не вызывается, поэтому `MotherShipsLost>=5` не капитулирует пустой мир, а два существующих `Assert.Equal(0f, ...)` не ломаются.
+- **B2/C2 (`plan.md:52`, `BoostNetRules.cs`)**: исправлено верно. `tests/GlobalWar.Tests/GlobalWar.Tests.csproj:18-20` линкует только `BoostConfig.cs`/`BoostMath.cs`/`GlobalWarState.cs`; добавленный `<Compile Include="..\..\src\CosmoteerGlobalWar\BoostNetRules.cs" Link="BoostNetRules.cs" />` закрывает разрыв. `BoostTuning` (`BoostConfig.cs:23-41`) состоит из 12 double + bool + Hotkey, то есть `Signature` (FNV-1a, invariant `R`, без Hotkey) и парсер не требуют ссылок на игру.
+- **B11/T72 (`plan.md:75`, `Reacted` в `AfterFrameInput`)**: исправлено верно. `GuiRoot.cs:210` `public bool Reacted { get; private set; }`, `:662-663` `Reacted = flag; AfterFrameInput?.Invoke(...)`; `GameGui.cs:218` объявляет `public new bool Reacted`, `:811-813` на кадре нажатия (`UIClick.WasPressed == true`) выполняет `Reacted = base.Reacted`, после чего `GameRoot.cs:1579` вызывает `Sim.Input(!Gui.Reacted)`. Установка `((GuiRoot)game.Gui).Reacted = true` в обработчике до `:813` в тот же кадр блокирует world-ввод; `<Publicize Include="Cosmoteer;HalflingCore" />` (`CosmoteerGlobalWar.csproj:21`) даёт доступ к private setter. Новый Harmony-патч не нужен, PATCHES=18.
+- **B1/B9 T31 (`plan.md:45,60`, `EnsureSaveJson` / `Task.FromResult`)**: исправлено верно. `GameSaveHandler.cs:206` `async Task<bool> TrySaveAsAsync(...)`; Harmony `ref Task<bool> __result` + `using System.Threading.Tasks;` + семантика `return true` (выполнить оригинал) / `return false` + `__result=Task.FromResult(false)` (прервать сейв) работоспособны. `StrategyRuntime.cs:410-443` уже имеет `_saveTask = null` в `:416` и fallback `_cachedStateJson` для прямых `SaveTo`; `InvalidateSaveCache()` при ошибке `GlobalWarModeManager.cs:131-146` устраняет stale-кэш, дублирования сброса `_saveTask` нет.
+- Остальные minor из предыдущих раундов тоже закрыты: A14/T22 (`HexSectors.cs:362`), B4/T14 (`GlobalWarSettingsGui.cs:181-191,166-179` без двойной локализации), B1/T05 (SP `MessengerID.Zero`, `BaseSPManager.cs:29,87`), B5/B12 (`WeakEventHandler.cs:302,367`, `Strings.cs:68` `EventHandler<EventArgs>`, `Strings.cs:312` главный поток), B13 (`AsteroidFieldLod.cs:199-231,621-626` порядок `_prevAnchors` после deband + clamp dt), A13/T13 (v4-gate в `GlobalWarState.cs:909,933,954-958`; `LoadOrCreate` сохраняет только при `migrated`), A4 (дефолт `strategy=null` сохраняет 4 вызова `MapSelectionInfoTests.cs:311-314`), §4 (чекпоинты, reviewer на диффы, scorecard, строки ответа), C3 (213/213).
+
+## 2. Исполнимость против текущего репо
+
+- HEAD `075a85c`, `git status --short` только `?? specs/016-stage1-6-hardening/`, базовые числа §1 совпадают с `requirements.md:20`.
+- A1 (`StrategicAI.cs:45-64,144-150`): `WorldModel.PlayerFactionId` = 0/1 (`WorldModel.cs:89`), `WarSystem.IsHostile` (`WarState.cs:95-113`) уже учитывает O-8; post-capitulation пиратские станции добавляются без изменения pre-capitulation динамики, существующий `AI_SkipsCapitulatedCoalition` в тесте без пиратских станций не ломается.
+- A2 (`TerritoryState.cs:300-337`), A5 (`StrategySim.cs:1068-1080`), A7 (`MapSelectionInfo.cs:435-469`), A8 (`RadarView.cs:50-73`), A10 (`StrategyProtocol.cs:129-154`), A11 (`StrategyRuntimeRules.cs:60-64`, `StrategyRuntime.cs:2767-2841`), A12 (`GlobalWarState.cs:321-340`, `GlobalWarStateTests.cs:56-66`), B9 T65 (`StrategyRuntime.cs:290-308,739-749,1729-1740,1143`), B14 (`scripts/build.ps1:14-26`), B15 (`Program.cs:339-347,504-523`) — все ссылки и сигнатуры существуют; существующие ассерты (`Iteration015Tests.cs:321-322`, `StrategyTests.cs:1189-1194`, `MapSelectionInfoTests.cs:268-292,311-314`, `WarTests.cs:92,186-252`) с запланированными правками совместимы.
+- B5/B12 `WeakEventHandler.SubscribeStatic` требует `EventHandler<EventArgs>` (`WeakEventHandler.cs:317`), `UnsubscribeStatic` сопоставляет Target+Method (`:74`), то есть хранение делегата не обязательно; синглтон-слушатель `BoostGui` живёт процесс, `WarMapGui` отписывается в `PoppedDelayed` (`WarMapGui.cs:222-234`).
+- B1 `AllowMPInput` (`GameModeManager.cs:596`) виртуальный с 3 параметрами; `CareerGameModeManager.cs:920` и `CreativeGameModeManager.cs:341` вызывают `base.AllowMPInput`, поэтому Harmony-патч на базовом методе срабатывает; SP `BaseSPManager.cs:87` передаёт `MessengerID.Zero`.
+- B9 T51 `Sim.CurrentActionSourcePlayer?.PlayerId` подтверждён декомпилом (`PartComponent.cs:485`, `StatusApplicator.cs:387`); B3 `Harmony.UnpatchAll("globalwar.cosmoteer_mod")` корректен для единственного ID патчей.
+
+## 3. Minor / nit (не блокируют реализацию)
+
+- **minor** `plan.md:28,134` (A3): упоминается несуществующий метод `EvaluateCapitulation`; реальный вход `WarSystem.Tick`/`UpdateCoalition` (`WarState.cs:223-273`). Уточнить имя, чтобы не искать несуществующий символ.
+- **minor** `plan.md:53` (B3): `SetCurrentGame` нужно вызывать до ранних `return` в `BoostGui.CreateModeSpecificGuiPostfix` (`BoostGui.cs:62-70`), иначе в MP Career/Creative (`NetManager != null`) флаг `IsMultiplayerGame()` не выставится и блокировка настроек T06 не сработает.
+- **nit** `plan.md:63` (B9 T30): формулировка про счётчик `job.Spawned.Count` неоднозначна («оставить или считать bound»); зафиксировать один вариант.
+
+## 4. Не проверено
+
+Сборка, тесты, билд-гейты и игровой смоук не запускались (read-only ревью плана); поведение `AfterFrameInput` + `Reacted` и кликов радара в живой игре требует смоука из §4.8.

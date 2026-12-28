@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json;
 using Cosmoteer.Game;
 using Cosmoteer.Game.Multiplayer;
 using Cosmoteer.Ships;
@@ -23,31 +22,26 @@ internal sealed class MPBoostInput : MPInput
 
     internal MPBoostInput(string payload)
     {
-        Payload = payload;
+        Payload = payload ?? "";
     }
 
     public override void Execute(GameRoot game, int playerIndex, MessengerID playerID, bool force = false)
     {
-        if (Payload.Length > 20000)
+        // T06/T09: validate sender, payload shape and tuning signature before touching any ship.
+        if (playerIndex < 0 || !game.TryGetHumanPlayerIndex(playerID, out int resolved) || resolved != playerIndex)
         {
+            ModEntry.LogOnce("BOOST net rejected reason=sender playerIndex=" + playerIndex + " sender=" + playerID);
             return;
         }
-        if (!game.TryGetHumanPlayerIndex(playerID, out int resolved) || resolved != playerIndex || playerIndex < 0)
+        if (!BoostNetRules.TryParsePayload(Payload, out string sig, out uint[] ids))
         {
-            ModEntry.Log("BOOST net rejected: playerIndex=" + playerIndex + " resolved=" + resolved + " sender=" + playerID);
+            ModEntry.LogOnce("BOOST net rejected reason=invalid-payload");
             return;
         }
-        uint[]? ids;
-        try
+        string localSig = BoostNetRules.Signature(BoostManager.Cfg);
+        if (!string.Equals(sig, localSig, StringComparison.Ordinal))
         {
-            ids = JsonSerializer.Deserialize<uint[]>(Payload);
-        }
-        catch (JsonException)
-        {
-            return;
-        }
-        if (ids == null || ids.Length == 0 || ids.Length > 256)
-        {
+            ModEntry.LogOnce("BOOST net rejected reason=tuning-mismatch remote=" + sig + " local=" + localSig);
             return;
         }
         double now = (double)game.Sim.LogicalTime;
@@ -77,12 +71,15 @@ internal static class BoostNetwork
         {
             return;
         }
-        uint[] ids = ships.Select(s => (uint)s.UniqueID._id).Distinct().Take(256).ToArray();
+        uint[] ids = ships.Select(s => (uint)s.UniqueID._id).Distinct().Take(BoostNetRules.MaxIds).ToArray();
         if (ids.Length == 0)
         {
+            ModEntry.LogOnce("BOOST net skipped reason=no-ships");
             return;
         }
-        string payload = JsonSerializer.Serialize(ids);
+        // T06: tuning signature travels with the request; peers with a different config reject it.
+        string sig = BoostNetRules.Signature(BoostManager.Cfg);
+        string payload = BoostNetRules.BuildPayload(sig, ids);
         game.NetManager.EnqueueInput(new MPBoostInput(payload));
     }
 }

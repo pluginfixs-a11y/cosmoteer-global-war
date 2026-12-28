@@ -1,0 +1,166 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+
+namespace GlobalWar;
+
+/// <summary>
+/// T06/T09/T10: pure (game-free) rules for the G1 boost MP payload: tuning signature and a strict
+/// payload parser (length/count/format limits, deduplicated ids). Linked into GlobalWar.Tests.
+/// </summary>
+public static class BoostNetRules
+{
+    public const int MaxPayloadLength = 4096;
+    public const int MaxIds = 256;
+    private const int SignatureLength = 16;
+
+    /// <summary>FNV-1a 64-bit over every BoostTuning field except Hotkey (a client hotkey may differ).</summary>
+    public static string Signature(BoostTuning? tuning)
+    {
+        BoostTuning t = tuning ?? new BoostTuning();
+        ulong hash = 14695981039346656037UL;
+        void Mix(string text)
+        {
+            for (int i = 0; i < text.Length; i++)
+            {
+                hash ^= text[i];
+                hash *= 1099511628211UL;
+            }
+            hash ^= (byte)'|';
+            hash *= 1099511628211UL;
+        }
+        void MixDouble(double value)
+        {
+            // Normalize negative zero so -0.0 and 0.0 share a signature.
+            double v = value == 0.0 ? 0.0 : value;
+            Mix(v.ToString("R", CultureInfo.InvariantCulture));
+        }
+        MixDouble(t.ChargeSeconds);
+        MixDouble(t.BaseMultiplier);
+        MixDouble(t.BonusPerSuperEngine);
+        MixDouble(t.MaxMultiplier);
+        MixDouble(t.SmallShipMassTonnes);
+        MixDouble(t.HugeShipMassTonnes);
+        MixDouble(t.HugeShipSizeScale);
+        MixDouble(t.ChargeMaxSpeedFactor);
+        MixDouble(t.ActiveTurnRateFactor);
+        MixDouble(t.RecoverySeconds);
+        MixDouble(t.RecoverySmallScale);
+        MixDouble(t.RecoveryHugeScale);
+        Mix(t.AiBoostEnabled ? "1" : "0");
+        return hash.ToString("x16", CultureInfo.InvariantCulture);
+    }
+
+    public static string BuildPayload(string signature, IEnumerable<uint>? ids)
+    {
+        var list = new List<uint>();
+        var seen = new HashSet<uint>();
+        if (ids != null)
+        {
+            foreach (uint id in ids)
+            {
+                if (list.Count >= MaxIds)
+                {
+                    break;
+                }
+                if (seen.Add(id))
+                {
+                    list.Add(id);
+                }
+            }
+        }
+        var sb = new StringBuilder(32 + list.Count * 8);
+        sb.Append("{\"sig\":\"").Append(signature ?? "").Append("\",\"ids\":[");
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append(',');
+            }
+            sb.Append(list[i].ToString(CultureInfo.InvariantCulture));
+        }
+        sb.Append("]}");
+        return sb.ToString();
+    }
+
+    public static bool TryParsePayload(string? payload, out string signature, out uint[] ids)
+    {
+        signature = "";
+        ids = Array.Empty<uint>();
+        if (string.IsNullOrEmpty(payload) || payload.Length > MaxPayloadLength)
+        {
+            return false;
+        }
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(payload);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+            if (!root.TryGetProperty("sig", out JsonElement sigEl) || sigEl.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+            string? sigText = sigEl.GetString();
+            if (sigText == null || sigText.Length != SignatureLength || !IsLowerHex(sigText))
+            {
+                return false;
+            }
+            if (!root.TryGetProperty("ids", out JsonElement idsEl) || idsEl.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+            int rawCount = idsEl.GetArrayLength();
+            if (rawCount <= 0 || rawCount > MaxIds)
+            {
+                return false;
+            }
+            var seen = new HashSet<uint>();
+            var list = new List<uint>(rawCount);
+            foreach (JsonElement item in idsEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Number || !item.TryGetUInt32(out uint id))
+                {
+                    return false;
+                }
+                if (seen.Add(id))
+                {
+                    list.Add(id);
+                }
+            }
+            if (list.Count == 0)
+            {
+                return false;
+            }
+            signature = sigText;
+            ids = list.ToArray();
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsLowerHex(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!ok)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}

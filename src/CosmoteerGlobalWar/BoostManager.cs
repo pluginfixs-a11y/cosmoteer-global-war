@@ -332,6 +332,12 @@ internal static class BoostManager
             {
                 SyncPhase(ship, state, now);
             }
+            if (state.Timers.Phase == BoostPhase.Active)
+            {
+                // T03: ApplyTurnCap is idempotent (always derived from the stored vanilla base); re-apply
+                // every tick so an external physics/rollback reset of MaxAbsAngularVelocity heals itself.
+                ApplyTurnCap(ship, state);
+            }
 
             ApplyFlightAssist(ship, state, now, fixedInterval);
             TryAutoCancelOnArrival(ship, state, now);

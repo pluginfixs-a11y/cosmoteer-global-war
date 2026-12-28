@@ -308,26 +308,34 @@ public static class TerritoryState
                 {
                     int minority = 1 - owner;
                     float share = MathF.Min(tuning.ResettlementMinorShare, own - tuning.OwnerControlThreshold);
-                    if (share < 0f) share = 0f;
-                    AddControl(sector, owner, -share);
-                    // A capitulated coalition does not get sectors back for free (O-8 sandbox):
-                    // the owner simply drops below 100%, no combat happens.
-                    bool minorityCapitulated = WarSystem.IsCapitulated(state, minority);
-                    if (!minorityCapitulated)
+                    if (!(share > 0f))
                     {
-                        AddControl(sector, minority, share);
+                        // Zero/NaN resettlement share: nothing moves, so no fake SectorResettled event
+                        // and no resettle counter spam; the full-control streak resets.
+                        sector.FullControlTicks = 0;
                     }
-                    sector.FullControlTicks = 0;
-                    // Keep owner/control consistent at extreme tuning (threshold 75, or threshold <=50 with share 50):
-                    // RefreshOwner runs before the event so the summary and FactionA name the actual owner.
-                    RefreshOwner(state, world, sector, tick);
-                    int ownerAfter = sector.OwnerFactionId;
-                    WorldVector2 center = SectorCenter(world, sector);
-                    string summary = "sector-resettled " + sector.Q + "," + sector.R + " owner=" + ownerAfter + " minority=" + minority + " tick=" + tick;
-                    int shareFaction = minorityCapitulated ? FactionModel.Neutral : minority;
-                    StrategySim.AddEventAt(state, tick, StrategyEventKind.SectorResettled, ownerAfter, shareFaction, center, summary);
-                    WarSystem.AddNewsAt(state, tick, WarNewsKind.SectorResettled, ownerAfter, shareFaction, center, summary);
-                    war.Stats.SectorResettles++;
+                    else
+                    {
+                        AddControl(sector, owner, -share);
+                        // A capitulated coalition does not get sectors back for free (O-8 sandbox):
+                        // the owner simply drops below 100%, no combat happens.
+                        bool minorityCapitulated = WarSystem.IsCapitulated(state, minority);
+                        if (!minorityCapitulated)
+                        {
+                            AddControl(sector, minority, share);
+                        }
+                        sector.FullControlTicks = 0;
+                        // Keep owner/control consistent at extreme tuning (threshold 75, or threshold <=50 with share 50):
+                        // RefreshOwner runs before the event so the summary and FactionA name the actual owner.
+                        RefreshOwner(state, world, sector, tick);
+                        int ownerAfter = sector.OwnerFactionId;
+                        WorldVector2 center = SectorCenter(world, sector);
+                        string summary = "sector-resettled " + sector.Q + "," + sector.R + " owner=" + ownerAfter + " minority=" + minority + " tick=" + tick;
+                        int shareFaction = minorityCapitulated ? FactionModel.Neutral : minority;
+                        StrategySim.AddEventAt(state, tick, StrategyEventKind.SectorResettled, ownerAfter, shareFaction, center, summary);
+                        WarSystem.AddNewsAt(state, tick, WarNewsKind.SectorResettled, ownerAfter, shareFaction, center, summary);
+                        war.Stats.SectorResettles++;
+                    }
                 }
             }
             else

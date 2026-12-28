@@ -172,8 +172,9 @@ internal sealed class GlobalWarSettingsPanel
         }
         catch (Exception ex)
         {
-            error = "CONFIG load error (" + context + "): " + ex.GetType().Name + ": " + ex.Message;
-            ModEntry.Log(error);
+            // T14: the dialog gets a localized generic text; raw exception details stay in the log only.
+            ModEntry.Log("CONFIG load error (" + context + "): " + ex.GetType().Name + ": " + ex.Message);
+            error = Strings.GetText("GlobalWar/SettingsLoadError");
             return new GlobalWarConfig();
         }
     }
@@ -182,7 +183,8 @@ internal sealed class GlobalWarSettingsPanel
     {
         try
         {
-            _ = OneButtonDialog.Show(Strings.FormatText("GlobalWar/SettingsInvalidFmt", message));
+            // The message is already player-facing localized text (SettingsLoadError).
+            _ = OneButtonDialog.Show(message);
         }
         catch (Exception ex)
         {
@@ -226,12 +228,20 @@ internal sealed class GlobalWarSettingsPanel
 
     public static bool ApplyDraft(GlobalWarConfig draft)
     {
+        // T06: live config apply in multiplayer would desync boost tuning/radar rules between peers.
+        if (ModEntry.IsMultiplayerGame())
+        {
+            ModEntry.Log("CONFIG apply blocked: multiplayer session");
+            _ = OneButtonDialog.Show(Strings.GetText("GlobalWar/SettingsMultiplayerLocked"));
+            return false;
+        }
         var errors = CollectErrors(draft);
         if (errors.Count > 0)
         {
+            // T14: player sees one localized message; the detailed validation errors stay in the log.
             string joined = string.Join("; ", errors);
             ModEntry.Log("CONFIG invalid: " + joined);
-            _ = OneButtonDialog.Show(Strings.FormatText("GlobalWar/SettingsInvalidFmt", joined));
+            _ = OneButtonDialog.Show(Strings.GetText("GlobalWar/SettingsInvalidGeneric"));
             return false;
         }
         try

@@ -59,8 +59,22 @@ public static class StrategicAI
         enemyStations.Sort((a, b) => a.Id.CompareTo(b.Id));
         if (!WarSystem.IsHostile(state, factionId, enemyFaction))
         {
-            // War over (O-8 sandbox): no attack orders against the capitulated coalition.
+            // War over (O-8 sandbox): no attack orders against the capitulated coalition, but the
+            // winner keeps fighting pirate stations (including the loser's converted remnants).
             enemyStations.Clear();
+            for (int i = 0; i < state.Stations.Count; i++)
+            {
+                StationRecord station = state.Stations[i];
+                if (station.DestroyedAtTick > 0)
+                {
+                    continue;
+                }
+                if (station.FactionId == FactionModel.Pirates)
+                {
+                    enemyStations.Add(station);
+                }
+            }
+            enemyStations.Sort((a, b) => a.Id.CompareTo(b.Id));
         }
 
         var assigned = new HashSet<int>();
@@ -141,8 +155,9 @@ public static class StrategicAI
             }
             WarState war = state.War ??= new WarState();
             war.Stats ??= new WarStats();
-            bool hostileToPlayer = !(ctx.World.PlayerFactionId == factionId)
-                || FactionModel.GetReputation(state.Factions ?? new FactionState(), factionId) <= FactionModel.HostileThreshold;
+            bool hostileToPlayer = WarSystem.IsHostile(state, factionId, ctx.World.PlayerFactionId)
+                || (ctx.World.PlayerFactionId == factionId
+                    && FactionModel.GetReputation(state.Factions ?? new FactionState(), factionId) <= FactionModel.HostileThreshold);
             // Cooldown is shared between coalitions, but both coalitions may react in the same decision tick.
             bool cooldownReady = war.LastPlayerThreatTick == 0
                 || tick == war.LastPlayerThreatTick

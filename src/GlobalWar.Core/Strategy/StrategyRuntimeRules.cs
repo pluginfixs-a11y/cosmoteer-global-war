@@ -57,10 +57,25 @@ public static class StrategyRuntimeRules
         return elapsedMs >= budgetMs;
     }
 
-    /// <summary>H1-B1: StateBytes candidates that must never be pruned (pinned, pending pair or critical).</summary>
+    /// <summary>
+    /// T29/H1-B1: StateBytes candidates that must never be pruned. Only pinned records and units in an
+    /// active pending pair are hard-protected; CoalitionA (the third flag) is a priority, not immunity,
+    /// so the 2 MB cap always holds (see ComparePruneCandidates).
+    /// </summary>
     public static bool IsProtectedFromPrune(bool pinned, bool pendingPair, bool critical)
     {
-        return pinned || pendingPair || critical;
+        return pinned || pendingPair;
+    }
+
+    /// <summary>T29: cap order - non-priority records first, farther first, then by key (CoalitionA is pruned last).</summary>
+    public static int ComparePruneCandidates(bool priorityA, float distA, long keyA, bool priorityB, float distB, long keyB)
+    {
+        if (priorityA != priorityB)
+        {
+            return priorityA ? 1 : -1;
+        }
+        int d = distB.CompareTo(distA);
+        return d != 0 ? d : keyA.CompareTo(keyB);
     }
 
     /// <summary>H1-B2/RealBattle: deterministic winner when both sides of a battle are wiped in one frame.</summary>

@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using GlobalWar.Core.Factions;
+using GlobalWar.Core.Strategy;
+using GlobalWar.Core.War;
 
 namespace GlobalWar.Core.World;
 
@@ -37,13 +40,22 @@ public static class MapDescriptions
 {
     private const string P = MapSelectionInfo.KeyPrefix;
 
-    public static FactionRelation Relation(int playerFactionId, int ownerFactionId)
+    public static FactionRelation Relation(int playerFactionId, int ownerFactionId, StrategyState? strategy = null)
     {
         if (ownerFactionId >= 0 && ownerFactionId == playerFactionId)
         {
             return FactionRelation.Own;
         }
-        return ownerFactionId >= 0 ? FactionRelation.Other : FactionRelation.Neutral;
+        if (ownerFactionId < 0)
+        {
+            return FactionRelation.Neutral;
+        }
+        // Dynamic hostility (stage 6): only pirates and the opposing coalition (until O-8 capitulation)
+        // are enemies; traders/miners/mercenaries and a capitulated coalition are neutral (Q25/О-8).
+        bool hostile = strategy != null
+            ? WarSystem.IsHostile(strategy, playerFactionId, ownerFactionId)
+            : FactionModel.BaseHostile(playerFactionId, ownerFactionId);
+        return hostile ? FactionRelation.Other : FactionRelation.Neutral;
     }
 
     /// <summary>
@@ -91,11 +103,11 @@ public static class MapDescriptions
     }
 
     /// <summary>Point description with an explicit current owner (stage 6: station ownership changes in strategy).</summary>
-    public static MapDescription ForPoint(WorldModel world, StrategicPoint point, int factionId)
+    public static MapDescription ForPoint(WorldModel world, StrategicPoint point, int factionId, StrategyState? strategy = null)
     {
         if (world == null) throw new ArgumentNullException(nameof(world));
         if (point == null) throw new ArgumentNullException(nameof(point));
-        FactionRelation relation = Relation(world.PlayerFactionId, factionId);
+        FactionRelation relation = Relation(world.PlayerFactionId, factionId, strategy);
         string keyPointSuffix = point.IsKeyPoint ? MapDescription.AsKey(P + "DescKeyPointSuffix") : "";
         string kind = MapDescription.AsKey(MapSelectionInfo.KindKey(point.Kind));
         var description = new MapDescription();

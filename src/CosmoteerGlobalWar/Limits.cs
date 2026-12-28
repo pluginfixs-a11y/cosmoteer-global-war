@@ -36,7 +36,6 @@ internal static class Limits
     public static bool StartupForceUnlimitedLinearVelocity { get; private set; } = true;
     private static bool _startupCaptured;
 
-    public static int ReplacedWallConstants { get; private set; }
     private static bool _velocityLogged;
     private static readonly FieldInfo WorldRadiusField = AccessTools.Field(typeof(GlobalWarWorld), nameof(GlobalWarWorld.WorldRadius))
         ?? throw new MissingFieldException(typeof(GlobalWarWorld).FullName, nameof(GlobalWarWorld.WorldRadius));
@@ -167,7 +166,6 @@ internal static class Limits
             }
             yield return instruction;
         }
-        ReplacedWallConstants += replaced;
         if (replaced != expected)
         {
             throw new InvalidOperationException("Unexpected native world boundary count in " + original.DeclaringType?.FullName + "." + original.Name + ": expected " + expected + ", replaced " + replaced + " (game version mismatch?)");

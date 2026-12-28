@@ -58,6 +58,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         _strategy.Bind(State);
         _radar.BindStrategy(_strategy);
         Active = this;
+        ModEntry.SetCurrentGame(game);
         ModEntry.Log("MODE new: seed=" + init.RandSeed
             + " difficulty=" + init.Difficulty
             + " worldRadius=" + init.WorldRadiusMeters.ToString(CultureInfo.InvariantCulture)
@@ -71,8 +72,10 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     {
         if (string.IsNullOrWhiteSpace(StateJson))
         {
-            State = GlobalWarStateRules.CreateNew(Init.RandSeed, Init.Difficulty, Init.WorldRadiusMeters, Init.PlayMode);
-            ModEntry.Log("STATE missing in save: recreated from Init " + InitSummary());
+            // T11/T15: fail closed. Silently recreating the state from Init would drop the whole
+            // world/profile/strategy and overwrite the player's save on the next save.
+            ModEntry.Log("STATE missing in save (init={" + InitSummary() + "}): aborting load instead of recreating the world");
+            throw new InvalidDataException("Global War save has no StateJson (state block missing); refusing to silently reset the save");
         }
         else
         {
@@ -99,6 +102,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         _strategy.Bind(State);
         _radar.BindStrategy(_strategy);
         Active = this;
+        ModEntry.SetCurrentGame(Game);
         ModEntry.Log("MODE loaded: schemaVersion=" + State.SchemaVersion
             + " seed=" + State.Seed
             + " difficulty=" + State.Difficulty
@@ -141,12 +145,15 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         catch (Exception ex)
         {
             ModEntry.Log("STRAT cache fail (save aborted): " + ex.GetType().Name + ": " + ex.Message);
+            // T31: never let a later direct SaveTo reuse the previous snapshot after a failed save.
+            _strategy.InvalidateSaveCache();
             throw;
         }
     }
 
     public override void FinishInitNewGame()
     {
+        _lastVisibilityUpdateSeconds = -1000.0;
         WorldPatches.ApplyRuntimeRules(globalWarActive: true);
         base.FinishInitNewGame();
         if (!State.WorldSpawned)
@@ -170,6 +177,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         SpawnStarterShip();
         if (State.PlayMode == GlobalWarPlayMode.DevShow)
         {
+            ForceObserverEconomy();
             ModEntry.Log("DEV SHOW (skeleton): world/fleets in stages 4-7/12c");
         }
         WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
@@ -280,6 +288,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     public override void OnGameStarting(bool loaded)
     {
         _hashCacheValid = false;
+        _lastVisibilityUpdateSeconds = -1000.0;
         WorldPatches.ApplyRuntimeRules(globalWarActive: true);
         RepairLegacySimMode();
         base.OnGameStarting(loaded);
@@ -377,10 +386,10 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             State.Strategy);
     }
 
-    /// <summary>Observer mode owns no ship: keep money zero on new game and on load.</summary>
+    /// <summary>T12: non-Main modes (Observer, DevShow) own no economy: keep money zero on new game, load and update.</summary>
     private void ForceObserverEconomy()
     {
-        if (State.PlayMode != GlobalWarPlayMode.Observer)
+        if (State.PlayMode == GlobalWarPlayMode.Main)
         {
             return;
         }
@@ -410,10 +419,10 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             // Money is owned by the game (PlayerState.Money); reputation is a mod profile field with
             // no vanilla source yet, so it is only cached for the background save header.
             PlayerState playerState = Game.GetPlayerState(Game.LocalPlayerIndex, deterministic: true);
-            if (State.PlayMode == GlobalWarPlayMode.Observer)
+            if (State.PlayMode != GlobalWarPlayMode.Main)
             {
-                // Observer mode owns no ship and must keep money zero for the whole session, not only
-                // at new game/load: anything that changes PlayerState.Money must not leak into the save.
+                // T12: Observer/DevShow own no ship and must keep money zero for the whole session, not
+                // only at new game/load: anything that changes PlayerState.Money must not leak into the save.
                 if (playerState.Money != 0)
                 {
                     playerState.Money = 0;

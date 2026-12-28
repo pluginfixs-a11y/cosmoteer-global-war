@@ -52,9 +52,14 @@ public static class RadarView
         x = 0f;
         y = 0f;
         if (!contact.HasSnapshotPosition) return false;
-        double t = double.IsNaN(time) || double.IsInfinity(time)
-            ? contact.SnapshotTime
-            : Math.Max(time, contact.SnapshotTime);
+        if (double.IsNaN(time) || double.IsInfinity(time) || time < contact.SnapshotTime)
+        {
+            // T42: rewind/unknown time freezes the current snapshot (no dead reckoning, no blend to Prev).
+            x = contact.SnapshotWorldX;
+            y = contact.SnapshotWorldY;
+            return !(float.IsNaN(x) || float.IsNaN(y) || float.IsInfinity(x) || float.IsInfinity(y));
+        }
+        double t = time;
         double newAge = Math.Clamp(t - contact.SnapshotTime, 0.0, tuning.DeadReckonMaxSeconds);
         double nx = contact.SnapshotWorldX + contact.SnapshotVelocityX * newAge;
         double ny = contact.SnapshotWorldY + contact.SnapshotVelocityY * newAge;
