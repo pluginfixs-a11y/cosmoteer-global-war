@@ -299,7 +299,6 @@ internal sealed class RadarRuntime
             return;
         }
         EnsureActiveRuntime();
-        ApplyConfigIfChanged();
         _observer.FactionId = state.World != null ? state.World.PlayerFactionId : 0;
         if (game.NetManager != null && game.NetManager.IsMultiplayer)
         {
@@ -325,6 +324,9 @@ internal sealed class RadarRuntime
             return;
         }
         _disabledLogged = false;
+        // Review-3 nit: apply config after the MP early-return so _forceStep is never set in a
+        // multiplayer session (where radar never steps and the flag would stay set).
+        ApplyConfigIfChanged();
 
         double time = game.Sim.LogicalTime.Seconds;
         if (_lastLogicalTime < 0.0 || time < _lastLogicalTime)

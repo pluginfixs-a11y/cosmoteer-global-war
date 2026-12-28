@@ -71,13 +71,15 @@ public class BoostNetRulesTests
     public void Authorization_CreativeSentinel_AcceptsAnyCommandableShip_RejectsUncommandableAndWrongOwner()
     {
         // Creative: local human index is -4, ships carry PlayerIndex 0, IsCommandableBy(-4) is true.
-        Assert.True(BoostNetRules.IsShipAuthorizedForBoost(BoostNetRules.CreativePlayerIndex, 0, commandableBySender: true));
-        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(BoostNetRules.CreativePlayerIndex, 0, commandableBySender: false));
+        Assert.True(BoostNetRules.IsShipAuthorizedForBoost(BoostNetRules.CreativePlayerIndex, 0, commandableBySender: true, creativeMode: true));
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(BoostNetRules.CreativePlayerIndex, 0, commandableBySender: false, creativeMode: true));
+        // The -4 sentinel is only valid in Creative; outside it must be rejected.
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(BoostNetRules.CreativePlayerIndex, 0, commandableBySender: true, creativeMode: false));
         // Career/GW: owner index must match and sender must be non-negative.
-        Assert.True(BoostNetRules.IsShipAuthorizedForBoost(1, 1, commandableBySender: true));
-        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(1, 2, commandableBySender: true));
-        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(0, -4, commandableBySender: true));
-        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(-5, -4, commandableBySender: true));
+        Assert.True(BoostNetRules.IsShipAuthorizedForBoost(1, 1, commandableBySender: true, creativeMode: false));
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(1, 2, commandableBySender: true, creativeMode: false));
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(0, -4, commandableBySender: true, creativeMode: false));
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(-5, -4, commandableBySender: true, creativeMode: false));
     }
 
     [Fact]

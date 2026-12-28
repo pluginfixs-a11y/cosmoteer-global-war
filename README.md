@@ -30,7 +30,7 @@
 pwsh -File scripts/build.ps1
 ```
 
-Результат собирается в `build/mod`. `build.ps1` прогоняет xUnit-тесты (410), быстрый прогон `SimHarness --quick --determinism` и синтетический контрактный смоук `--stage7-loop --hours 0.1 --determinism`. Скрипт `scripts/install-mod.ps1` устанавливает мод в локальный профиль владельца (игра должна быть закрыта).
+Результат собирается в `build/mod`. `build.ps1` прогоняет xUnit-тесты (416), быстрый прогон `SimHarness --quick --determinism` и синтетический контрактный смоук `--stage7-loop --hours 0.1 --determinism`. Скрипт `scripts/install-mod.ps1` устанавливает мод в локальный профиль владельца (игра должна быть закрыта).
 
 ## Документация
 

@@ -58,7 +58,7 @@ internal sealed class MPBoostInput : MPInput
             }
             // T05-fix: Creative ships carry PlayerIndex 0 (LocalPlayerIndex = -4), so the owner-index
             // equality must not be required for the Creative sentinel; IsCommandableBy(-4) is true.
-            bool authorized = force || BoostNetRules.IsShipAuthorizedForBoost(playerIndex, ship.Metadata.PlayerIndex, ship.Commands.IsCommandableBy(playerIndex));
+            bool authorized = force || BoostNetRules.IsShipAuthorizedForBoost(playerIndex, ship.Metadata.PlayerIndex, ship.Commands.IsCommandableBy(playerIndex), creativeSentinel);
             if (!authorized)
             {
                 ModEntry.Log("BOOST net unauthorized ship=" + rawId + " owner=" + ship.Metadata.PlayerIndex + " player=" + playerIndex);

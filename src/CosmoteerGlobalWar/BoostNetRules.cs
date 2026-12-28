@@ -28,7 +28,7 @@ public static class BoostNetRules
     /// PlayerIndex 0 (PlaceShipState/NewShipState) and vanilla CommandManager.IsCommandableBy(-4)
     /// accepts any ship, so in Creative the commandable check alone decides.
     /// </summary>
-    public static bool IsShipAuthorizedForBoost(int playerIndex, int shipOwnerPlayerIndex, bool commandableBySender)
+    public static bool IsShipAuthorizedForBoost(int playerIndex, int shipOwnerPlayerIndex, bool commandableBySender, bool creativeMode)
     {
         if (!commandableBySender)
         {
@@ -36,7 +36,7 @@ public static class BoostNetRules
         }
         if (playerIndex == CreativePlayerIndex)
         {
-            return true;
+            return creativeMode;
         }
         return playerIndex >= 0 && shipOwnerPlayerIndex == playerIndex;
     }

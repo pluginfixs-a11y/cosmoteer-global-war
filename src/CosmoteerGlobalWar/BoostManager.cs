@@ -789,13 +789,15 @@ internal static class BoostManager
 
     public static void HandleToggle(Ship ship, double now)
     {
-        ShipBoostState state = GetOrCreate(ship);
-        BindDrag(ship, state);
+        // Review-3 minor: reject ineligible ships (junk/asteroid/no engine+reactor) before creating
+        // state or attaching the drag solver; a Creative MP client may target any ship id (-4 wildcard).
         if (!IsEligible(ship))
         {
-            ModEntry.Log("BOOST toggle ignored ship=" + ShipId(ship) + " reason=not eligible (need engine + reactor, not junk/asteroid)");
+            ModEntry.LogOnce("BOOST toggle ignored ship=" + ShipId(ship) + " reason=not eligible (need engine + reactor, not junk/asteroid)");
             return;
         }
+        ShipBoostState state = GetOrCreate(ship);
+        BindDrag(ship, state);
         double mass = MassOf(ship);
         int super = CountSuperEngines(ship);
         double multiplier = BoostMath.ComputeMultiplier(super, mass, Cfg);
