@@ -18,6 +18,23 @@ public static class ModEntry
         _currentGame = game == null ? null : new WeakReference<Cosmoteer.Game.GameRoot>(game);
     }
 
+    /// <summary>T06-fix: clears the tracked game when that exact session is disposed/ended.</summary>
+    internal static void ClearCurrentGame(Cosmoteer.Game.GameRoot? game)
+    {
+        try
+        {
+            if (game != null && _currentGame != null && _currentGame.TryGetTarget(out Cosmoteer.Game.GameRoot? current)
+                && ReferenceEquals(current, game))
+            {
+                _currentGame = null;
+            }
+        }
+        catch
+        {
+            _currentGame = null;
+        }
+    }
+
     internal static bool IsMultiplayerGame()
     {
         try

@@ -124,3 +124,13 @@
 - **Патчи:** 18 (`PATCHES applied=18 failed=0`); `strategy.GameModeManager.AllowMPInput` (17-й), `strategy.GameSaveHandler.TrySaveAsAsync` (18-й), `gui.OnToggleMapClicked` (карта войны вместо галактической). `BoostPatches.AllowMPInput` postfix срабатывает только для `GlobalWarGameModeManager` (вне GW не вмешивается).
 - **Настройки:** ошибка применения показывается игроку строкой `SettingsApplyError` («Не удалось сохранить настройки. Подробности в логе.» / EN), сырой текст исключения остаётся только в логе; `BoostGui` проверяет `NetManager` на null.
 - **Сборка/тесты:** 272/272 xUnit (27.12.2026), `SimHarness --determinism` ok; список изменений - `specs/010-cleanup-007d/plan.md` §4 и `audit.md`.
+
+## 13. Актуальное на 28.12.2026 (016)
+
+- **Режимы и деньги:** `CreateNew` для Observer/DevShow ставит `Profile.Money = 0`. С 016 `ValidateState` требует `money == 0` для всех non-Main (v4; ненулевое значение - ошибка загрузки), а `Deserialize` нормализует `money` в 0 только для legacy-сейвов (schema < 4). Рантайм (`ForceObserverEconomy`, `SyncProfileFromGame`) держит 0 для Observer и DevShow на старте, загрузке и каждом `Update`.
+- **Повреждённый сейв:** отсутствие `StateJson` в режиме Global War - fail-closed: лог `STATE missing in save (init={...})` и `InvalidDataException`; молчаливое пересоздание мира из `Init` (потеря профиля/стратегии и перезапись сейва) удалено (T11/T15).
+- **Видимость мира:** `_lastVisibilityUpdateSeconds` сбрасывается в `FinishInitNewGame`/`OnGameStarting`, поэтому обновление видимости стартует в первом же кадре после старта/загрузки (T16).
+- **Настройки:** живые настройки мода в MP заблокированы (`SettingsMultiplayerLocked`, конфиг не пишется); `LoadConfigForUi` отдаёт в диалог локализованный `SettingsLoadError` без сырого текста исключения; ошибки валидации - `SettingsInvalidGeneric`, детали - в лог (`SettingsInvalidFmt` остаётся в строках как исторический шаблон). Миграция конфига (v0/v1 -> v2) сохраняется на диск в `LoadOrCreate` (атомарно), `Load` на отсутствующем файле по-прежнему бросает `FileNotFoundException`.
+- **Схема:** v4 (012), миграции v1->v2->v3->v4; `ValidateStrategy`: владелец сектора только `{-1,0,1}` и всегда совпадает с `ComputeOwner` (T45).
+- **Патчи:** 18 (`PATCHES applied=18 failed=0`); при провале любого патча `ModEntry` снимает все патчи (`harmony.UnpatchAll("globalwar.cosmoteer_mod")`) перед исключением (T60).
+- **Сборка/тесты (016):** 410/410 xUnit; `build.ps1` дополнительно гоняет `SimHarness --quick --determinism` и `--stage7-loop --hours 0.1 --determinism`; `SimHarness --determinism` 50 ч зелёный.

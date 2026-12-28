@@ -20,7 +20,7 @@
   - HUD: статус и полоса только в Charging (`РАЗГОН: ЗАРЯДКА N с`) и Recovery (`РАЗГОН: ТОРМОЖЕНИЕ N с`); в Active плашки нет (скорость и выбранная кнопка), в Idle скрыто; кнопка `.IsSelected` только в Charging/Active;
   - кнопка разгона: иконка `Resources/boost_icon.png` без тёмного фона (только голубые шевроны), тултип с названием и кратким описанием (`GlobalWar/BoostTooltip`, подстановка `Boost.Hotkey`, задан также в `InputDisabledText`) показывается при наведении всегда по явному требованию владельца 25.12.2026 (отменяет прежний инвариант «в Idle тултип пустой»);
   - клавиша K (`Boost.Hotkey`), B = редактор корабля; сверх-двигатель отключается через postfix `MinActivation`/`MaxActivation` = 0.
-- Тепло и расплав отключены и удалены из рантайма (отложенная идея).
+- Тепло и расплав сверх-разгона отключены и удалены из рантайма (отложенная идея). Уточнение 016 (T02): в `mod/ships/super_engine/super_engine.rules` у унаследованной детали остаются ванильные overclock heat-компоненты движка; это не тепло сверх-разгона, правила детали не менялись.
 - Деталь `globalwar.super_engine`: наследует `base_med_part_terran_overclock.rules`, цена 60 steel / 40 coil / 10 tritanium / 5 hyperium, ThrusterForce 1500, MaxHealth 5000, ProhibitBelow 18.
 
 ## Числа и формулы
@@ -115,3 +115,18 @@
 - H6-8/I4-minor: `GlobalWarConfig` v2 (`CurrentConfigVersion=2`, `Boost.AiBoostEnabled` default true, миграция 0/1->2, валидация 0..2); в GUI настроек секция Radar (`RwrMinAlpha` 0.2..1, `ModeHotkey`/`PassiveHotkey` с `RadarHotkey.IsValid`) и чекбокс AI; `ApplyLiveConfig` применяет `BoostManager`/`RadarRuntime`/`Limits.Configure` (`RequiresRestart` только для `ForceUnlimitedLinearVelocity`). Строки ru/en: паритет ключей сохранён (проверено тестом/ревью).
 - Карта войны (H4-M3/H4-m3/I4-major хвост): статический слой кэша без `strategyHash`, но с `VisibilityHash`; динамический слой (контроль/владение/станции) перестраивается по `strategyHash`, кводы только изменившихся hex; `RebuildInspector` и `VisibilityHash` не чаще раза в 0.25 с логического времени; `MapSelectionInfo.StrategyControl` для владельца 2..5 отдаёт 100% владельца.
 
+
+## Итерация 016 (28.12.2026): буст, настройки, патчи
+
+- T05: `BoostPatches.AllowInputPostfix` разрешает `MPBoostInput` для `CareerGameModeManager`/`CreativeGameModeManager`/`GlobalWarGameModeManager` (транспорт G1 снова работает в SP и MP Career/Creative; стратегический вход остаётся только в Global War). `StrategyAllowInputPostfix` без изменений. G1 подтверждён владельцем 25.12.2026 на сборке с 14 патчами; на 18 патчах не перепроверялся.
+- T03: в фазе Active `BoostManager.Tick` каждый тик пере-применяет идемпотентный `ApplyTurnCap` (кап выводится из сохранённого ванильного `StoredBaseAngularVelocity`), внешний сброс `MaxAbsAngularVelocity` лечится сам.
+- T06/T09/T10: payload `MPBoostInput` - JSON `{"sig":"...","ids":[...]}`; подпись `BoostNetRules.Signature(BoostTuning)` (FNV-1a по всем полям кроме Hotkey); лимиты 256 id / 4096 символов, дедуп, отказ с логом `BOOST net rejected reason=...` (`sender`, `invalid-payload`, `tuning-mismatch`, `input-sender`, `input-player-index`); парсер вынесен в чистый `BoostNetRules.cs` (линкуется в тесты).
+- T08: `AllowInputPostfix` проверяет `sourcePlayerIndex >= 0`, а в MP - `TryGetHumanPlayerIndex(sourcePlayerID) == sourcePlayerIndex`; в SP `BaseSPManager` передаёт `MessengerID.Zero`/`IsMultiplayer=false`, локальный вход не отклоняется. `MPStrategyInputV1.Execute` дополнительно требует совпадение отправителя и `Seq >= 0`.
+- T13: `GlobalWarConfigIO.LoadInternal(out migrated)`; `LoadOrCreate` сохраняет мигрированный конфиг (v0/v1 -> v2) один раз атомарно; `Load` на отсутствующем файле бросает `FileNotFoundException` как раньше.
+- T14: локализованные ошибки настроек: `SettingsLoadError` (ошибка загрузки/разбора), `SettingsInvalidGeneric` (ошибки валидации черновика), `SettingsMultiplayerLocked` (живое применение в MP запрещено, запись не выполняется); сырой текст и детали - только в лог. `SettingsInvalidFmt`/`SettingsApplyError` остаются в строках (исторический шаблон/ошибка сохранения).
+- T31: `SavePreparePrefix(..., ref Task<bool> __result)` пропускает подготовку при `IsGameSavingBlocked`/`IsSavingAsync`/`!AllowSaveGame` (оригинал сам покажет отказ), при исключении логирует `STRAT cache fail (save aborted)`, инвалидирует кэш (`InvalidateSaveCache`) и возвращает `__result = Task.FromResult(false)` без падения `QuickSave`/`AutoSave`; прямой `SaveTo` (краш-репорт/фидбек/ресинк) по-прежнему использует последний валидный кэш. В MP снимки буста при сохранении не снимаются.
+- T51: `Part.OnHealthChanged` prefix пишет источник последнего урона в `DamageAttribution` (`Sim.CurrentActionSourcePlayer.PlayerId`); `SyncRegistry` пишет `AttackedFaction` только если локальный игрок нанёс последний урон.
+- T60: при `report.Failures > 0` `ModEntry` вызывает `harmony.UnpatchAll("globalwar.cosmoteer_mod")` перед исключением (откат частичных патчей).
+- T64: удалены мёртвые поля `_tickErrorsLogged/_tickErrorsSuppressed`, `Limit.ReplacedWallConstants`, `ShipBoostState.StoredMaxAngularVelocity`.
+- T73: `BoostGui` подписан на `Strings.LanguageLoaded` через `WeakEventHandler.SubscribeStatic` (синглтон-слушатель, без захвата GUI) -> `RefreshHotkey()`.
+- На 28.12.2026: 18 Harmony-целей (новых нет), `PATCHES applied=18 failed=0`, 410/410 тестов.

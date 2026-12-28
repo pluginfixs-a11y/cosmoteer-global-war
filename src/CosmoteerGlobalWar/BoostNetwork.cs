@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Cosmoteer.Game;
 using Cosmoteer.Game.Multiplayer;
+using Cosmoteer.Modes.Creative;
 using Cosmoteer.Ships;
 using Halfling.Network;
 using Halfling.Serialization;
@@ -28,7 +29,10 @@ internal sealed class MPBoostInput : MPInput
     public override void Execute(GameRoot game, int playerIndex, MessengerID playerID, bool force = false)
     {
         // T06/T09: validate sender, payload shape and tuning signature before touching any ship.
-        if (playerIndex < 0 || !game.TryGetHumanPlayerIndex(playerID, out int resolved) || resolved != playerIndex)
+        // T05-fix: Creative gives every human (SP and MP) the sentinel index -4 (GetInitHumanPlayerIndex);
+        // other negative indexes (-5 = unknown sender from GetHumanPlayerIndex(allowUnknown:true)) fail.
+        bool creativeSentinel = playerIndex == BoostNetRules.CreativePlayerIndex && game.Mode is CreativeGameModeManager;
+        if ((playerIndex < 0 && !creativeSentinel) || !game.TryGetHumanPlayerIndex(playerID, out int resolved) || resolved != playerIndex)
         {
             ModEntry.LogOnce("BOOST net rejected reason=sender playerIndex=" + playerIndex + " sender=" + playerID);
             return;
@@ -67,7 +71,12 @@ internal static class BoostNetwork
 {
     public static void RequestToggle(GameRoot game, IEnumerable<Ship> ships)
     {
-        if (game == null || game.NetManager == null || game.NetManager.IsViewingReplay || game.LocalPlayerIndex < 0)
+        // T05-fix: Creative uses LocalPlayerIndex = -4 for the local human in SP and MP, so only block
+        // negative indexes outside Creative (e.g. an observer in a non-Creative multiplayer game).
+        bool creativeSentinel = game != null && game.LocalPlayerIndex == BoostNetRules.CreativePlayerIndex
+            && game.Mode is CreativeGameModeManager;
+        if (game == null || game.NetManager == null || game.NetManager.IsViewingReplay
+            || (game.LocalPlayerIndex < 0 && !creativeSentinel))
         {
             return;
         }

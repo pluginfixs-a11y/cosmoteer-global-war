@@ -252,15 +252,24 @@ internal static class BoostPatches
             return;
         }
         // T08: sender validation. In single player BaseSPManager passes LocalPlayerID = MessengerID.Zero
-        // (IsMultiplayer == false), so only multiplayer sessions require a resolvable human player id.
-        if (sourcePlayerIndex < 0)
+        // (IsMultiplayer == false) and Creative uses the sentinel index -4 (GetInitHumanPlayerIndex), so
+        // single player accepts the local input as-is and only multiplayer sessions resolve the sender.
+        var game = __instance.Game;
+        if (game?.NetManager == null || !game.NetManager.IsMultiplayer)
+        {
+            __result = true;
+            return;
+        }
+        // T05-fix: in Creative every human gets the sentinel index -4 (any ship is commandable by -4);
+        // other negative indexes (e.g. -5 = unknown sender from GetHumanPlayerIndex(allowUnknown:true)) fail.
+        bool creativeSentinel = sourcePlayerIndex == BoostNetRules.CreativePlayerIndex
+            && __instance is CreativeGameModeManager;
+        if (sourcePlayerIndex < 0 && !creativeSentinel)
         {
             ModEntry.LogOnce("BOOST net rejected reason=input-player-index playerIndex=" + sourcePlayerIndex);
             return;
         }
-        var game = __instance.Game;
-        if (game?.NetManager != null && game.NetManager.IsMultiplayer
-            && (!game.TryGetHumanPlayerIndex(sourcePlayerID, out int resolved) || resolved != sourcePlayerIndex))
+        if (!game.TryGetHumanPlayerIndex(sourcePlayerID, out int resolved) || resolved != sourcePlayerIndex)
         {
             ModEntry.LogOnce("BOOST net rejected reason=input-sender playerIndex=" + sourcePlayerIndex + " sender=" + sourcePlayerID);
             return;

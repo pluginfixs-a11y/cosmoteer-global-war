@@ -483,6 +483,8 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         {
             Active = null;
         }
+        // T06-fix: a disposed multiplayer game must not keep the settings dialog locked in the main menu.
+        ModEntry.ClearCurrentGame(Game);
         base.Dispose();
     }
 }

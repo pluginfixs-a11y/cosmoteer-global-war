@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
+using GlobalWar.Core.Territory;
 using GlobalWar.Core.War;
 using GlobalWar.Core.World;
 using Xunit;
@@ -357,5 +358,36 @@ public class StrategicAITests
 
         Assert.False(fleetB.HuntPlayer);
         Assert.Equal(0, state.War.Stats.PlayerThreatDispatches);
+    }
+
+    [Fact]
+    public void AI_AfterCapitulation_ConvertedLoserStations_BecomePirateTargets_LoserIdle()
+    {
+        StrategyState state = NewState();
+        state.Tuning.CapitulationControlShare = 0.40f;
+        state.Tuning.CapitulationHoldTicks = 2;
+        state.Tuning.MinCapitulationTick = 10;
+        state.Sectors.Add(new SectorState { Q = 0, R = 0, OwnerFactionId = 1, ControlA = 0f, ControlB = 100f });
+        AddStation(state, 1, FactionModel.CoalitionA, new WorldVector2(0f, 0f));
+        AddStation(state, 2, FactionModel.CoalitionB, new WorldVector2(100_000f, 0f));
+        AddStation(state, 3, FactionModel.Pirates, new WorldVector2(200_000f, 0f));
+        FleetRecord fleetA = AddFleet(state, 1, FactionModel.CoalitionA, FleetKind.Large, new WorldVector2(20_000f, 0f), 1);
+        FleetRecord fleetB = AddFleet(state, 2, FactionModel.CoalitionB, FleetKind.Large, new WorldVector2(10_000f, 0f), 2);
+        state.Tick = 1;
+        state.War!.ControlBelowTicksA = 2;
+
+        WarSystem.Tick(state, MinimalWorld(), 20);
+
+        Assert.True(state.War.CoalitionACapitulated);
+        Assert.Equal(FactionModel.Pirates, state.Stations.Find(s => s.Id == 1)!.FactionId);
+
+        state.Tick = 300; // next StrategySim.Tick uses tick 301 -> AI decision tick
+        StrategySim.Tick(state, Context());
+
+        Assert.Equal(FleetState.Attack, fleetB.State);
+        Assert.Equal(1, fleetB.TargetStationId);
+        Assert.NotEqual(FleetState.Attack, fleetA.State);
+        Assert.Equal(0, fleetA.TargetStationId);
+        Assert.False(fleetA.HuntPlayer);
     }
 }

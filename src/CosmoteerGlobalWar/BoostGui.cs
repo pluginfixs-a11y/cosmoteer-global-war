@@ -85,7 +85,11 @@ internal static class BoostGui
                 return;
             }
             GameRoot game = __instance.Game;
-            if (game == null || game.Gui == null || game.Gui.ShipGui == null || game.NetManager == null || game.NetManager.IsViewingReplay || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0))
+            // T05-fix: Creative uses the sentinel LocalPlayerIndex = -4 for every human (SP and MP).
+            bool creativeSentinel = __instance is CreativeGameModeManager
+                && game?.LocalPlayerIndex == BoostNetRules.CreativePlayerIndex;
+            if (game == null || game.Gui == null || game.Gui.ShipGui == null || game.NetManager == null || game.NetManager.IsViewingReplay
+                || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0 && !creativeSentinel))
             {
                 return;
             }

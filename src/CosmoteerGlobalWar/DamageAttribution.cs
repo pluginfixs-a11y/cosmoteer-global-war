@@ -33,13 +33,12 @@ internal static class DamageAttribution
                 return;
             }
             SimRoot? sim = ship.Sim;
+            // T51-fix: damage whose source is not a player (collision, chain explosion, a projectile without
+            // a source ship) clears the previous attribution instead of leaving the old player as the "last"
+            // attacker and causing a false AttackedFaction reputation hit.
             int source = sim?.CurrentActionSourcePlayer?.PlayerId ?? -1;
-            if (source < 0)
-            {
-                return;
-            }
             State state = States.GetOrCreateValue(ship);
-            state.SourcePlayerIndex = source;
+            state.SourcePlayerIndex = source < 0 ? -1 : source;
         }
         catch
         {

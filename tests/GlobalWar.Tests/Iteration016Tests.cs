@@ -434,6 +434,58 @@ public class Iteration016Tests
         Assert.Contains(GlobalWarStateRules.ValidateState(state), e => e.Contains("invalid stateBytesVersion"));
     }
 
+    [Fact]
+    public void State_V4DevShowMoney_NormalizedOnLoad()
+    {
+        GlobalWarSaveState dev = GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 425_000f, GlobalWarPlayMode.DevShow);
+        JsonObject v4 = (JsonObject)JsonNode.Parse(GlobalWarStateCodec.Serialize(dev))!;
+        ((JsonObject)v4["profile"]!)["money"] = 50;
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v4.ToJsonString(), out int original);
+        Assert.Equal(4, original);
+        Assert.Equal(GlobalWarPlayMode.DevShow, loaded.PlayMode);
+        Assert.Equal(0, loaded.Profile.Money);
+    }
+
+    // ---------- T22: visibility sight radius guard ----------
+
+    [Fact]
+    public void HexSectors_NonFiniteOrNegativeSightRadius_Throws()
+    {
+        WorldModel world = WorldGenerator.Generate(Seed, Radius);
+        Assert.Throws<ArgumentOutOfRangeException>(() => HexSectors.UpdatePlayerVisibility(world, new WorldVector2(0f, 0f), float.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => HexSectors.UpdatePlayerVisibility(world, new WorldVector2(0f, 0f), -1f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => HexSectors.UpdatePlayerVisibility(world, new[] { new WorldVector2(0f, 0f) }, float.PositiveInfinity));
+    }
+
+    // ---------- T46: player action position is validated before any mutation ----------
+
+    [Fact]
+    public void RecordPlayerAction_NonFiniteOrOutsidePosition_ThrowsBeforeMutation()
+    {
+        StrategyState state = NewState();
+        WorldModel world = MinimalWorld();
+        float before = state.Factions!.Reputation[FactionModel.CoalitionB];
+        Assert.Throws<ArgumentOutOfRangeException>(() => StrategySim.RecordPlayerAction(
+            state, world, PlayerActionKind.AttackedFaction, FactionModel.CoalitionB, new WorldVector2(float.NaN, 0f), 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StrategySim.RecordPlayerAction(
+            state, world, PlayerActionKind.AttackedFaction, FactionModel.CoalitionB, new WorldVector2(10_000_000f, 0f), 1));
+        Assert.Equal(before, state.Factions.Reputation[FactionModel.CoalitionB]);
+        Assert.Empty(state.Events);
+    }
+
+    // ---------- T54: events/news carry the explicit tick argument ----------
+
+    [Fact]
+    public void AddEventAtAndNewsAt_UseExplicitTick()
+    {
+        StrategyState state = NewState();
+        state.Tick = 5000;
+        StrategySim.AddEventAt(state, 1234, StrategyEventKind.StationCaptured, 0, 1, new WorldVector2(100f, 0f), "t");
+        WarSystem.AddNewsAt(state, 1234, WarNewsKind.StationCaptured, 0, 1, new WorldVector2(100f, 0f), "t");
+        Assert.Equal(1234, state.Events.Last().Tick);
+        Assert.Equal(1234, state.War!.News.Last().Tick);
+    }
+
     // ---------- T13: migrated config is persisted by LoadOrCreate ----------
 
     [Fact]

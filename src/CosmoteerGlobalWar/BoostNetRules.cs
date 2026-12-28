@@ -14,6 +14,12 @@ public static class BoostNetRules
 {
     public const int MaxPayloadLength = 4096;
     public const int MaxIds = 256;
+    /// <summary>
+    /// T05-fix: CreativeGameModeManager.GetInitHumanPlayerIndex returns -4 for every human player
+    /// (SP and MP); vanilla CommandManager.IsCommandableBy(-4) accepts any ship. The boost input path
+    /// must accept this sentinel only for CreativeGameModeManager, while -5 (unknown sender) stays rejected.
+    /// </summary>
+    public const int CreativePlayerIndex = -4;
     private const int SignatureLength = 16;
 
     /// <summary>FNV-1a 64-bit over every BoostTuning field except Hotkey (a client hotkey may differ).</summary>

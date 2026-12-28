@@ -44,10 +44,10 @@
 
 ## 5. Hex-секторы (`HexSectors.cs`)
 
-- `HexRadiusMeters = RoundToNearest(R / 10, 500)` (425k -> 42 500; 600k -> 60 000; 300k -> 30 000; 100k -> 10 000; 2M -> 200 000); при 425k 151 сектор. При `hexRadius <= 0`/нечисловом радиусе `WorldToHex`/`HexToWorldCenter`/`Populate` бросают `ArgumentOutOfRangeException`.
+- `HexRadiusMeters = RoundToNearest(R / 10, 500)` (425k -> 42 500; 600k -> 60 000; 300k -> 30 000; 100k -> 10 000; 2M -> 200 000); при 425k 151 сектор. При `hexRadius <= 0`/нечисловом радиусе `WorldToHex`/`HexToWorldCenter`/`Populate` бросают `ArgumentOutOfRangeException`. Антирадар этапа 4e удалён (история 4.5/007a); статику радара с 007a даёт `WorldRadarSources` (`StrategyState.Stations` + мировые точки).
 - Контроль: доля весов точек фракции в секторе (включая нейтралов -1), сумма 1.0; `SectorControlRules`: `ControlledThreshold=0.6`, `ContestedThreshold=0.25`, `CaptureThreshold=0.6`, `CaptureRatePerHour=0.05`, `CaptureTickSeconds=3600` (дефолты Этапа 4 `*`). `CanFlipControl` >= 0.6; `CaptureProgressPerHour` +0.05 до 1.0.
 - Туман: обзор `UpdatePlayerVisibility(world, pos, 0.12R)` -> `Visible`; вне обзора `Visible -> Explored`, `Explored` не понижается; радар переводит `Unknown -> Explored` (не `Visible`). Начальная видимость - из `HomeSpawn` с 0.12R. ИИ: `GetFullSectorInfo` без тумана.
-- Обновление видимости в `GlobalWarGameModeManager.Update` не чаще 1 раза в 1 с по `Sim.LogicalTime`: Main - локальный корабль, Observer - `Sim.Camera.WorldLocation`.
+- Обновление видимости в `GlobalWarGameModeManager.Update` не чаще 1 раза в 1 с по `Sim.LogicalTime`: Main - локальные корабли (fallback камера), Observer - `Sim.Camera.WorldLocation`; `_lastVisibilityUpdateSeconds` сбрасывается на старте/загрузке (016, T16). `HexSectors.UpdatePlayerVisibility(..., sightRadiusMeters)` бросает `ArgumentOutOfRangeException` на NaN/отрицательном радиусе (016, T22).
 
 ## 6. Радар/разведка (`WorldRadarSources.cs`, этап 5.5)
 
@@ -160,3 +160,10 @@
 - H3-m3: `WorldSpawner.Spawn` откатывает уже созданные `Doodad`/`Ship` при ошибке `SpawnAt` и пробрасывает исходное исключение.
 - H3-m5/H3-m6: Observer-дедбенд 1000 м в потребителях (LOD; `WorldAnchors.Collect` не задерживает видимость/стратегию), скорость якоря масштабирует `SpawnBatchSlots` (до 4x при >600 м/с, 2x при >300 м/с) и радиус упреждения `LeadRadiusMeters` (до +2500 м); гистерезис поля сохранён; пробы `WorldPerfProbe`: `field-traverse`, `field-edge`, `field-combat` (старые имена не менялись).
 
+
+## Итерация 016 (28.12.2026): мир, карта и LOD
+
+- Схема сейва v4 (012), миграции v1->v2->v3->v4; на 28.12.2026: 410/410 тестов, `PATCHES applied=18 failed=0`.
+- T18: `AsteroidFieldLod.AdoptExisting` собирает кандидатов, сортирует по `(fieldId, rockIndex, ship.UniqueID)`, принимает только пока `_activeSlots + weight <= ActiveRockSlots` (80); лишние/дубликаты тегированных камней удаляются.
+- T19: скорость якорей считается по тем же дебенденным якорям, что и LOD; `_prevAnchors` обновляется после расчёта скорости; `dt` клампится в `[0.001, 1.0]` с.
+- T20/T21/T23/T74 (карта войны): подписка на `Strings.LanguageLoaded` через `WeakEventHandler.SubscribeStatic` (отписка в `PoppedDelayed`) + страховочная сверка языка в `OnBeforeFrameInput` -> перестройка инспектора и предзагрузка глифов 14/15/16/20 px; без локального корабля маркер корабля не рисуется (Observer); при ошибке формата/отсутствии ключа строка не показывается сырым enum/ключом (пустая строка + лог). `MapSelectionInfo` с 016 использует динамическую вражду (`WarSystem.IsHostile`) для `DescPointEnemy/Neutral`.

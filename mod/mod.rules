@@ -4,7 +4,7 @@ Version = 0.1.0
 CompatibleGameVersions = ["0.30.5a"]
 ModifiesGameplay = true
 Author = "Global War"
-Description = "Base prototype: lifted world limits and super-boost system. Work in progress."
+Description = "Lifted world limits, super-boost, global war mode with procedural world, war map, strategic layer, radar/RWR and factions."
 StringsFolder = "strings"
 Actions
 [

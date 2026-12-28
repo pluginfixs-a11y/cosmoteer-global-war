@@ -967,8 +967,11 @@ public static class GlobalWarStateCodec
         }
         // T12: only legacy saves (pre-v4) may carry non-zero money in Observer/DevShow; normalize them
         // on load. A v4 save with non-zero non-Main money is corrupt and rejected by ValidateState.
-        if (version < CurrentSchemaVersion && state.Profile != null && state.Profile.Money != 0
-            && Enum.IsDefined(typeof(GlobalWarPlayMode), state.PlayMode) && state.PlayMode != GlobalWarPlayMode.Main)
+        // T12-fix: 015 v4 DevShow saves still copied the player's money (SyncProfileFromGame), so DevShow
+        // is normalized regardless of schema version; Observer v4 with money != 0 stays rejected.
+        if (state.Profile != null && state.Profile.Money != 0
+            && Enum.IsDefined(typeof(GlobalWarPlayMode), state.PlayMode) && state.PlayMode != GlobalWarPlayMode.Main
+            && (version < CurrentSchemaVersion || state.PlayMode == GlobalWarPlayMode.DevShow))
         {
             state.Profile.Money = 0;
         }

@@ -127,3 +127,13 @@
 - I3-minor: `_observer.FactionId` берётся из `World.PlayerFactionId` (`RadarFactionMapping`), локальный корабль классифицируется по фракции наблюдателя; мёртвый параметр `recordInfo` убран.
 - Тесты: `ScanBudget_PriorityImmediate_AndRoundRobinBudget`, `FactionMapping_LocalShipUsesObserverFaction_AndPlayerIndexesMapToFactions`.
 
+## Итерация 016 (28.12.2026): актуальное состояние радара/СПО
+
+- Заголовок файла описывает 007a (история); актуальны 007b-007e и 016. На 28.12.2026: 410/410 тестов, `PATCHES applied=18 failed=0`; ключи строк 213/213.
+- Вражда в радаре/СПО динамическая с 013: `RadarStepContext.IsHostile` -> `WarSystem.IsHostile` (после капитуляции O-8 коалиции не враги, пираты враждебны); `RadarGeometry.BaseHostile` - fallback без стратегии.
+- Инвалидация кэша скана частей (`RadarRuntime.InvalidateScan`) срабатывает на любое изменение HP детали (урон и ремонт), а не только на урон (см. `BoostPatches.PartHealthChangedPrefix`).
+- T41/T44: `DrawPanel` умножает альфу всех цветов (фон, рамки, кнопки, круг, силуэт, луч, контакты, кольца, подписи) на `ColorScale.A` фейдера панели; порог `> 0.01f` в `ShouldShowRadar`; `DrawMinimapRwr` берёт `minimap.RenderSettings.ColorScale.A` вместо 1.0 (СПО миникарты гаснет вместе с миникартой при карте).
+- T72: клик радара обрабатывается в `((IFrameEvents)game.Gui).AfterFrameInput` (`RadarGui.OnAfterFrameInput` -> `TickInput` возвращает `consumed`). При потреблении ставится `((GuiRoot<LayoutBox>)game.Gui).Reacted = true` (базовое свойство до `GameGui.Input` строка 813), поэтому `Sim.Input(!Gui.Reacted)` не получает клик; обработчик хранится в `Installed` и отписывается при смене GUI. `RadarRuntime.Update` `TickInput` больше не вызывает. Новых Harmony-патчей нет.
+- T74: `RadarGui.T` при отсутствии ключа/ошибке возвращает пустую строку и пишет ключ в лог (не показывает сырой ключ игроку).
+- T37/T39/T42/T43/T38/T40/T68 (ядро и рантайм): `Snapshot` нормализует нефинитное время; `BeamCrossed` при span >= 360° истинно; `RadarView.ContactWorldPosition` на откате/NaN замораживает текущий снимок; `RadarObserver.ResetStepState` сбрасывает `LastStepTime/SweepDegrees/PreviousSweepDegrees` при загрузке/ревинде; при MP-disable один раз чистятся коллекции/выбор observer; `UpdateFarRecords` null-ветка чистит `_recordPositions/_farLastTime/_seenRecordKeys`; смена ссылки `Cfg` сбрасывает `RadarSystem` и 1 Гц/статические кэши (`RADAR config applied`).
+

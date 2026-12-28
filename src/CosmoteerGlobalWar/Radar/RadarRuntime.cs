@@ -439,6 +439,9 @@ internal sealed class RadarRuntime
         _scansThisWindow = 0;
         _recordPositions.Clear();
         _coverage.Clear();
+        // T68-fix: _modes was cleared (back to Cone), so force the next Step to refresh BestMode/labels/log.
+        _initLogged = false;
+        _lastBestKey = "";
         ModEntry.Log("RADAR config applied ranges=30/45/55/60 mode=" + Cfg.ModeHotkey + " passive=" + Cfg.PassiveHotkey);
     }
 

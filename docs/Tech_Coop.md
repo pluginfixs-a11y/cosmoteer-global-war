@@ -1,6 +1,6 @@
 # Tech_Coop: этап 2, кооп 2 ПК (стоп-гейт G1)
 
-Обновлено: 25.12.2026. Статус: **G1 пройден по подтверждению владельца (25.12.2026 ~19:40: «окей, всё работает»)**, реальная MP-сессия 19:10-19:18 проверена по хост-логу (см. «Промежуточные данные»). Лог клиента со второго ПК в протокол не приложен; сверка фаз по `at=` на клиенте остаётся желательной, но этап 3 открыт.
+Обновлено: 28.12.2026 (016). Статус: **G1 пройден по подтверждению владельца (25.12.2026 ~19:40: «окей, всё работает»)**, реальная MP-сессия 19:10-19:18 проверена по хост-логу (см. «Промежуточные данные»). Лог клиента со второго ПК в протокол не приложен; сверка фаз по `at=` на клиенте остаётся желательной, но этап 3 открыт. G1 подтверждён на сборке с 14 патчами; на текущих 18 патчах (016: T05/T06/T08 меняли вход буста в MP) кооп 2 ПК не перепроверялся - ручная проверка владельца в финале 016.
 
 ## Цель этапа 2
 
@@ -12,15 +12,15 @@
 2. Скачать `globalwar-0.1.0.zip` из Releases: https://github.com/pluginfixs-a11y/cosmoteer-global-war/releases/tag/v0.1.0 (или свежую сборку из репозитория: https://github.com/pluginfixs-a11y/cosmoteer-global-war).
 3. Распаковать в `Saved Games/Cosmoteer/<steam_id>/Mods/globalwar` так, чтобы внутри лежали `mod.rules`, `GlobalWar.dll`, `ships/`, `strings/`.
 4. Включить мод `globalwar.cosmoteer_mod (0.1.0)` в меню модификаций (модов должно быть 2: `radistmorse.modloader` и `globalwar.cosmoteer_mod`).
-5. Проверить на втором ПК `Mods/globalwar/global-war.log`: `PATCHES applied=14 failed=0`, `BOOT ok: all required patches applied`, затем `GUI installed for CareerGameModeManager` (или Creative).
+5. Проверить на втором ПК `Mods/globalwar/global-war.log`: `PATCHES applied=18 failed=0` (на 25.12.2026 было 14; актуально 18), `BOOT ok: all required patches applied`, затем `GUI installed for CareerGameModeManager` (или Creative).
 
 ## Что проверять в мультиплеере (G1)
 
 Записывать в этот файл: кто хост, версии игры/YAML/мода, способ подключения, режим (Career/Creative), корабли, пути к логам, хвосты логов и время событий.
 
-1. **Загрузка и патчи на обоих ПК.** В обоих `global-war.log`: `CONFIG loaded`, `LIMIT config worldRadius=2000000`, `LIMIT patched SimShipsManager.FixedUpdate replacements=2 -> 2000000`, `LIMIT patched PathfinderState.IsPassable replacements=1 -> 2000000`, `PATCHES applied=14 failed=0`, `BOOT ok`, `GUI installed`. `LIMIT ShipPhysics.MaxAbsLinearVelocity rules=∞ applied=∞`.
+1. **Загрузка и патчи на обоих ПК.** В обоих `global-war.log`: `CONFIG loaded`, `LIMIT config worldRadius=2000000` (Career/Creative; в режиме «Глобальная война» радиус из сейва, дефолт 425000 - `LIMIT runtime worldRadius=... reason=...`), `LIMIT patched SimShipsManager.FixedUpdate replacements=2 -> ...`, `LIMIT patched PathfinderState.IsPassable replacements=1 -> ...`, `PATCHES applied=18 failed=0`, `BOOT ok`, `GUI installed for CareerGameModeManager` (или Creative). `LIMIT ShipPhysics.MaxAbsLinearVelocity rules=∞ applied=∞`.
 2. **Хост и клиент видят друг друга.** Хост создал кооп-игру с модом, клиент подключился; оба видят корабли, каждый управляет только своим (правый клик MoveCommand, H очищает приказ).
-3. **Транспорт разгона.** Хост и клиент по очереди нажимают K (или кнопку разгона) на своём корабле: в логах обоих ПК `BOOST toggle ... -> Charging` и `BOOST ... Charging->Active`, затем `BOOST ... Active->Recovery/Idle` для одного и того же ship id примерно в одно время. Попытка управлять чужим кораблём не должна проходить (`BOOST net unauthorized`/`rejected`). Транспорт: `BoostNetwork.RequestToggle` -> `NetManager.EnqueueInput(new MPBoostInput(payload))`, `BoostPatches.AllowMPInput` разрешает `MPBoostInput`.
+3. **Транспорт разгона.** Хост и клиент по очереди нажимают K (или кнопку разгона) на своём корабле: в логах обоих ПК `BOOST toggle ... -> Charging` и `BOOST ... Charging->Active`, затем `BOOST ... Active->Recovery/Idle` для одного и того же ship id примерно в одно время. Попытка управлять чужим кораблём не должна проходить (`BOOST net unauthorized`/`rejected`). Транспорт: `BoostNetwork.RequestToggle` -> `NetManager.EnqueueInput(new MPBoostInput(payload))`, `BoostPatches.AllowMPInput` разрешает `MPBoostInput` в Career/Creative/GlobalWar. С 016 payload несёт подпись настроек `{"sig":"...","ids":[...]}`: при разных настройках буста на ПК приходит `BOOST net rejected reason=tuning-mismatch`, на битый payload - `reason=invalid-payload`, на чужого отправителя - `reason=sender`/`reason=input-sender`. Живые настройки мода в MP заблокированы (`SettingsMultiplayerLocked`).
 4. **Синхронизация фаз.** Зарядка 10 с, переход в Active и Recovery на обоих клиентах в один тик (сверить `at=` в строках `BOOST ship=...` и `TELEMETRY` на обоих логах). Кулдауна нет: после Recovery сразу повторный запуск.
 5. **Авто-торможение.** Корабль летит по MoveCommand к точке на сверх-скорости: в логах обоих ПК `BOOST auto-cancel: approaching destination ship=... dist=... speed=... lead=...` и `->Recovery` в одну фазу; остановка у цели, без перелёта больше радиуса прибытия. Авто-отмена сейчас локальная (не отдельный `MPInput`) и полагается на детерминизм симуляции: если фазы разошлись, добавить сетевое действие и повторить. Отдельно проверить: Active в точке назначения -> `CancelToIdle` на обоих, ручной разгон без MoveCommand не отменяется сам.
 6. **Срыв зарядки уроном.** Выстрелить по заряжающемуся кораблю (или ударить/столкнуть): на обоих ПК `BOOST charge cancelled by damage ship=... part=... oldPhase=Charging newPhase=Recovery` в одну фазу (сейчас `OnPartDamaged` -> локальный `ForceRecovery`).
@@ -31,7 +31,7 @@
 
 ## Известные ограничения и что уже проверено (одиночка)
 
-- База в одиночном режиме: 14/14 тестов, 14 патчей, загрузка сейва без крашей (сборка 25.12.2026 18:47, коммит `e6db86c` / `d657346`).
+- База в одиночном режиме (история 25.12.2026): 14/14 тестов, 14 патчей, загрузка сейва без крашей (сборка 25.12.2026 18:47, коммит `e6db86c` / `d657346`). На 28.12.2026 (016): 410/410 тестов, 18 патчей, `GlobalWar.dll` 0.1.0.
 - В одиночном режиме владелец проверил базовый разгон, торможение, медленный разгон, HUD и кнопку; новая логика Recovery (активное торможение, drag 0, пропуск `Thruster.ApplyForce`) и авто-торможение в полёте проверены только краш-тестом, числа перелёта (overshoot) не сняты.
 - Не проверено в одиночке: `>100 км` и камера/pathfinder, срыв зарядки уроном, save/load `super_engine` и сейв без мода.
 - Авто-торможение, срыв зарядки уроном и HUD в MP не проверялись; `Tech_Coop` протокол ниже заполняется по итогам теста.
@@ -64,4 +64,12 @@
 
 - Реальный кооп (2 ПК, синхронизация стратегии/буста, `AllowStartNewShip` в MP, гибель mother-ship и т.д.) остаётся этапом 13. В 015: `MPStrategyInputV1.Execute` отклоняет `playerIndex < 0`, пустой/неизвестный `MessengerID`, неизвестный `MessageType` и пустой/слишком большой payload с логом `STRAT net rejected reason=...`; штатный no-op в MP сохранён (`STRAT disabled reason=multiplayer`, `STRAT mp contract only`).
 - Runtime-мост реального боя, приказы pinned-юнитам, AI-разгон и `PrepareForSnapshot` работают только в одиночной игре; в MP тик/материализация выключены.
+
+## Итерация 016 (28.12.2026)
+
+- Восстановлен транспорт буста в Career/Creative (SP и MP): `BoostPatches.AllowInputPostfix` разрешает `MPBoostInput` для `CareerGameModeManager`/`CreativeGameModeManager`/`GlobalWarGameModeManager`; в SP `BaseSPManager` передаёт `LocalPlayerID = MessengerID.Zero` и `IsMultiplayer == false`, такой локальный вход не отклоняется.
+- `MPStrategyInputV1.Execute` дополнительно требует `TryGetHumanPlayerIndex(playerID) == playerIndex` и `Seq >= 0`; `MPBoostInput.Execute` - подпись настроек и `{"sig","ids"}`-парсер с лимитами (256 id, 4096 символов, без дублей/отрицательных/дробных).
+- Сохранение в MP не снимает активные бусты локально (`STRAT save: boost snapshots skipped reason=multiplayer`), чтобы не расходились фазы; полный MP-протокол буста остаётся этапом 13.
+- Живое применение настроек мода в MP запрещено (диалог «Настройки нельзя менять в сетевой игре», запись конфига не выполняется).
+- Не проверено на 2 ПК: новые проверки входа и подписи настроек в реальной MP-сессии (только код/юнит-тесты), `AllowMPInput` в Career/Creative SP после 016 (ручной смоук).
 

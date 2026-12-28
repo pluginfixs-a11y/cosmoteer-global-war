@@ -142,8 +142,17 @@ public static class GlobalWarConfigIO
             if (migrated)
             {
                 // T13: persist the migrated schema once so the next load does not re-run migration.
-                Save(path, config, log);
-                log("CONFIG migrated to v" + CurrentConfigVersion + " at " + path);
+                // T13-fix: a read-only/locked file must not stop the mod from loading; keep the migrated
+                // config in memory and log the failed persist instead.
+                try
+                {
+                    Save(path, config, log);
+                    log("CONFIG migrated to v" + CurrentConfigVersion + " at " + path);
+                }
+                catch (Exception ex)
+                {
+                    log("CONFIG migrate save failed: " + ex.GetType().Name + ": " + ex.Message);
+                }
             }
         }
         else

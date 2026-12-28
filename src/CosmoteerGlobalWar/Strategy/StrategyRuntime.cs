@@ -749,8 +749,23 @@ internal sealed class StrategyRuntime
                 }
                 catch (Exception ex)
                 {
+                    // T30-fix: same rollback contract as Update/FlushJobs so a throwing job cannot stay
+                    // stuck in _matJob with a half-advanced NextIndex.
                     ok = false;
                     failReason = ex.GetType().Name + ": " + ex.Message;
+                    try
+                    {
+                        if (_matJob != null)
+                        {
+                            RollbackMaterializeJob(game, _matJob);
+                        }
+                    }
+                    catch (Exception rollbackEx)
+                    {
+                        ModEntry.LogOnce("STRAT job error rollback record=" + RecordIdText(rec.Kind, rec.Id) + ": " + rollbackEx.GetType().Name + ": " + rollbackEx.Message);
+                    }
+                    _matJob = null;
+                    inProgress = false;
                 }
                 if (inProgress)
                 {
@@ -2263,7 +2278,8 @@ internal sealed class StrategyRuntime
             }
             // H1-n2/H2-M5 + T51: player action only when the LOCAL player actually dealt the last damage
             // (tracked via Part.OnHealthChanged -> DamageAttribution), not merely because a ship died nearby.
-            if (record != null && state.World != null && IsNearLocalPlayerShip(game, pos)
+            if (record != null && state.World != null && float.IsFinite(pos.X) && float.IsFinite(pos.Y)
+                && IsNearLocalPlayerShip(game, pos)
                 && DamageAttribution.WasLastDamagedBy(ship, game.LocalPlayerIndex))
             {
                 int playerFaction = state.World.PlayerFactionId;
