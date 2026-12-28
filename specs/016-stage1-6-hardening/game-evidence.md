@@ -39,7 +39,14 @@
 - Игра закрыта после прогона (`CloseMainWindow`, затем `Stop-Process` для зависшего окна); профиль `.test-run`, профиль владельца не затронут.
 - Скриншот загруженного мира с предыдущего смоука той же ветки кода: `D:\Temp\gw016_smoke_loaded.png` (Enforcer, панель радара, СПО, миникарта, панель команд с бустом).
 
+## Третий смоук на финальной сборке (коммит `deaae86`, 15:54:11 - 15:55:20)
+
+- `PATCHES applied=18 failed=0`, `BOOT ok: all required patches applied` (15:54:11.895), `CONFIG migrated to v2` (15:54:11.814), `BOOST config ... aiBoost=True`.
+- `MODE loaded: schemaVersion=4 seed=18037263601575199713 difficulty=NormalPlus worldRadius=425000 playMode=Main` (15:55:09.610).
+- `GUI installed for GlobalWarGameModeManager` (15:55:20.686), `RADAR gui installed panel=(-184,-366,174,174) overlay=fill`, `WORLD loaded radius=425000 doodads=65 ships=113 sectors=151`, `STRAT adopt tagged=106 stale=0`, `RADAR reset loaded=true tuning ranges=30/45/55/60 mode=O passive=Shift+O`.
+- Ошибок нет: 188 строк сессии, `Exception`/`ERROR`/` error`/`FAIL` (кроме `failed=0`) - 0 совпадений. Игра закрыта.
+
 ## Сборка и установка
 
-- `scripts\build.ps1`: 416/416 тестов, SimHarness smoke ok (`--quick --determinism`, `--stage7-loop --hours 0.1 --determinism`), `GlobalWar.dll` 330240 Б SHA256 `392F9A4C2349C59FF32E1A0AAE4E48224A5695C98B1D49B3BCA9D0132A0BE70B`, `A_GlobalWarCore.dll` 253952 Б SHA256 `27E327605FC067E4BED194A78DD57DFA528B9F7E878FAFB31BD7BF7F396BCC0A`.
-- `scripts\install-mod.ps1` при закрытой игре (15:33:04): бэкап `settings.rules.bak-globalwar-20261228-153304`, профиль владельца обновлён, SHA256 установленных DLL совпадает с `build\mod`.
+- `scripts\build.ps1`: 419/419 тестов, SimHarness smoke ok (`--quick --determinism`, `--stage7-loop --hours 0.1 --determinism`), `GlobalWar.dll` 330752 Б SHA256 `8C9A74DCCAC742DBD2318E95A0D80041616009FA92E6722C43A1FF488A9A1BB9`, `A_GlobalWarCore.dll` 253952 Б SHA256 `874FA7D1568177C7948B4D232E71529D8D3B6CF9707AEEE2B5757609EDE18290`.
+- `scripts\install-mod.ps1` при закрытой игре (15:55:55): бэкап `settings.rules.bak-globalwar-20261228-155555`, профиль владельца обновлён, SHA256 установленных DLL совпадает с `build\mod`.
