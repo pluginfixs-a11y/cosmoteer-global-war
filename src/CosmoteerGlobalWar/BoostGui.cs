@@ -78,8 +78,13 @@ internal static class BoostGui
     {
         try
         {
-            // T06: must run before any early return, otherwise MP Career/Creative never sets the flag.
-            ModEntry.SetCurrentGame(__instance.Game);
+            // T06-fix (score A): the tracked game is only needed by the Global War settings dialog; tracking
+            // Career/Creative multiplayer games left a stale "multiplayer" lock in the main menu after exit
+            // (only GlobalWarGameModeManager.Dispose calls ClearCurrentGame).
+            if (__instance is GlobalWarGameModeManager)
+            {
+                ModEntry.SetCurrentGame(__instance.Game);
+            }
             if (__instance is not CareerGameModeManager && __instance is not CreativeGameModeManager && __instance is not GlobalWarGameModeManager)
             {
                 return;

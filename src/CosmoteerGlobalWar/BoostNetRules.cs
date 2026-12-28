@@ -41,6 +41,25 @@ public static class BoostNetRules
         return playerIndex >= 0 && shipOwnerPlayerIndex == playerIndex;
     }
 
+    /// <summary>
+    /// T08: may a boost MPInput from this source index be accepted? Single player (BaseSPManager) passes
+    /// the local index as-is (0 in Career/GW, sentinel -4 in Creative). In multiplayer the sender must be
+    /// a known human player id whose resolved index equals sourcePlayerIndex; the Creative sentinel -4
+    /// is accepted only for CreativeGameModeManager, so -5 (unknown sender) is always rejected.
+    /// </summary>
+    public static bool IsInputSourceAllowed(int sourcePlayerIndex, bool isMultiplayer, bool hasResolvedSender, int resolvedSenderIndex, bool creativeSentinel)
+    {
+        if (!isMultiplayer)
+        {
+            return true;
+        }
+        if (creativeSentinel)
+        {
+            return sourcePlayerIndex == CreativePlayerIndex && hasResolvedSender && resolvedSenderIndex == CreativePlayerIndex;
+        }
+        return sourcePlayerIndex >= 0 && hasResolvedSender && resolvedSenderIndex == sourcePlayerIndex;
+    }
+
     /// <summary>FNV-1a 64-bit over every BoostTuning field except Hotkey (a client hotkey may differ).</summary>
     public static string Signature(BoostTuning? tuning)
     {

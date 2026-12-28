@@ -264,14 +264,17 @@ internal static class BoostPatches
         // other negative indexes (e.g. -5 = unknown sender from GetHumanPlayerIndex(allowUnknown:true)) fail.
         bool creativeSentinel = sourcePlayerIndex == BoostNetRules.CreativePlayerIndex
             && __instance is CreativeGameModeManager;
-        if (sourcePlayerIndex < 0 && !creativeSentinel)
+        bool hasResolved = game!.TryGetHumanPlayerIndex(sourcePlayerID, out int resolved);
+        if (!BoostNetRules.IsInputSourceAllowed(sourcePlayerIndex, isMultiplayer: true, hasResolved, hasResolved ? resolved : -1, creativeSentinel))
         {
-            ModEntry.LogOnce("BOOST net rejected reason=input-player-index playerIndex=" + sourcePlayerIndex);
-            return;
-        }
-        if (!game.TryGetHumanPlayerIndex(sourcePlayerID, out int resolved) || resolved != sourcePlayerIndex)
-        {
-            ModEntry.LogOnce("BOOST net rejected reason=input-sender playerIndex=" + sourcePlayerIndex + " sender=" + sourcePlayerID);
+            if (sourcePlayerIndex < 0 && !creativeSentinel)
+            {
+                ModEntry.LogOnce("BOOST net rejected reason=input-player-index playerIndex=" + sourcePlayerIndex);
+            }
+            else
+            {
+                ModEntry.LogOnce("BOOST net rejected reason=input-sender playerIndex=" + sourcePlayerIndex + " sender=" + sourcePlayerID);
+            }
             return;
         }
         __result = true;

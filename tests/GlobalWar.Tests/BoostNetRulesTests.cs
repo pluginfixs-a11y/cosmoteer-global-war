@@ -83,6 +83,33 @@ public class BoostNetRulesTests
     }
 
     [Fact]
+    public void InputSource_SinglePlayer_AllowsAnyLocalIndex()
+    {
+        Assert.True(BoostNetRules.IsInputSourceAllowed(0, isMultiplayer: false, hasResolvedSender: false, resolvedSenderIndex: -1, creativeSentinel: false));
+        Assert.True(BoostNetRules.IsInputSourceAllowed(BoostNetRules.CreativePlayerIndex, isMultiplayer: false, hasResolvedSender: true, resolvedSenderIndex: BoostNetRules.CreativePlayerIndex, creativeSentinel: true));
+    }
+
+    [Fact]
+    public void InputSource_MultiplayerCareer_RequiresKnownMatchingNonNegativeSender()
+    {
+        Assert.True(BoostNetRules.IsInputSourceAllowed(1, isMultiplayer: true, hasResolvedSender: true, resolvedSenderIndex: 1, creativeSentinel: false));
+        Assert.True(BoostNetRules.IsInputSourceAllowed(0, isMultiplayer: true, hasResolvedSender: true, resolvedSenderIndex: 0, creativeSentinel: false));
+        Assert.False(BoostNetRules.IsInputSourceAllowed(1, isMultiplayer: true, hasResolvedSender: true, resolvedSenderIndex: 2, creativeSentinel: false));
+        Assert.False(BoostNetRules.IsInputSourceAllowed(1, isMultiplayer: true, hasResolvedSender: false, resolvedSenderIndex: -1, creativeSentinel: false));
+        Assert.False(BoostNetRules.IsInputSourceAllowed(-5, isMultiplayer: true, hasResolvedSender: true, resolvedSenderIndex: -5, creativeSentinel: false));
+        Assert.False(BoostNetRules.IsInputSourceAllowed(BoostNetRules.CreativePlayerIndex, isMultiplayer: true, hasResolvedSender: true, resolvedSenderIndex: BoostNetRules.CreativePlayerIndex, creativeSentinel: false));
+    }
+
+    [Fact]
+    public void InputSource_MultiplayerCreative_SentinelOnlyForKnownCreativeHuman()
+    {
+        Assert.True(BoostNetRules.IsInputSourceAllowed(BoostNetRules.CreativePlayerIndex, isMultiplayer: true, hasResolvedSender: true, resolvedSenderIndex: BoostNetRules.CreativePlayerIndex, creativeSentinel: true));
+        Assert.False(BoostNetRules.IsInputSourceAllowed(BoostNetRules.CreativePlayerIndex, isMultiplayer: true, hasResolvedSender: false, resolvedSenderIndex: -1, creativeSentinel: true));
+        Assert.False(BoostNetRules.IsInputSourceAllowed(-5, isMultiplayer: true, hasResolvedSender: true, resolvedSenderIndex: -5, creativeSentinel: true));
+        Assert.False(BoostNetRules.IsInputSourceAllowed(BoostNetRules.CreativePlayerIndex, isMultiplayer: true, hasResolvedSender: true, resolvedSenderIndex: 0, creativeSentinel: true));
+    }
+
+    [Fact]
     public void BuildPayload_EmptyIds_ProducesUnparseablePayload()
     {
         string payload = BoostNetRules.BuildPayload(BoostNetRules.Signature(new BoostTuning()), Array.Empty<uint>());

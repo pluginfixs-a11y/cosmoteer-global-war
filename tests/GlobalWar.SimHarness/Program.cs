@@ -843,9 +843,10 @@ internal static class Program
                 SectorState sector = state.Sectors[i];
                 if (float.IsNaN(sector.ControlA) || float.IsNaN(sector.ControlB) || sector.ControlA < 0f || sector.ControlA > 100f || sector.ControlB < 0f || sector.ControlB > 100f || sector.ControlA + sector.ControlB > 100.5f) invariants = true;
                 if (sector.FullControlTicks < 0 || sector.OwnerSinceTick < 0 || sector.LastBattleTick < 0) invariants = true;
-                if (sector.OwnerFactionId != FactionModel.Neutral && !FactionModel.IsKnown(sector.OwnerFactionId)) invariants = true;
-                else if ((sector.OwnerFactionId == FactionModel.Neutral || sector.OwnerFactionId == FactionModel.CoalitionA || sector.OwnerFactionId == FactionModel.CoalitionB)
-                    && !float.IsNaN(sector.ControlA) && !float.IsNaN(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) invariants = true;
+                // T45: sector owner may only be neutral or a coalition and must always match ComputeOwner
+                // (same rule as GlobalWarStateRules.ValidateStrategy).
+                if (sector.OwnerFactionId != FactionModel.Neutral && sector.OwnerFactionId != FactionModel.CoalitionA && sector.OwnerFactionId != FactionModel.CoalitionB) invariants = true;
+                else if (!float.IsNaN(sector.ControlA) && !float.IsNaN(sector.ControlB) && TerritoryState.ComputeOwner(sector, tuning.OwnerControlThreshold) != sector.OwnerFactionId) invariants = true;
                 long key = ((long)sector.Q << 32) ^ (uint)sector.R;
                 if (!sectorKeys.Add(key) || !worldSectorKeys.Contains(key)) invariants = true;
                 if (i > 0)

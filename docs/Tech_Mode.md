@@ -2,7 +2,7 @@
 
 Обновлено: 25.12.2026 (дополнено 27.12.2026, см. §12). Источник фактов: декомпил `D:\Temp\decomp\cosmoteer` и `D:\Temp\decomp\halfling` (ILSpy), проверено чтением исходников; в игре проверяется на этапе 3.
 
-> Актуальные правила режимов, профиля и репутации на 27.12.2026 - §12. Разделы §8-§11 - история итераций 25-26.12.2026 (числа и описания в них могут быть устаревшими: пресеты радиуса, версии схемы, состав патчей).
+> Актуальные правила режимов, профиля и репутации на 28.12.2026 - §13 (016); §12 - состояние 007d (история, с оговоркой про T05), разделы §6 и §8-§11 - история итераций 25-26.12.2026 (числа и описания в них могут быть устаревшими: пресеты радиуса, версии схемы, состав патчей).
 
 ## 1. Одиночный режим (SP): регистрация и меню
 
@@ -52,7 +52,7 @@
 - `BoostGui.CreateModeSpecificGuiPostfix` (`BoostGui.cs:57`) ставит HUD для `CareerGameModeManager`, `CreativeGameModeManager` и `GlobalWarGameModeManager` (вызов `base.CreateModeSpecificGui()` из нашего override проходит через этот postfix). Иконка/тултип кнопки: `CustomInput` создаётся из `BoostManager.Cfg.Hotkey` через `BoostGui.CreateHotkey` (без K-fallback); live-смена Hotkey идёт через `BoostGui.RefreshHotkey` (`Hotkey`, `ToolTips.Text`, `InputDisabledText`, лог `GUI hotkey updated ...`).
 - HUD профиля: удалён 25.12.2026 по требованию владельца («вот это надо убрать, бесполезная инфа»); `CreateModeSpecificGui` только вызывает `base.CreateModeSpecificGui()` (кнопка/индикатор разгона ставится postfix `BoostGui`), `Update` только синхронизирует профиль.
 
-## 6. Принятые решения этапа 3 (25.12.2026)
+## 6. Принятые решения этапа 3 (25.12.2026; история: пресеты радиуса и schema обновлены - актуальное в §13)
 
 - Формат: отдельный SP-режим «Глобальная война» (Q2 A*, О-16).
 - Название «Глобальная война», язык RU+EN (Q127 C*), объём 2-4 фракции / 20-40 кораблей / 2-3 карты (Q135 B*) (О-17).
@@ -114,20 +114,20 @@
 - Сохранение: `WriteTo` (фон) подставляет кэш `StateJson` из главного потока (пересобирается префиксом `GameSaveHandler.TrySaveAsAsync` перед `Task.Run`); `FillSaveHeaderInfo` берёт Credits/Fame из кэша профиля главного потока; `SyncProfileFromGame` вызывается только в `Update()`. Патчей стало 18 (17-й - `strategy.GameModeManager.AllowMPInput`, 18-й - `strategy.GameSaveHandler.TrySaveAsAsync`).
 - Проверено: копия старого v2-автосейва владельца в изолированном профиле - `STATE migrated v2->v3 world=kept strategy=init spawn=true`, `WORLD loaded ... ships=103`, `STRAT blueprints ok=44 missing=0`, материализация у дома, QuickSave/Load - `adopt tagged=66 stale=0`, `WORLD loaded ... ships=169` без дублей и ошибок; тесты `GlobalWarStateTests`/`WorldGeneratorTests` обновлены на v3 (legacy-тесты ставят schemaVersion=2 вручную). JSON с `StateBytes` - в `docs/Tech_Sim.md` §5.
 
-## 12. Актуальное на 27.12.2026 (007d): режимы, профиль, репутация, патчи
+## 12. Актуальное на 27.12.2026 (007d, история; актуальное по 016 - §13): режимы, профиль, репутация, патчи
 
 - **Режимы:** Main / Observer / DevShow (SP), плюс MP-вход заготовкой (`MPStrategyInputV1`, `AllowMPInput`, `GlobalWarProtocol`), в MP стратегия/радар/тик выключены (`STRAT disabled reason=multiplayer`, `RADAR disabled reason=multiplayer`). `NetManager == null` трактуется как одиночная игра во всех подсистемах (`WarMapPatches`, `WarMapGui.Install`, `StrategyRuntime`, `RadarRuntime`, `AsteroidFieldLod`, `WorldSpawner`) - раньше часть из них при null отключалась.
 - **Профиль и деньги (контракт):** `PlayerState.Money` - рантайм-канон; `State.Profile.Money` - зеркало, обновляется в `Update`/`OnGameStarting`/`FillSaveHeaderInfo`/`WriteTo`. Main: 100 000; Observer/DevShow: 0. `ForceObserverEconomy()` вызывается в `FinishInitNewGame` и в `OnGameStarting` после `SyncProfileFromGame` (загрузка старого Observer-сейва с ненулевыми деньгами обнуляет их; в игре 27.12.2026 не проверялось - Observer-сейва в `.test-run` нет, только код/ревью).
 - **Репутация:** поле `Profile.Reputation` стартует с 0 и пока информационное (на 27.12.2026 ни один тик/событие её не меняет; контракт репутации - этап 6+); в `IntegrityHash` входит, в `ValidateState` не ограничивается.
 - **Якоря мира:** `WorldAnchors` - Observer видит мир только вокруг камеры, остальные режимы - все живые локальные корабли (fallback камера); см. `docs/Tech_World.md` §8.5.
 - **Схема:** v3 (26.12.2026), миграции v1->v2->v3; 007d ужесточил `ValidateStrategy` (см. `docs/Tech_Sim.md` §12), при этом `StateBytes=null` с `StateBytesVersion>0` - легальное состояние материализованных/прореженных записей (старый сейв владельца без этого правила не грузился).
-- **Патчи:** 18 (`PATCHES applied=18 failed=0`); `strategy.GameModeManager.AllowMPInput` (17-й), `strategy.GameSaveHandler.TrySaveAsAsync` (18-й), `gui.OnToggleMapClicked` (карта войны вместо галактической). `BoostPatches.AllowMPInput` postfix срабатывает только для `GlobalWarGameModeManager` (вне GW не вмешивается).
+- **Патчи:** 18 (`PATCHES applied=18 failed=0`); `strategy.GameModeManager.AllowMPInput` (17-й), `strategy.GameSaveHandler.TrySaveAsAsync` (18-й), `gui.OnToggleMapClicked` (карта войны вместо галактической). На момент 007d `BoostPatches.AllowMPInput` postfix срабатывал только для `GlobalWarGameModeManager`; с 016 (T05) `AllowInputPostfix` для `MPBoostInput` разрешает Career/Creative/GlobalWar, а `StrategyAllowInputPostfix` по-прежнему только Global War (см. §13).
 - **Настройки:** ошибка применения показывается игроку строкой `SettingsApplyError` («Не удалось сохранить настройки. Подробности в логе.» / EN), сырой текст исключения остаётся только в логе; `BoostGui` проверяет `NetManager` на null.
 - **Сборка/тесты:** 272/272 xUnit (27.12.2026), `SimHarness --determinism` ok; список изменений - `specs/010-cleanup-007d/plan.md` §4 и `audit.md`.
 
 ## 13. Актуальное на 28.12.2026 (016)
 
-- **Режимы и деньги:** `CreateNew` для Observer/DevShow ставит `Profile.Money = 0`. С 016 `ValidateState` требует `money == 0` для всех non-Main (v4; ненулевое значение - ошибка загрузки), а `Deserialize` нормализует `money` в 0 только для legacy-сейвов (schema < 4). Рантайм (`ForceObserverEconomy`, `SyncProfileFromGame`) держит 0 для Observer и DevShow на старте, загрузке и каждом `Update`.
+- **Режимы и деньги:** `CreateNew` для Observer/DevShow ставит `Profile.Money = 0`. С 016 `ValidateState` требует `money == 0` для всех non-Main (v4; ненулевое значение - ошибка загрузки), а `Deserialize` нормализует `money` в 0 для legacy-сейвов (schema < 4) и для v4 DevShow (015-сейвы копировали деньги в DevShow); v4 Observer с `money != 0` отклоняется. Рантайм (`ForceObserverEconomy`, `SyncProfileFromGame`) держит 0 для Observer и DevShow на старте, загрузке и каждом `Update`.
 - **Повреждённый сейв:** отсутствие `StateJson` в режиме Global War - fail-closed: лог `STATE missing in save (init={...})` и `InvalidDataException`; молчаливое пересоздание мира из `Init` (потеря профиля/стратегии и перезапись сейва) удалено (T11/T15).
 - **Видимость мира:** `_lastVisibilityUpdateSeconds` сбрасывается в `FinishInitNewGame`/`OnGameStarting`, поэтому обновление видимости стартует в первом же кадре после старта/загрузки (T16).
 - **Настройки:** живые настройки мода в MP заблокированы (`SettingsMultiplayerLocked`, конфиг не пишется); `LoadConfigForUi` отдаёт в диалог локализованный `SettingsLoadError` без сырого текста исключения; ошибки валидации - `SettingsInvalidGeneric`, детали - в лог (`SettingsInvalidFmt` остаётся в строках как исторический шаблон). Миграция конфига (v0/v1 -> v2) сохраняется на диск в `LoadOrCreate` (атомарно), `Load` на отсутствующем файле по-прежнему бросает `FileNotFoundException`.
