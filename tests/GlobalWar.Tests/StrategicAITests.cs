@@ -380,6 +380,8 @@ public class StrategicAITests
 
         Assert.True(state.War.CoalitionACapitulated);
         Assert.Equal(FactionModel.Pirates, state.Stations.Find(s => s.Id == 1)!.FactionId);
+        Assert.Equal(FactionModel.Pirates, fleetA.FactionId);
+        Assert.All(fleetA.Ships, s => Assert.Equal(FactionModel.Pirates, s.FactionId));
 
         state.Tick = 300; // next StrategySim.Tick uses tick 301 -> AI decision tick
         StrategySim.Tick(state, Context());

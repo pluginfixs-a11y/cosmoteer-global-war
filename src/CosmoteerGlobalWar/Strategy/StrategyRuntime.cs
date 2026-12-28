@@ -766,6 +766,7 @@ internal sealed class StrategyRuntime
                     }
                     _matJob = null;
                     inProgress = false;
+                    ModEntry.LogOnce("STRAT job error record=" + RecordIdText(rec.Kind, rec.Id) + ": " + failReason);
                 }
                 if (inProgress)
                 {

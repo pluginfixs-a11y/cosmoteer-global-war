@@ -56,7 +56,9 @@ internal sealed class MPBoostInput : MPInput
             {
                 continue;
             }
-            bool authorized = force || (ship.Metadata.PlayerIndex == playerIndex && ship.Commands.IsCommandableBy(playerIndex));
+            // T05-fix: Creative ships carry PlayerIndex 0 (LocalPlayerIndex = -4), so the owner-index
+            // equality must not be required for the Creative sentinel; IsCommandableBy(-4) is true.
+            bool authorized = force || BoostNetRules.IsShipAuthorizedForBoost(playerIndex, ship.Metadata.PlayerIndex, ship.Commands.IsCommandableBy(playerIndex));
             if (!authorized)
             {
                 ModEntry.Log("BOOST net unauthorized ship=" + rawId + " owner=" + ship.Metadata.PlayerIndex + " player=" + playerIndex);
@@ -74,7 +76,9 @@ internal static class BoostNetwork
         // T05-fix: Creative uses LocalPlayerIndex = -4 for the local human in SP and MP, so only block
         // negative indexes outside Creative (e.g. an observer in a non-Creative multiplayer game).
         bool creativeSentinel = game != null && game.LocalPlayerIndex == BoostNetRules.CreativePlayerIndex
-            && game.Mode is CreativeGameModeManager;
+            && game.Mode is CreativeGameModeManager && game.NetManager != null
+            && game.TryGetHumanPlayerIndex(game.NetManager.LocalPlayerID, out int self)
+            && self == BoostNetRules.CreativePlayerIndex;
         if (game == null || game.NetManager == null || game.NetManager.IsViewingReplay
             || (game.LocalPlayerIndex < 0 && !creativeSentinel))
         {

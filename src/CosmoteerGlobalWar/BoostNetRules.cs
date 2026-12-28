@@ -22,6 +22,25 @@ public static class BoostNetRules
     public const int CreativePlayerIndex = -4;
     private const int SignatureLength = 16;
 
+    /// <summary>
+    /// T05-fix: may a sender toggle boost on a ship? Non-Creative players only own ships whose
+    /// Metadata.PlayerIndex matches; Creative gives every human the sentinel -4 while ships carry
+    /// PlayerIndex 0 (PlaceShipState/NewShipState) and vanilla CommandManager.IsCommandableBy(-4)
+    /// accepts any ship, so in Creative the commandable check alone decides.
+    /// </summary>
+    public static bool IsShipAuthorizedForBoost(int playerIndex, int shipOwnerPlayerIndex, bool commandableBySender)
+    {
+        if (!commandableBySender)
+        {
+            return false;
+        }
+        if (playerIndex == CreativePlayerIndex)
+        {
+            return true;
+        }
+        return playerIndex >= 0 && shipOwnerPlayerIndex == playerIndex;
+    }
+
     /// <summary>FNV-1a 64-bit over every BoostTuning field except Hotkey (a client hotkey may differ).</summary>
     public static string Signature(BoostTuning? tuning)
     {

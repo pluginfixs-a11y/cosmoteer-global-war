@@ -68,6 +68,19 @@ public class BoostNetRulesTests
     }
 
     [Fact]
+    public void Authorization_CreativeSentinel_AcceptsAnyCommandableShip_RejectsUncommandableAndWrongOwner()
+    {
+        // Creative: local human index is -4, ships carry PlayerIndex 0, IsCommandableBy(-4) is true.
+        Assert.True(BoostNetRules.IsShipAuthorizedForBoost(BoostNetRules.CreativePlayerIndex, 0, commandableBySender: true));
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(BoostNetRules.CreativePlayerIndex, 0, commandableBySender: false));
+        // Career/GW: owner index must match and sender must be non-negative.
+        Assert.True(BoostNetRules.IsShipAuthorizedForBoost(1, 1, commandableBySender: true));
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(1, 2, commandableBySender: true));
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(0, -4, commandableBySender: true));
+        Assert.False(BoostNetRules.IsShipAuthorizedForBoost(-5, -4, commandableBySender: true));
+    }
+
+    [Fact]
     public void BuildPayload_EmptyIds_ProducesUnparseablePayload()
     {
         string payload = BoostNetRules.BuildPayload(BoostNetRules.Signature(new BoostTuning()), Array.Empty<uint>());

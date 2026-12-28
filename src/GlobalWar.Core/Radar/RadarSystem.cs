@@ -334,9 +334,15 @@ public sealed class RadarSystem
         bool bouncing = bestProfile.Mode != RadarMode.Sphere;
         float halfSweep = bouncing ? RadarGeometry.HalfWidthDegrees(bestProfile.Mode) : 0f;
         float sweep = SweepDegreesFor(best.HeadingRadians, bestProfile.Mode, ctx.Time, t);
-        // T43-fix: after ResetStepState (LastStepTime = NaN) there is no previous sweep; using
+        // T43-fix: after ResetStepState (LastStepTime = NaN) there is no stored previous sweep; using
         // SweepDegrees = 0 would let Sphere's BeamCrossed(0, sweep, bearing) treat 0..sweep as swept.
-        float prevSweep = timeRewind || double.IsNaN(observer.LastStepTime) ? sweep : observer.SweepDegrees;
+        // Derive the previous sweep from (ctx.Time - dt) instead, matching the bouncing SectorBeamCrossed
+        // interval (and dt = 0 on a paused zero-dt step gives prevSweep == sweep, no fake crossing).
+        float prevSweep = timeRewind
+            ? sweep
+            : double.IsNaN(observer.LastStepTime)
+                ? SweepDegreesFor(best.HeadingRadians, bestProfile.Mode, ctx.Time - dt, t)
+                : observer.SweepDegrees;
         double prevSweepTime = double.IsNaN(observer.LastStepTime) ? ctx.Time - dt : observer.LastStepTime;
         observer.PreviousSweepDegrees = prevSweep;
         observer.SweepDegrees = sweep;

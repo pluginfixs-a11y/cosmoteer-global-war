@@ -31,7 +31,7 @@ public static class ModEntry
         }
         catch
         {
-            _currentGame = null;
+            // Disposed/unreadable target: leave the reference alone (never clear a newer game blindly).
         }
     }
 

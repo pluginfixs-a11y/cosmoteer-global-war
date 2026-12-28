@@ -85,9 +85,13 @@ internal static class BoostGui
                 return;
             }
             GameRoot game = __instance.Game;
-            // T05-fix: Creative uses the sentinel LocalPlayerIndex = -4 for every human (SP and MP).
-            bool creativeSentinel = __instance is CreativeGameModeManager
-                && game?.LocalPlayerIndex == BoostNetRules.CreativePlayerIndex;
+            // T05-fix: Creative uses the sentinel LocalPlayerIndex = -4 for every human AND observer;
+            // require that the local player id actually resolves to a human index (an observer has only
+            // an observer index, so TryGetHumanPlayerIndex returns false and gets no boost GUI).
+            bool creativeSentinel = __instance is CreativeGameModeManager && game != null && game.NetManager != null
+                && game.LocalPlayerIndex == BoostNetRules.CreativePlayerIndex
+                && game.TryGetHumanPlayerIndex(game.NetManager.LocalPlayerID, out int selfIndex)
+                && selfIndex == BoostNetRules.CreativePlayerIndex;
             if (game == null || game.Gui == null || game.Gui.ShipGui == null || game.NetManager == null || game.NetManager.IsViewingReplay
                 || (game.NetManager.IsMultiplayer && game.LocalPlayerIndex < 0 && !creativeSentinel))
             {
@@ -226,7 +230,7 @@ internal static class BoostGui
                 var ships = new List<Ship>();
                 foreach (Ship ship in game.Sim.PlayerInput.SelectedCommandableShips)
                 {
-                    if (ship.Metadata.PlayerIndex == game.LocalPlayerIndex && BoostManager.IsEligible(ship))
+                    if (IsOwnedByLocal(game, ship) && BoostManager.IsEligible(ship))
                     {
                         ships.Add(ship);
                     }
@@ -234,7 +238,7 @@ internal static class BoostGui
                 if (ships.Count == 0)
                 {
                     Ship? single = game.Sim.PlayerInput.GetSingleSelectedShip(true);
-                    if (single != null && single.Metadata.PlayerIndex == game.LocalPlayerIndex && single.Commands.IsCommandableBy(game.LocalPlayerIndex) && BoostManager.IsEligible(single))
+                    if (single != null && IsOwnedByLocal(game, single) && BoostManager.IsEligible(single))
                     {
                         ships.Add(single);
                     }
@@ -263,6 +267,23 @@ internal static class BoostGui
         };
     }
 
+    /// <summary>
+    /// T05-fix: Creative ships carry Metadata.PlayerIndex 0 while the local human index is the
+    /// sentinel -4, so ownership there follows vanilla CommandManager.IsCommandableBy(-4) (any ship).
+    /// </summary>
+    private static bool IsOwnedByLocal(GameRoot game, Ship? ship)
+    {
+        if (ship == null)
+        {
+            return false;
+        }
+        if (game.Mode is CreativeGameModeManager && game.LocalPlayerIndex == BoostNetRules.CreativePlayerIndex)
+        {
+            return ship.Commands.IsCommandableBy(game.LocalPlayerIndex);
+        }
+        return ship.Metadata.PlayerIndex == game.LocalPlayerIndex && ship.Commands.IsCommandableBy(game.LocalPlayerIndex);
+    }
+
     private static void Hide(BoostGuiWidgets widgets)
     {
         widgets.Button.IsSelected = false;
@@ -282,7 +303,7 @@ internal static class BoostGui
     {
         var widgets = new BoostGuiWidgets { Button = button, Indicator = indicator, Bar = bar };
         Ship? single = game.Sim.PlayerInput.GetSingleSelectedShip(true);
-        bool owned = single != null && single.Metadata.PlayerIndex == game.LocalPlayerIndex && single.Commands.IsCommandableBy(game.LocalPlayerIndex);
+        bool owned = single != null && IsOwnedByLocal(game, single);
         bool eligible = owned && BoostManager.IsEligible(single);
         button.SelfActive = eligible;
         button.SelfInputActive = eligible;
