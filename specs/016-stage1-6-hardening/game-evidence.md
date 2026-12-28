@@ -27,7 +27,19 @@
 - Повреждённый сейв без `StateJson` (T11) - юнит-тест/код; в игре проверять на копии профиля.
 - T49/T50/T51 (ИИ после капитуляции, пиратские цели, атрибуция урона репутации) - Core-тесты; в игре 10 с модельного времени не дошли до решений ИИ.
 
+## Повторный смоук на финальной сборке (коммит `1821874`, 15:30:58 - 15:32:15)
+
+- `PATCHES applied=18 failed=0`, `BOOT ok: all required patches applied` (15:30:58.682).
+- `CONFIG saved ... globalwar.json` / `CONFIG migrated to v2` (15:30:58.570, T13-путь на первом старте), `BOOST config ... aiBoost=True`.
+- `LIMIT runtime worldRadius=425000 reason=load save` (15:31:56.601), `MODE loaded: schemaVersion=4 seed=18037263601575199713 difficulty=NormalPlus worldRadius=425000 playMode=Main`.
+- `GUI installed for GlobalWarGameModeManager` (15:32:08.150), `RADAR gui installed panel=(-184,-366,174,174) overlay=fill`, `WORLD loaded radius=425000 doodads=65 ships=113 sectors=151`, `RADAR reset loaded=true tuning ranges=30/45/55/60 mode=O passive=Shift+O`.
+- `STRAT adopt tagged=106 stale=0`, `STRAT cmd record=F10 mode=patrol ... ships=16`, `record=F13 mode=move`, `record=F19/F30/F44 mode=patrol`.
+- `BOOST ai start ship=E81542D1 name="Kingfisher" -> Charging ...` (AI-разгон Q113).
+- Ошибок нет: 188 строк сессии, `Exception`/`ERROR`/` error`/`FAIL` (кроме `failed=0`) - 0 совпадений.
+- Игра закрыта после прогона (`CloseMainWindow`, затем `Stop-Process` для зависшего окна); профиль `.test-run`, профиль владельца не затронут.
+- Скриншот загруженного мира с предыдущего смоука той же ветки кода: `D:\Temp\gw016_smoke_loaded.png` (Enforcer, панель радара, СПО, миникарта, панель команд с бустом).
+
 ## Сборка и установка
 
-- `scripts\build.ps1`: 416/416 тестов, SimHarness smoke ok (`--quick --determinism`, `--stage7-loop --hours 0.1 --determinism`).
-- `scripts\install-mod.ps1` при закрытой игре: бэкап `settings.rules.bak-globalwar-20261228-151808`, профиль владельца обновлён; DLL после финальной сборки сверены по SHA256 (см. `docs/Tech_Sim.md` §16 / итоговый отчёт).
+- `scripts\build.ps1`: 416/416 тестов, SimHarness smoke ok (`--quick --determinism`, `--stage7-loop --hours 0.1 --determinism`), `GlobalWar.dll` 330240 Б SHA256 `392F9A4C2349C59FF32E1A0AAE4E48224A5695C98B1D49B3BCA9D0132A0BE70B`, `A_GlobalWarCore.dll` 253952 Б SHA256 `27E327605FC067E4BED194A78DD57DFA528B9F7E878FAFB31BD7BF7F396BCC0A`.
+- `scripts\install-mod.ps1` при закрытой игре (15:33:04): бэкап `settings.rules.bak-globalwar-20261228-153304`, профиль владельца обновлён, SHA256 установленных DLL совпадает с `build\mod`.
