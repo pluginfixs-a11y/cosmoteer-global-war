@@ -245,6 +245,10 @@ public static class GlobalWarConfigIO
                 {
                     errors.Add("Radar.PassiveHotkey is not a valid key: " + config.Radar.PassiveHotkey);
                 }
+                if (!string.IsNullOrWhiteSpace(config.Radar.LockHotkey) && !RadarHotkeyValidator(config.Radar.LockHotkey))
+                {
+                    errors.Add("Radar.LockHotkey is not a valid key: " + config.Radar.LockHotkey);
+                }
             }
         }
         return errors;

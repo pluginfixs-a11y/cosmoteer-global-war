@@ -34,6 +34,7 @@ internal sealed class GlobalWarSettingsPanel
     private FloatEditField? _rwrMinAlpha;
     private TextEditField? _radarModeHotkey;
     private TextEditField? _radarPassiveHotkey;
+    private TextEditField? _radarLockHotkey;
     private ToggleButton? _forceUnlimited;
     private Label? _restartHint;
 
@@ -83,6 +84,12 @@ internal sealed class GlobalWarSettingsPanel
         _radarPassiveHotkey.Text = draft.Radar.PassiveHotkey;
         _radarPassiveHotkey.ToolTips.TextProvider = Strings.KeyString("GlobalWar/Settings/RadarPassiveHotkeyTip");
         parent.AddChild(UITools.WrapInLabeledBox(_radarPassiveHotkey, Strings.KeyString("GlobalWar/Settings/RadarPassiveHotkey"), 55f));
+
+        _radarLockHotkey = new TextEditField(TextEditField.DefaultSingleLine);
+        _radarLockHotkey.MaxTextLength = 16;
+        _radarLockHotkey.Text = draft.Radar.LockHotkey;
+        _radarLockHotkey.ToolTips.TextProvider = Strings.KeyString("GlobalWar/Settings/RadarLockHotkeyTip");
+        parent.AddChild(UITools.WrapInLabeledBox(_radarLockHotkey, Strings.KeyString("GlobalWar/Settings/RadarLockHotkey"), 55f));
 
         AddSection(parent, "GlobalWar/SettingsSectionRestart");
 
@@ -150,6 +157,7 @@ internal sealed class GlobalWarSettingsPanel
         if (_rwrMinAlpha != null) _draft.Radar.RwrMinAlpha = _rwrMinAlpha.Value;
         if (_radarModeHotkey != null) _draft.Radar.ModeHotkey = _radarModeHotkey.Text;
         if (_radarPassiveHotkey != null) _draft.Radar.PassiveHotkey = _radarPassiveHotkey.Text;
+        if (_radarLockHotkey != null) _draft.Radar.LockHotkey = _radarLockHotkey.Text;
         if (_forceUnlimited != null) _draft.Limits.ForceUnlimitedLinearVelocity = _forceUnlimited.IsSelected;
     }
 
@@ -206,6 +214,7 @@ internal sealed class GlobalWarSettingsPanel
         {
             errors.RemoveAll(e => e.StartsWith("Radar.ModeHotkey ", StringComparison.Ordinal));
             errors.RemoveAll(e => e.StartsWith("Radar.PassiveHotkey ", StringComparison.Ordinal));
+            errors.RemoveAll(e => e.StartsWith("Radar.LockHotkey ", StringComparison.Ordinal));
             if (!RadarHotkey.IsValid(draft.Radar.ModeHotkey))
             {
                 errors.Add(Strings.FormatText("GlobalWar/SettingsRadarModeHotkeyInvalidFmt", draft.Radar.ModeHotkey ?? ""));
@@ -213,6 +222,10 @@ internal sealed class GlobalWarSettingsPanel
             if (!RadarHotkey.IsValid(draft.Radar.PassiveHotkey))
             {
                 errors.Add(Strings.FormatText("GlobalWar/SettingsRadarPassiveHotkeyInvalidFmt", draft.Radar.PassiveHotkey ?? ""));
+            }
+            if (!RadarHotkey.IsValid(draft.Radar.LockHotkey))
+            {
+                errors.Add(Strings.FormatText("GlobalWar/SettingsRadarLockHotkeyInvalidFmt", draft.Radar.LockHotkey ?? ""));
             }
         }
         return errors;

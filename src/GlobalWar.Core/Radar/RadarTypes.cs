@@ -85,8 +85,11 @@ public sealed class RadarContact
     public string ClassLabel { get; set; } = "";
     public float Progress { get; set; }
     public bool Detected { get; set; }
-    public float ClassifyProgress { get; set; }
     public bool Classified { get; set; }
+    /// <summary>Abstract strategic record (far Fleet/Convoy): can be tracked/classified but never locked.</summary>
+    public bool IsAbstract { get; set; }
+    /// <summary>017: target is lit by the observer right now (false while the track is decaying after leaving the zone; such a contact cannot start a lock). Default true so direct API tests without Step still work.</summary>
+    public bool Illuminated { get; set; } = true;
     public bool Revealed { get; set; }
     public bool IsAlly => Identity == RadarIdentity.Ally;
     public float BearingDegrees { get; set; }
@@ -159,9 +162,10 @@ public sealed class RadarObserver
     public Dictionary<string, EnemyTrackEntry> EnemyTracks { get; } = new Dictionary<string, EnemyTrackEntry>(StringComparer.Ordinal);
     /// <summary>Contacts migrated this step (old target key -> new target key), e.g. a fleet record -> its first real ship.</summary>
     public Dictionary<string, string> Migrations { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
-    internal float SweepDegrees { get; set; }
+    /// <summary>World sweep bearing computed by the Core on LastStepTime (read by the GUI to draw exactly what Core swept).</summary>
+    public float SweepDegrees { get; internal set; }
     internal float PreviousSweepDegrees { get; set; }
-    internal double LastStepTime { get; set; } = double.NaN;
+    public double LastStepTime { get; internal set; } = double.NaN;
 
     /// <summary>T43: drop sweep/time continuity on a new session, load or logical-time rewind.</summary>
     public void ResetStepState()

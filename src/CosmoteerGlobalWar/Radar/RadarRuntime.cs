@@ -40,6 +40,9 @@ internal sealed class RadarRuntime
     private readonly Dictionary<string, ContactLogState> _contactLog = new Dictionary<string, ContactLogState>(StringComparer.Ordinal);
     private readonly Dictionary<string, RwrState> _rwrLog = new Dictionary<string, RwrState>(StringComparer.Ordinal);
     private readonly HashSet<string> _contactSeen = new HashSet<string>(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _lockStates = new Dictionary<string, bool>(StringComparer.Ordinal);
+    private readonly HashSet<string> _lockSeen = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<string> _staleLockKeys = new List<string>();
     private readonly HashSet<string> _rwrSeen = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> _staleLogKeys = new List<string>();
     private readonly List<RadarCoverageCircle> _coverage = new List<RadarCoverageCircle>();
@@ -103,8 +106,18 @@ internal sealed class RadarRuntime
 
     private CustomInput? _modeInput;
     private CustomInput? _passiveInput;
+    private CustomInput? _lockInput;
     private string _modeInputText = "";
     private string _passiveInputText = "";
+    private string _lockInputText = "";
+    private string _pinnedObserverKey = "";
+    private readonly HashSet<string> _selectedShipKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<string> _candKeys = new List<string>();
+    private readonly List<Ship> _candShips = new List<Ship>();
+    private readonly List<int> _candBlocks = new List<int>();
+    private readonly List<float> _candClarity = new List<float>();
+    private readonly List<bool> _candActive = new List<bool>();
+    private readonly List<float> _candCam = new List<float>();
 
     private bool _disabledLogged;
     private bool _noObserverLogged;
@@ -212,6 +225,8 @@ internal sealed class RadarRuntime
         _scanCache.Clear();
         _recordPositions.Clear();
         _contactLog.Clear();
+        _lockStates.Clear();
+        _lockSeen.Clear();
         _rwrLog.Clear();
         _tickMs.Clear();
         _recordInfoStrategy = null;
@@ -284,8 +299,18 @@ internal sealed class RadarRuntime
         _appliedCfg = Cfg;
         _modeInputText = "";
         _passiveInputText = "";
+        _lockInputText = "";
         _modeInput = null;
         _passiveInput = null;
+        _lockInput = null;
+        _pinnedObserverKey = "";
+        _selectedShipKeys.Clear();
+        _candKeys.Clear();
+        _candShips.Clear();
+        _candBlocks.Clear();
+        _candClarity.Clear();
+        _candActive.Clear();
+        _candCam.Clear();
         if (loaded)
         {
             ModEntry.Log("RADAR reset loaded=true tuning ranges=30/45/55/60 mode=" + Cfg.ModeHotkey + " passive=" + Cfg.PassiveHotkey);
@@ -359,6 +384,7 @@ internal sealed class RadarRuntime
             _steppedOnce = true;
             Step(game, state, time, 0f);
             UpdateContactLog();
+            UpdateLockLog();
             UpdateRwrLog();
         }
 
@@ -387,6 +413,7 @@ internal sealed class RadarRuntime
             Step(game, state, time, 0f);
         }
         UpdateContactLog();
+        UpdateLockLog();
         UpdateRwrLog();
         LogPerformance(time);
         RadarGui.UpdateVisibility(game, this);
@@ -441,6 +468,8 @@ internal sealed class RadarRuntime
         _scansThisWindow = 0;
         _recordPositions.Clear();
         _coverage.Clear();
+        // 017 (R14): drop sweep/time continuity of the observer after a live tuning swap.
+        _observer.ResetStepState();
         // T68-fix: _modes was cleared (back to Cone), so force the next Step to refresh BestMode/labels/log;
         // _forceStep makes that happen even while the game is paused (zero-dt step at the end of Update).
         _initLogged = false;
@@ -469,11 +498,20 @@ internal sealed class RadarRuntime
                 _passiveInput = null;
             }
         }
+        if (_lockInput == null || _lockInputText != Cfg.LockHotkey)
+        {
+            _lockInputText = Cfg.LockHotkey;
+            if (!RadarHotkey.TryCreate(Cfg.LockHotkey, InputContexts.SIM, out _lockInput))
+            {
+                ModEntry.Log("RADAR hotkey error lock='" + Cfg.LockHotkey + "'");
+                _lockInput = null;
+            }
+        }
     }
 
     private void HandleHotkeys(GameRoot game, GlobalWarSaveState state)
     {
-        if (_modeInput == null && _passiveInput == null)
+        if (_modeInput == null && _passiveInput == null && _lockInput == null)
         {
             return;
         }
@@ -493,6 +531,37 @@ internal sealed class RadarRuntime
         {
             TogglePassive();
         }
+        if (_lockInput != null && _lockInput.WasPressed && !string.IsNullOrEmpty(SelectedContactKey)
+            && _observer.Contacts.TryGetValue(SelectedContactKey, out RadarContact? selected)
+            && (RadarView.CanLock(selected) || RadarView.TryGetLock(_observer, SelectedContactKey, out _)))
+        {
+            ToggleLock(SelectedContactKey);
+        }
+    }
+
+    /// <summary>017: toggles the player lock on a contact (hotkey Y or the contact card button).</summary>
+    public bool ToggleLock(string? key)
+    {
+        if (string.IsNullOrEmpty(key) || !_observer.HasBestShip)
+        {
+            return false;
+        }
+        bool ok = _system.TryTogglePlayerLock(_observer, key, out string reason);
+        string action = ok ? (reason == "released" ? "released" : "locking") : "rejected";
+        ModEntry.Log("RADAR lock key=" + key + " action=" + action + " reason=" + reason);
+        if (ok)
+        {
+            if (reason == "released")
+            {
+                // Manual release is already logged; keep UpdateLockLog from logging a duplicate "lost".
+                _lockStates.Remove(key);
+            }
+            else
+            {
+                _lockStates[key] = false;
+            }
+        }
+        return ok;
     }
 
     /// <summary>Cycles Cone -> Hemisphere -> Sphere for the best radar ship (hotkey O and panel click).</summary>
@@ -589,7 +658,7 @@ internal sealed class RadarRuntime
         // 1 Hz strategy tick and reused between radar ticks (avoids ~300 entities/allocations at 10 Hz).
         // Added after the ship loop below so a live ship entity with the same RecordKey suppresses
         // the far record (no duplicate source/contact/RWR during materialization desync).
-        UpdateFarRecords(strategy, time, dt);
+        UpdateFarRecords(strategy, time);
 
         // Static stations/towers from strategy + neutral world points. H4-m2: RadarEntity objects are
         // reused by source key (fields updated in place once per 1 Hz strategy tick).
@@ -663,9 +732,6 @@ internal sealed class RadarRuntime
         // does not allocate hundreds of objects per step.
         Ship? bestShip = null;
         string bestKey = "";
-        int bestBlocks = -1;
-        float bestClarity = -1f;
-        float bestCameraDistance = float.MaxValue;
         _seenShipKeys.Clear();
         _liveRecordKeys.Clear();
         _seenShips.Clear();
@@ -674,7 +740,33 @@ internal sealed class RadarRuntime
         _stepWrecks.Clear();
         _stepOwn.Clear();
         _scanRequests.Clear();
-        bool bestActive = false;
+        _candKeys.Clear();
+        _candShips.Clear();
+        _candBlocks.Clear();
+        _candClarity.Clear();
+        _candActive.Clear();
+        _candCam.Clear();
+        // 017 (R09): the observer is pinned to the ship the player selected (Sim.PlayerInput.SelectedShips,
+        // including a 0-block cabin). Without a selected local ship the previous pin stays alive.
+        _selectedShipKeys.Clear();
+        try
+        {
+            if (sim.PlayerInput != null)
+            {
+                foreach (Ship selectedShip in sim.PlayerInput.SelectedShips)
+                {
+                    if (selectedShip == null) continue;
+                    if (!selectedShip.ExistsInSim(sim)) continue;
+                    if (IsWreckShip(selectedShip)) continue;
+                    if (!selectedShip.IsLocalPlayerShip) continue;
+                    _selectedShipKeys.Add(GetShipKey(selectedShip));
+                }
+            }
+        }
+        catch
+        {
+            _selectedShipKeys.Clear();
+        }
         foreach (Ship ship in sim.Ships)
         {
             if (ship == null) continue;
@@ -816,23 +908,61 @@ internal sealed class RadarRuntime
                 int blocks = scan.RadarBlocks;
                 float clarity = blocks > 0 ? RadarGeometry.ModeClarityFactor(mode, Cfg) : Cfg.CabinClarity;
                 float camDist = (pos - camera).LengthSquared;
-                bool candidateActive = !passive;
-                bool better = candidateActive != bestActive
-                    ? candidateActive
-                    : blocks > bestBlocks
-                        || (blocks == bestBlocks && clarity > bestClarity + 1e-4f)
-                        || (blocks == bestBlocks && Math.Abs(clarity - bestClarity) <= 1e-4f && camDist < bestCameraDistance - 1f)
-                        || (blocks == bestBlocks && Math.Abs(clarity - bestClarity) <= 1e-4f && Math.Abs(camDist - bestCameraDistance) <= 1f && string.CompareOrdinal(key, bestKey) < 0);
-                if (better)
+                _candKeys.Add(key);
+                _candShips.Add(ship);
+                _candBlocks.Add(blocks);
+                _candClarity.Add(clarity);
+                _candActive.Add(!passive);
+                _candCam.Add(camDist);
+            }
+        }
+
+        // 017 (R09): pin-aware observer choice. Priority:
+        // 1) if the player has selected local ship(s): keep the pin when it is among them, otherwise the
+        //    best selected ship by blocks > clarity > key (passive never demotes the pinned ship);
+        // 2) no selected local ships: keep the alive pin; otherwise the legacy active > blocks > clarity >
+        //    closer to camera > key order (first pick or the pinned ship died).
+        int chosen = -1;
+        int pinIdx = -1;
+        for (int i = 0; i < _candKeys.Count; i++)
+        {
+            if (string.Equals(_candKeys[i], _pinnedObserverKey, StringComparison.Ordinal))
+            {
+                pinIdx = i;
+                break;
+            }
+        }
+        if (_selectedShipKeys.Count > 0)
+        {
+            if (pinIdx >= 0 && _selectedShipKeys.Contains(_pinnedObserverKey))
+            {
+                chosen = pinIdx;
+            }
+            else
+            {
+                for (int i = 0; i < _candKeys.Count; i++)
                 {
-                    bestActive = candidateActive;
-                    bestBlocks = blocks;
-                    bestClarity = clarity;
-                    bestCameraDistance = camDist;
-                    bestKey = key;
-                    bestShip = ship;
+                    if (!_selectedShipKeys.Contains(_candKeys[i])) continue;
+                    if (chosen < 0 || BetterPinnedCandidate(i, chosen)) chosen = i;
                 }
             }
+        }
+        if (chosen < 0 && _selectedShipKeys.Count == 0 && pinIdx >= 0)
+        {
+            chosen = pinIdx;
+        }
+        if (chosen < 0)
+        {
+            for (int i = 0; i < _candKeys.Count; i++)
+            {
+                if (chosen < 0 || BetterLegacyCandidate(i, chosen)) chosen = i;
+            }
+        }
+        if (chosen >= 0)
+        {
+            bestKey = _candKeys[chosen];
+            bestShip = _candShips[chosen];
+            _pinnedObserverKey = bestKey;
         }
 
         // Drop cached entities/caches of ships that left Sim (dematerialized/destroyed) without
@@ -885,12 +1015,14 @@ internal sealed class RadarRuntime
 
         if (bestShip == null || string.IsNullOrEmpty(bestKey))
         {
+            _pinnedObserverKey = "";
             _observer.BestShipKey = "";
             _observer.HasBestShip = false;
             _observer.Contacts.Clear();
             _observer.Locks.Clear();
             _observer.Rwr.Clear();
             _observer.EnemyTracks.Clear();
+            _observer.Migrations.Clear();
             BestShip = null;
             BestShipName = "";
             _enabled = false;
@@ -902,10 +1034,28 @@ internal sealed class RadarRuntime
             return;
         }
         _noObserverLogged = false;
+        string previousBestKey = _observer.BestShipKey;
+        if (!string.IsNullOrEmpty(previousBestKey) && !string.Equals(previousBestKey, bestKey, StringComparison.Ordinal))
+        {
+            // 017 (R09): old bearings/ranges/locks belong to another ship: drop the picture on a real switch.
+            _observer.Contacts.Clear();
+            _observer.Locks.Clear();
+            _observer.Rwr.Clear();
+            _observer.EnemyTracks.Clear();
+            _observer.Migrations.Clear();
+            foreach (string lockKey in _lockStates.Keys)
+            {
+                ModEntry.Log("RADAR lock key=" + lockKey + " action=released reason=observer");
+            }
+            _lockStates.Clear();
+            _lockSeen.Clear();
+            SelectedContactKey = null;
+            _observer.ResetStepState();
+            ModEntry.Log("RADAR observer changed old=" + previousBestKey + " new=" + bestKey + " reason=pin");
+        }
         _observer.BestShipKey = bestKey;
         BestShip = bestShip;
         _enabled = true;
-
         // Ensure best entity reflects current mode/passive state. H4-m1/H4-m2: the step context and its
         // delegates are cached (no per-step closures or context allocation).
         _delegateSim = sim;
@@ -937,6 +1087,15 @@ internal sealed class RadarRuntime
                 SelectedContactKey = null;
                 ModEntry.Log("RADAR select clear old=" + oldKey);
             }
+        }
+        if (!string.IsNullOrEmpty(SelectedContactKey)
+            && _observer.Contacts.TryGetValue(SelectedContactKey, out RadarContact? selectedNow)
+            && !RadarView.IsClickable(selectedNow))
+        {
+            // 017: a contact degraded to BearingOnly (edge indicator) is no longer selectable.
+            string oldKey = SelectedContactKey;
+            SelectedContactKey = null;
+            ModEntry.Log("RADAR select clear old=" + oldKey + " reason=not_clickable");
         }
 
         if (!_initLogged || _lastBestKey != bestKey)
@@ -1185,7 +1344,31 @@ internal sealed class RadarRuntime
         return count;
     }
 
-    private void UpdateFarRecords(StrategyState? strategy, double time, float dt)
+    private bool BetterPinnedCandidate(int a, int b)
+    {
+        // Selected-ship pin: blocks > clarity > key (no active: passive never steals the pin).
+        if (_candBlocks[a] != _candBlocks[b]) return _candBlocks[a] > _candBlocks[b];
+        if (Math.Abs(_candClarity[a] - _candClarity[b]) > 1e-4f) return _candClarity[a] > _candClarity[b];
+        return string.CompareOrdinal(_candKeys[a], _candKeys[b]) < 0;
+    }
+
+    private bool BetterLegacyCandidate(int a, int b)
+    {
+        if (_candActive[a] != _candActive[b]) return _candActive[a];
+        if (_candBlocks[a] != _candBlocks[b]) return _candBlocks[a] > _candBlocks[b];
+        if (Math.Abs(_candClarity[a] - _candClarity[b]) > 1e-4f) return _candClarity[a] > _candClarity[b];
+        if (Math.Abs(_candCam[a] - _candCam[b]) > 1f) return _candCam[a] < _candCam[b];
+        return string.CompareOrdinal(_candKeys[a], _candKeys[b]) < 0;
+    }
+
+    private static float HeadingForRecord(WorldVector2 vel, float fallbackRotation)
+    {
+        float speed = MathF.Sqrt(vel.X * vel.X + vel.Y * vel.Y);
+        if (speed > 1f && float.IsFinite(vel.X) && float.IsFinite(vel.Y)) return MathF.Atan2(vel.Y, vel.X);
+        return fallbackRotation;
+    }
+
+    private void UpdateFarRecords(StrategyState? strategy, double time)
     {
         if (strategy == null)
         {
@@ -1202,7 +1385,6 @@ internal sealed class RadarRuntime
         if (ReferenceEquals(_farStrategy, strategy) && _farTick == strategy.Tick) return;
         _farStrategy = strategy;
         _farTick = strategy.Tick;
-        float step = _farLastTime >= 0.0 ? (float)(time - _farLastTime) : dt;
         _farLastTime = time;
         _farRecords.Clear();
         _seenRecordKeys.Clear();
@@ -1215,8 +1397,8 @@ internal sealed class RadarRuntime
             string key = "fleet:" + fleet.Id.ToString(CultureInfo.InvariantCulture);
             _seenRecordKeys.Add(key);
             WorldVector2 pos = new WorldVector2(fleet.Position.X, fleet.Position.Y);
-            WorldVector2 vel = EstimateRecordVelocity(key, pos, fleet.Ships, time, step);
-            float heading = fleet.Ships[0].RotationRadians;
+            WorldVector2 vel = EstimateRecordVelocity(key, pos, time);
+            float heading = HeadingForRecord(vel, fleet.Ships[0].RotationRadians);
             FarRecord record = GetOrCreateFarRecord(key);
             record.ShipIdCount = CopyShipIds(record, fleet.Ships);
             RadarEntity e = record.Entity;
@@ -1252,8 +1434,8 @@ internal sealed class RadarRuntime
             string key = "convoy:" + convoy.Id.ToString(CultureInfo.InvariantCulture);
             _seenRecordKeys.Add(key);
             WorldVector2 pos = new WorldVector2(convoy.Position.X, convoy.Position.Y);
-            WorldVector2 vel = EstimateRecordVelocity(key, pos, convoy.Ships, time, step);
-            float heading = convoy.Ships[0].RotationRadians;
+            WorldVector2 vel = EstimateRecordVelocity(key, pos, time);
+            float heading = HeadingForRecord(vel, convoy.Ships[0].RotationRadians);
             FarRecord record = GetOrCreateFarRecord(key);
             record.ShipIdCount = CopyShipIds(record, convoy.Ships);
             RadarEntity e = record.Entity;
@@ -1307,9 +1489,13 @@ internal sealed class RadarRuntime
         _strategyMaterialized = runtime.MaterializedShips;
     }
 
-    private WorldVector2 EstimateRecordVelocity(string key, WorldVector2 pos, List<ShipRecord> ships, double time, float dt)
+    private WorldVector2 EstimateRecordVelocity(string key, WorldVector2 pos, double time)
     {
-        if (_recordPositions.TryGetValue(key, out RecordPos prev) && dt > 0.001f && time > prev.Time)
+        if (!double.IsFinite(time))
+        {
+            return new WorldVector2(0f, 0f);
+        }
+        if (_recordPositions.TryGetValue(key, out RecordPos prev) && time > prev.Time && double.IsFinite(prev.Time))
         {
             float seconds = (float)(time - prev.Time);
             var vel = new WorldVector2((pos.X - prev.X) / seconds, (pos.Y - prev.Y) / seconds);
@@ -1335,6 +1521,58 @@ internal sealed class RadarRuntime
             }
         }
         return _coverage;
+    }
+
+    /// <summary>
+    /// 017: logs lock state changes from Core: Locking -> Locked (reason=progress), decay back to
+    /// Locking, and locks removed without a manual release (block clamp, decay, target lost, passive)
+    /// as action=released reason=lost. Manual releases are logged in ToggleLock and removed from the map.
+    /// </summary>
+    private void UpdateLockLog()
+    {
+        if (_observer.Locks.Count == 0)
+        {
+            if (_lockStates.Count > 0)
+            {
+                foreach (string gone in _lockStates.Keys)
+                {
+                    ModEntry.Log("RADAR lock key=" + gone + " action=released reason=lost");
+                }
+                _lockStates.Clear();
+            }
+            return;
+        }
+        _lockSeen.Clear();
+        for (int i = 0; i < _observer.Locks.Count; i++)
+        {
+            RadarLock entry = _observer.Locks[i];
+            _lockSeen.Add(entry.TargetKey);
+            bool wasLocked = _lockStates.TryGetValue(entry.TargetKey, out bool prevLocked) && prevLocked;
+            if (!entry.Locked)
+            {
+                _lockStates[entry.TargetKey] = false;
+                continue;
+            }
+            if (!wasLocked)
+            {
+                ModEntry.Log("RADAR lock key=" + entry.TargetKey + " action=locked reason=progress");
+            }
+            _lockStates[entry.TargetKey] = true;
+        }
+        if (_lockStates.Count > 0)
+        {
+            List<string> stale = _staleLockKeys;
+            stale.Clear();
+            foreach (string key in _lockStates.Keys)
+            {
+                if (!_lockSeen.Contains(key)) stale.Add(key);
+            }
+            for (int i = 0; i < stale.Count; i++)
+            {
+                ModEntry.Log("RADAR lock key=" + stale[i] + " action=released reason=lost");
+                _lockStates.Remove(stale[i]);
+            }
+        }
     }
 
     private void UpdateContactLog()

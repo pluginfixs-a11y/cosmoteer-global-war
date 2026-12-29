@@ -253,9 +253,19 @@ public class RadarTests
         Run(sys, obs, entities, ref time, 0.1f, 2.0);
         Assert.True(obs.Contacts["t"].Detected);
         Assert.True(obs.Contacts["t"].Revealed); // bounce crossed again at 2.25 s, after DetectSeconds
+        // 017 (R04): bearing-only carries a direction only - no range, speed or snapshot.
+        RadarContact bearing = obs.Contacts["t"];
+        Assert.Equal(0f, bearing.RangeMeters);
+        Assert.Equal(0f, bearing.SpeedMetersPerSecond);
+        Assert.False(bearing.HasSnapshotPosition);
         Run(sys, obs, entities, ref time, 0.1f, 6.2);
         RadarContact c2 = obs.Contacts["t"];
         Assert.Equal(ContactState.Tracked, c2.State);
+        // 017 (R06): tracked at 8 s, still unidentified (white point) until TrackSeconds + ClassifySeconds (12 s).
+        Assert.False(c2.Classified);
+        Assert.Equal(RadarIdentity.Unknown, c2.Identity);
+        Run(sys, obs, entities, ref time, 0.1f, 4.0);
+        c2 = obs.Contacts["t"];
         Assert.True(c2.Classified);
         Assert.Equal(RadarIdentity.Enemy, c2.Identity);
         Assert.Equal("Falconet", c2.Name);
@@ -303,6 +313,14 @@ public class RadarTests
         Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
         Assert.Equal(ContactState.BearingOnly, c!.State);
         Assert.True(c.Progress < t.TrackSeconds * 0.5f);
+        // 017 (R05): degradation forgets classification, identity and the snapshot.
+        Assert.False(c.Classified);
+        Assert.Equal(RadarIdentity.Unknown, c.Identity);
+        Assert.False(c.HasSnapshotPosition);
+        Assert.Equal(0f, c.RangeMeters);
+        Assert.Equal(0f, c.SpeedMetersPerSecond);
+        Assert.Equal("", c.Name);
+        Assert.Equal("", c.ClassLabel);
         Run(sys, obs, entities, ref time, 0.5f, 10.5f);
         Assert.False(obs.Contacts.ContainsKey("t"));
         Assert.True(progressAtTrack >= t.TrackSeconds);
@@ -405,12 +423,14 @@ public class RadarTests
         obs.BestShipKey = own.Key;
         var entities = new List<RadarEntity> { own, target };
         double time = 0.0;
-        Run(sys, obs, entities, ref time, 0.25f, 40.0);
+        // Sphere clarity 0.1: Tracked at 8/0.1 = 80 s, first snapshot on the next sweep crossing.
+        Run(sys, obs, entities, ref time, 0.25f, 90.0);
         Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
         Assert.True(c!.Revealed);
-        Assert.True(c.RangeMeters > 0f && c.RangeMeters >= 8_000f * 0.35f - 1f, "range=" + c.RangeMeters.ToString("0"));
+        // 017: noise is bounded (range factor clamped to [0.85, 1.15]); no 1/clarity blow-up.
+        Assert.True(c.RangeMeters > 0f && c.RangeMeters >= 8_000f * 0.85f - 1f, "range=" + c.RangeMeters.ToString("0"));
         Assert.True(c.SpeedMetersPerSecond >= 0f);
-        Assert.True(c.SnapshotRangeErrorMeters <= 8_000f * 2.5f);
+        Assert.True(c.SnapshotRangeErrorMeters <= 8_000f * 0.15f + 1f, "rangeErr=" + c.SnapshotRangeErrorMeters.ToString("0"));
     }
 
     [Fact]
@@ -438,7 +458,8 @@ public class RadarTests
         obs.BestShipKey = own.Key;
         var entities = new List<RadarEntity> { own, e1 };
         double time = 0.0;
-        Run(sys, obs, entities, ref time, 0.1f, 9.0);
+        // 017: classification needs TrackSeconds + ClassifySeconds = 12 s; only then the lock is allowed.
+        Run(sys, obs, entities, ref time, 0.1f, 12.5);
         Assert.True(obs.Contacts["e1"].Classified);
         Assert.True(sys.TryTogglePlayerLock(obs, "e1", out string reason));
         Assert.Equal("locking", reason);
@@ -471,7 +492,7 @@ public class RadarTests
         var peace = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
         var peaceEntities = new List<RadarEntity> { BuildOwn(), BuildEnemy() };
         double time = 0.0;
-        for (int i = 0; i < 90; i++)
+        for (int i = 0; i < 130; i++)
         {
             time += 0.1;
             sysPeace.Step(peace, new RadarStepContext
@@ -491,7 +512,7 @@ public class RadarTests
         var war = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
         var warEntities = new List<RadarEntity> { BuildOwn(), BuildEnemy() };
         double warTime = 0.0;
-        for (int i = 0; i < 90; i++)
+        for (int i = 0; i < 130; i++)
         {
             warTime += 0.1;
             sysWar.Step(war, new RadarStepContext { Time = warTime, Dt = 0.1f, Entities = warEntities, Tuning = t });
@@ -665,6 +686,11 @@ public class RadarTests
         Assert.Equal(RadarIdentity.Unknown, obs.Contacts["neutral"].Identity);
         Assert.False(obs.Contacts.ContainsKey("ally"));
         Run(sys, obs, entities, ref time, 0.5f, 6.0);
+        // 017: at 9 s the contact is tracked but still unidentified (white point).
+        Assert.False(obs.Contacts["enemy"].Classified);
+        Assert.Equal(RadarIdentity.Unknown, obs.Contacts["enemy"].Identity);
+        Assert.Equal(RadarIdentity.Unknown, obs.Contacts["neutral"].Identity);
+        Run(sys, obs, entities, ref time, 0.5f, 4.0);
         Assert.Equal(RadarIdentity.Enemy, obs.Contacts["enemy"].Identity);
         Assert.Equal(RadarIdentity.Neutral, obs.Contacts["neutral"].Identity);
         Assert.Equal(1f, RadarGeometry.IdentityFor(0, 1) == RadarIdentity.Enemy ? 1f : 0f);
@@ -787,18 +813,19 @@ public class RadarTests
         obs.BestShipKey = own.Key;
         var entities = new List<RadarEntity> { own, e1, e2 };
         double time = 0.0;
-        Run(sys, obs, entities, ref time, 0.1f, 9.0);
+        // 017: lock is allowed from classification (TrackSeconds + ClassifySeconds = 12 s); the
+        // TrackSeconds + LockStartDelaySeconds (10 s) gate is already satisfied by then.
+        Run(sys, obs, entities, ref time, 0.1f, 12.5);
         Assert.Equal(ContactState.Tracked, obs.Contacts["e1"].State);
+        Assert.True(obs.Contacts["e1"].Classified);
         Assert.True(sys.TryTogglePlayerLock(obs, "e1", out string reason1));
         Assert.Equal("locking", reason1);
         Assert.False(sys.TryTogglePlayerLock(obs, "e2", out string reason2));
         Assert.Equal("no_slot", reason2);
-        // LockStartDelaySeconds: a fresh lock does not build progress until the contact has been
-        // tracked for TrackSeconds + LockStartDelaySeconds (same gate as the enemy RWR lock).
         float progressAtStart = obs.Locks[0].Progress;
         Run(sys, obs, entities, ref time, 0.1f, 0.5);
-        Assert.True(obs.Locks[0].Progress <= progressAtStart + 1e-5f, "progress=" + obs.Locks[0].Progress);
-        Run(sys, obs, entities, ref time, 0.1f, 7.5);
+        Assert.True(obs.Locks[0].Progress > progressAtStart, "progress=" + obs.Locks[0].Progress);
+        Run(sys, obs, entities, ref time, 0.1f, 6.2);
         Assert.True(obs.Locks[0].Locked);
         // Target leaves cone -> lock decays and drops.
         e1.Position = new WorldVector2(-10_000f, 0f);
@@ -1190,7 +1217,10 @@ public class RadarTests
             Assert.True(RadarView.ContactWorldPosition(c, time, t, out float x, out float y));
             if (havePrev)
             {
-                Assert.True(MathF.Abs(x - prevX) <= 15.01f && MathF.Abs(y - prevY) <= 0.01f, $"marker jumped at t={time:0.0}: ({prevX:0.00},{prevY:0.00}) -> ({x:0.00},{y:0.00})");
+                // 017: dead reckoning uses the filtered velocity, bounded by MaxSpeedErrorFraction (25%):
+                // 150 m/s * 1.25 * 0.1 s = 18.75 m per step until the next snapshot freezes the point.
+                float maxStep = 150f * (1f + t.MaxSpeedErrorFraction) * 0.1f + 0.01f;
+                Assert.True(MathF.Abs(x - prevX) <= maxStep && MathF.Abs(y - prevY) <= 0.01f, $"marker jumped at t={time:0.0}: ({prevX:0.00},{prevY:0.00}) -> ({x:0.00},{y:0.00})");
             }
             if (snapshottedAfterStop)
             {
@@ -1336,8 +1366,8 @@ public class RadarTests
         obs.BestShipKey = own.Key;
         var entities = new List<RadarEntity> { own, target };
         double time = 0.0;
-        // First snapshot at 15 km (bounce crossing at 2.25 s, after DetectSeconds 2 s): noisy.
-        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        // 017: Tracked at 8 s and the first snapshot is taken right at promotion: noisy at 15 km.
+        Run(sys, obs, entities, ref time, 0.1f, 8.1);
         Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
         Assert.True(c!.Revealed);
         Assert.True(c.SnapshotRangeErrorMeters > 0f, "far first snapshot has noise");
@@ -1370,13 +1400,14 @@ public class RadarTests
         obs.BestShipKey = own.Key;
         var entities = new List<RadarEntity> { own, target };
         double time = 0.0;
-        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        // 017: Tracked at 8 s, the first snapshot lands on the next beam crossing (8.25 s).
+        Run(sys, obs, entities, ref time, 0.1f, 9.0);
         Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
         Assert.True(c!.Revealed);
-        // Half of the full noise at most: bearing 2 deg * 0.54, range 10% * 0.54, speed 25% * 0.54.
-        Assert.True(c.SnapshotBearingErrorDeg > 0f && c.SnapshotBearingErrorDeg <= 1.1f, "bearingErr=" + c.SnapshotBearingErrorDeg);
-        Assert.True(c.SnapshotRangeErrorMeters > 0f && c.SnapshotRangeErrorMeters <= 400f, "rangeErr=" + c.SnapshotRangeErrorMeters);
-        Assert.True(c.SnapshotSpeedError <= 2f, "speedErr=" + c.SnapshotSpeedError);
+        // Half of the full noise: bearing 2 deg * 0.5 = max 1 deg, range 10% * 0.5 = 350 m, speed 25% * 0.5 = 1.25 m/s.
+        Assert.True(c.SnapshotBearingErrorDeg > 0f && c.SnapshotBearingErrorDeg <= 1.01f, "bearingErr=" + c.SnapshotBearingErrorDeg);
+        Assert.True(c.SnapshotRangeErrorMeters > 0f && c.SnapshotRangeErrorMeters <= 351f, "rangeErr=" + c.SnapshotRangeErrorMeters);
+        Assert.True(c.SnapshotSpeedError <= 1.3f, "speedErr=" + c.SnapshotSpeedError);
         Assert.InRange(c.SpeedMetersPerSecond, 8.5f, 11.5f);
     }
 
@@ -1538,7 +1569,8 @@ public class RadarTests
         var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
         var entities = Build(Ox, Oy);
         double time = 0.0;
-        for (int i = 0; i < 220; i++)
+        // 017: Sphere clarity 0.4: Tracked at 20 s, Classified at 12/0.4 = 30 s.
+        for (int i = 0; i < 330; i++)
         {
             time += 0.1;
             sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = t });
@@ -1557,7 +1589,7 @@ public class RadarTests
         var peace = new RadarObserver { Key = "p2", FactionId = 0, BestShipKey = "own" };
         var peaceEntities = Build(Ox, Oy);
         double peaceTime = 0.0;
-        for (int i = 0; i < 220; i++)
+        for (int i = 0; i < 330; i++)
         {
             peaceTime += 0.1;
             sysPeace.Step(peace, new RadarStepContext

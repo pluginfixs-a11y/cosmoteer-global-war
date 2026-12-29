@@ -22,6 +22,63 @@ public static class RadarView
         return contact != null && contact.Detected && contact.Revealed && !contact.IsAlly;
     }
 
+    /// <summary>
+    /// 017: unified display radius. The best ship's radar actually detects up to BestRangeMeters*min(signal,MaxSignal),
+    /// so the panel circle and the overlay FOV use the maximum envelope. A cabin (0 blocks) is a fixed 5 km circle.
+    /// </summary>
+    public static float DisplayRangeMeters(RadarObserver observer, RadarTuning tuning)
+    {
+        if (observer == null) throw new ArgumentNullException(nameof(observer));
+        if (tuning == null) throw new ArgumentNullException(nameof(tuning));
+        float range = float.IsFinite(observer.BestRangeMeters) && observer.BestRangeMeters > 0f ? observer.BestRangeMeters : 1_000f;
+        if (observer.BestRadarBlocks <= 0)
+        {
+            return MathF.Max(1_000f, range);
+        }
+        float maxSignal = float.IsFinite(tuning.MaxSignal) && tuning.MaxSignal > 1f ? tuning.MaxSignal : 1f;
+        return MathF.Max(1_000f, range * maxSignal);
+    }
+
+    /// <summary>017: BearingOnly contacts are non-clickable edge indicators (like RWR), not dots.</summary>
+    public static bool IsEdgeOnly(RadarContact contact)
+    {
+        return contact != null && contact.State == ContactState.BearingOnly;
+    }
+
+    /// <summary>017: only tracked contacts (position known) are clickable/selectable.</summary>
+    public static bool IsClickable(RadarContact contact)
+    {
+        return contact != null && contact.State == ContactState.Tracked;
+    }
+
+    /// <summary>017: a contact can be taken into a player lock (tracked, classified enemy, not wreck/abstract).</summary>
+    public static bool CanLock(RadarContact contact)
+    {
+        return contact != null
+            && contact.State == ContactState.Tracked
+            && contact.Classified
+            && contact.Identity == RadarIdentity.Enemy
+            && contact.Kind != RadarTargetKind.Wreck
+            && !contact.IsAbstract
+            && contact.Illuminated;
+    }
+
+    /// <summary>017: player lock entry for a contact key, if any.</summary>
+    public static bool TryGetLock(RadarObserver observer, string? key, out RadarLock? entry)
+    {
+        entry = null;
+        if (observer == null || string.IsNullOrEmpty(key)) return false;
+        for (int i = 0; i < observer.Locks.Count; i++)
+        {
+            if (observer.Locks[i].TargetKey == key)
+            {
+                entry = observer.Locks[i];
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>Project a world bearing/range into panel circle coordinates (+X right, +Y down; nose up = -90).</summary>
     public static (float X, float Y) PanelPositionFromPolar(float bearingDegrees, float rangeMeters, float maxRangeMeters, float centerX, float centerY, float circleRadiusPx, float ownHeadingDegrees)
     {

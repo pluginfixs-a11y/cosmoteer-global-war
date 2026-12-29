@@ -49,6 +49,15 @@ public sealed class RadarTuning
     public float BearingErrorDegrees { get; set; } = 2.0f;
     public float RangeErrorFraction { get; set; } = 0.10f;
     public float SpeedErrorFraction { get; set; } = 0.25f;
+    /// <summary>017: noise amplitude multiplier grows with lower clarity: 1 + (1-clarity)*NoiseModeSlope, capped.</summary>
+    public float NoiseModeSlope { get; set; } = 0.5f;
+    public float NoiseModeScaleMax { get; set; } = 1.5f;
+    /// <summary>017: per-snapshot exponential convergence factor toward the new noisy measurement.</summary>
+    public float SnapshotFilterAlpha { get; set; } = 0.45f;
+    /// <summary>017: locked targets get less snapshot noise: amplitude *= 1 - LockNoiseRelief*lockProgress.</summary>
+    public float LockNoiseRelief { get; set; } = 0.7f;
+    /// <summary>017: upper bound for the speed noise fraction (SpeedErrorFraction kept for older configs).</summary>
+    public float MaxSpeedErrorFraction { get; set; } = 0.25f;
     /// <summary>Owner 27.12.2026 14:15: no position noise closer than this range (0.5 km must be exact).</summary>
     public float CloseRangeNoiseFreeMeters { get; set; } = 2_000f;
     /// <summary>Full bearing/range/speed noise from this range outward (smoothstep in between).</summary>
@@ -95,6 +104,8 @@ public sealed class RadarTuning
 
     public string ModeHotkey { get; set; } = "O";
     public string PassiveHotkey { get; set; } = "Shift+O";
+    /// <summary>017: toggle player lock on the selected contact. Y is free in vanilla SIM/GAME (L is MissionLog).</summary>
+    public string LockHotkey { get; set; } = "Y";
 
     public float TotalSweepSeconds => SweepSecondsPer90 * 4f;
 
@@ -130,6 +141,11 @@ public sealed class RadarTuning
         if (DetectSeconds <= 0 || TrackSeconds <= DetectSeconds || ClassifySeconds <= 0 || DecaySeconds <= 0) errors.Add("Radar contact timings invalid");
         if (SweepSecondsPer90 <= 0) errors.Add("Radar.SweepSecondsPer90 must be > 0");
         if (BearingErrorDegrees < 0 || RangeErrorFraction < 0 || SpeedErrorFraction < 0) errors.Add("Radar error values must be >= 0");
+        if (!float.IsFinite(MaxSpeedErrorFraction) || MaxSpeedErrorFraction < 0) errors.Add("Radar.MaxSpeedErrorFraction must be >= 0");
+        if (!float.IsFinite(NoiseModeSlope) || NoiseModeSlope < 0) errors.Add("Radar.NoiseModeSlope must be >= 0");
+        if (!float.IsFinite(NoiseModeScaleMax) || NoiseModeScaleMax < 1f || NoiseModeScaleMax > 3f) errors.Add("Radar.NoiseModeScaleMax must be in [1, 3]");
+        if (!float.IsFinite(SnapshotFilterAlpha) || SnapshotFilterAlpha < 0f || SnapshotFilterAlpha > 1f) errors.Add("Radar.SnapshotFilterAlpha must be in [0, 1]");
+        if (!float.IsFinite(LockNoiseRelief) || LockNoiseRelief < 0f || LockNoiseRelief > 1f) errors.Add("Radar.LockNoiseRelief must be in [0, 1]");
         if (!float.IsFinite(CloseRangeNoiseFreeMeters) || CloseRangeNoiseFreeMeters < 0) errors.Add("Radar.CloseRangeNoiseFreeMeters must be >= 0");
         if (!float.IsFinite(FullNoiseRangeMeters) || FullNoiseRangeMeters <= CloseRangeNoiseFreeMeters) errors.Add("Radar.FullNoiseRangeMeters must be > CloseRangeNoiseFreeMeters");
         if (!float.IsFinite(StationarySpeedThresholdMps) || StationarySpeedThresholdMps < 0) errors.Add("Radar.StationarySpeedThresholdMps must be >= 0");
@@ -152,6 +168,7 @@ public sealed class RadarTuning
         if (MaxViewWidthMeters <= 0) errors.Add("Radar.MaxViewWidthMeters must be > 0");
         if (string.IsNullOrWhiteSpace(ModeHotkey)) errors.Add("Radar.ModeHotkey must not be empty");
         if (string.IsNullOrWhiteSpace(PassiveHotkey)) errors.Add("Radar.PassiveHotkey must not be empty");
+        if (string.IsNullOrWhiteSpace(LockHotkey)) errors.Add("Radar.LockHotkey must not be empty");
         return errors;
     }
 }

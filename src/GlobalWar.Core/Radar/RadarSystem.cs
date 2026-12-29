@@ -155,6 +155,7 @@ public sealed class RadarSystem
     private readonly List<RadarRwrBurst> _bursts = new List<RadarRwrBurst>();
     private readonly List<string> _staleTracks = new List<string>();
     private readonly List<RadarLock> _lockRemove = new List<RadarLock>();
+    private readonly HashSet<string> _snapshotThisStep = new HashSet<string>(StringComparer.Ordinal);
 
     // H4-M1: O(1) entity lookup, one InNebula call per entity per step and a 5 km target grid.
     private readonly Dictionary<string, RadarEntity> _entityByKey = new Dictionary<string, RadarEntity>(StringComparer.Ordinal);
@@ -230,7 +231,7 @@ public sealed class RadarSystem
     {
         if (tuning == null) throw new ArgumentNullException(nameof(tuning));
         if (halfWidthDeg <= 1e-4f || tuning.SweepSecondsPer90 <= 1e-6f) return false;
-        if (double.IsNaN(prevTime) || double.IsNaN(time) || time <= prevTime) return false;
+        if (!double.IsFinite(prevTime) || !double.IsFinite(time) || time <= prevTime) return false;
         if (float.IsNaN(bearingOffsetDeg) || MathF.Abs(bearingOffsetDeg) > halfWidthDeg + 1e-3f) return false;
         float period = 4f * halfWidthDeg;
         double span = (time - prevTime) * (90.0 / tuning.SweepSecondsPer90);
@@ -276,6 +277,7 @@ public sealed class RadarSystem
         RadarTuning t = Tuning;
         Func<int, int, bool>? hostile = ctx.IsHostile;
         observer.Migrations.Clear();
+        _snapshotThisStep.Clear();
         float dt = Math.Max(0f, ctx.Dt);
         // A backward time jump (load/rewind) must not sweep a huge fake arc and reveal contacts.
         bool timeRewind = !double.IsNaN(observer.LastStepTime) && ctx.Time < observer.LastStepTime - 1e-9;
@@ -355,6 +357,11 @@ public sealed class RadarSystem
         observer.BestHeadingRadians = best.HeadingRadians;
         observer.BestMode = bestProfile.Mode;
         observer.BestRadarBlocks = bestProfile.Blocks;
+        // 017: 1 radar block = 1 lock; a smaller best radar drops the extra locks deterministically.
+        if (observer.Locks.Count > bestProfile.Blocks)
+        {
+            observer.Locks.RemoveRange(bestProfile.Blocks, observer.Locks.Count - bestProfile.Blocks);
+        }
         observer.BestRangeMeters = bestProfile.RangeMeters;
         observer.BestClarity = bestProfile.Clarity;
         observer.BestActive = best.Active;
@@ -454,6 +461,48 @@ public sealed class RadarSystem
             }
             moved.ShipCount = newTarget.ShipCount;
             moved.PartCountEstimate = newTarget.PartCount;
+            moved.IsAbstract = newTarget.IsAbstract;
+            // 017 (R10): the contact now points at the real ship (formation offset 250-700 m + asteroid
+            // push). Start the snapshot path at the ship's real position: Prev == New with the same
+            // timestamp, so the 0.8 s blend never pulls the marker back to the old record centre.
+            // BearingOnly carries no position/snapshot (R04): a record that migrates before TrackSeconds
+            // keeps its bearing-only shape and gets the snapshot on the normal Tracked promotion.
+            if (moved.State == ContactState.Tracked)
+            {
+                double safeTime = double.IsFinite(ctx.Time) ? ctx.Time : (double.IsFinite(moved.SnapshotTime) ? moved.SnapshotTime : 0.0);
+                float tpx = newTarget.Position.X;
+                float tpy = newTarget.Position.Y;
+                if (!float.IsFinite(tpx) || !float.IsFinite(tpy))
+                {
+                    if (moved.HasSnapshotPosition && float.IsFinite(moved.SnapshotWorldX) && float.IsFinite(moved.SnapshotWorldY))
+                    {
+                        tpx = moved.SnapshotWorldX;
+                        tpy = moved.SnapshotWorldY;
+                    }
+                    else
+                    {
+                        tpx = observer.BestPosition.X;
+                        tpy = observer.BestPosition.Y;
+                    }
+                }
+                float tvx = float.IsFinite(newTarget.Velocity.X) ? newTarget.Velocity.X : 0f;
+                float tvy = float.IsFinite(newTarget.Velocity.Y) ? newTarget.Velocity.Y : 0f;
+                moved.SnapshotWorldX = tpx;
+                moved.SnapshotWorldY = tpy;
+                moved.SnapshotVelocityX = tvx;
+                moved.SnapshotVelocityY = tvy;
+                moved.SnapshotTime = (float)safeTime;
+                moved.PrevSnapshotWorldX = tpx;
+                moved.PrevSnapshotWorldY = tpy;
+                moved.PrevSnapshotVelocityX = tvx;
+                moved.PrevSnapshotVelocityY = tvy;
+                moved.PrevSnapshotTime = (float)safeTime;
+                moved.HasSnapshotPosition = true;
+                WorldVector2 migratedPos = new WorldVector2(tpx, tpy);
+                moved.BearingDegrees = RadarGeometry.AngleDegrees(observer.BestPosition, migratedPos);
+                moved.RangeMeters = observer.BestPosition.DistanceTo(migratedPos);
+                moved.SpeedMetersPerSecond = MathF.Sqrt(tvx * tvx + tvy * tvy);
+            }
             observer.Contacts[newKey] = moved;
             observer.Migrations[oldKey] = newKey;
             // A player lock taken on the record marker follows the migrated contact to the real ship.
@@ -484,13 +533,11 @@ public sealed class RadarSystem
             if (lit.TryGetValue(c.TargetKey, out Illumination info))
             {
                 c.Progress += dt * info.Clarity;
-                c.ClassifyProgress = Math.Max(0f, c.ClassifyProgress + dt * info.Clarity);
             }
             else
             {
                 float decayRate = t.TrackSeconds / Math.Max(0.01f, t.DecaySeconds);
                 c.Progress -= dt * decayRate;
-                c.ClassifyProgress = Math.Max(0f, c.ClassifyProgress - dt * decayRate * (t.ClassifySeconds / Math.Max(0.01f, t.TrackSeconds)));
             }
             if (c.Progress <= 0f)
             {
@@ -501,17 +548,39 @@ public sealed class RadarSystem
             // Hysteresis: Tracked only drops back to BearingOnly below TrackSeconds/2 (plan 007).
             if (c.State == ContactState.Tracked)
             {
-                if (c.Progress < t.TrackSeconds * 0.5f) c.State = ContactState.BearingOnly;
+                if (c.Progress < t.TrackSeconds * 0.5f)
+                {
+                    c.State = ContactState.BearingOnly;
+                    // 017 (R05): a degraded bearing-only contact lost its identity and position: back to arc.
+                    ResetClassificationAndSnapshot(c);
+                }
             }
             else if (c.Progress >= t.TrackSeconds)
             {
                 c.State = ContactState.Tracked;
+                c.Revealed = true;
+                // 017: the position becomes known the moment the contact is tracked. Take the first
+                // snapshot right here instead of waiting up to a full sweep for the next beam crossing
+                // (otherwise a fresh Tracked contact shows RangeMeters=0: panel dot at own ship while
+                // the overlay fallback puts it on the ring, card reads 0 km).
+                if (!c.HasSnapshotPosition)
+                {
+                    float clarity = lit.TryGetValue(c.TargetKey, out Illumination promo) && promo.Clarity > 0f
+                        ? promo.Clarity
+                        : Math.Max(0.05f, observer.BestClarity);
+                    Snapshot(c, target, best.Position, clarity, t, ctx.Time, LockProgressFor(observer, c.TargetKey));
+                    _snapshotThisStep.Add(c.TargetKey);
+                }
             }
-            if (c.State == ContactState.Tracked && c.ClassifyProgress >= t.ClassifySeconds)
+            // 017 (R06): identification is a separate stage after tracking: Tracked at 8 s, Classified at 12 s.
+            if (c.State == ContactState.Tracked && c.Progress >= t.TrackSeconds + t.ClassifySeconds)
             {
                 c.Classified = true;
             }
             SyncContactTarget(c, target, observer.FactionId, hostile);
+            // 017: a decaying contact (left the radar zone/sector) stays Tracked for a while but cannot
+            // start a new lock: the button/hotkey and TryTogglePlayerLock require current illumination.
+            c.Illuminated = lit.ContainsKey(c.TargetKey);
             c.Quality = Math.Clamp(c.Progress / t.TrackSeconds, 0f, 1f);
         }
         for (int i = 0; i < remove.Count; i++)
@@ -528,8 +597,8 @@ public sealed class RadarSystem
             if (!byKey.TryGetValue(key, out RadarEntity? target)) continue;
             RadarContact c = CreateContact(observer, target, t);
             c.FactionId = target.FactionId;
+            c.IsAbstract = target.IsAbstract;
             c.Progress = Math.Min(t.TrackSeconds * 0.5f, dt * kv.Value.Clarity);
-            c.ClassifyProgress = 0f;
             c.State = c.Progress >= t.TrackSeconds ? ContactState.Tracked : ContactState.BearingOnly;
             c.Detected = c.Progress >= t.DetectSeconds;
             SyncContactTarget(c, target, observer.FactionId, hostile);
@@ -568,7 +637,27 @@ public sealed class RadarSystem
                 {
                     c.Revealed = true;
                     float clarity = illuminated && l.Clarity > 0f ? l.Clarity : Math.Max(0.05f, c.Progress > 0 ? observer.BestClarity : 0.05f);
-                    Snapshot(c, target, best.Position, clarity, t, ctx.Time);
+                    if (c.State == ContactState.Tracked)
+                    {
+                        // Promotion in this same step already took the first snapshot; do not overwrite it
+                        // with a second noisy sample at age 0 (SnapshotIndex would jump by 2 and the marker twitch).
+                        if (!_snapshotThisStep.Contains(c.TargetKey))
+                        {
+                            Snapshot(c, target, best.Position, clarity, t, ctx.Time, LockProgressFor(observer, c.TargetKey));
+                        }
+                    }
+                    else if (float.IsFinite(target.Position.X) && float.IsFinite(target.Position.Y))
+                    {
+                        // 017 (R04, answer 14): bearing-only contacts carry a direction only; no range,
+                        // speed, world point or snapshot until the contact becomes Tracked.
+                        float trueBearing = RadarGeometry.AngleDegrees(best.Position, target.Position);
+                        float trueRange = best.Position.DistanceTo(target.Position);
+                        float noisyBearing = trueBearing + BearingNoise(c, clarity, trueRange, t);
+                        if (float.IsFinite(noisyBearing))
+                        {
+                            c.BearingDegrees = RadarGeometry.NormalizeDegrees(noisyBearing);
+                        }
+                    }
                 }
             }
         }
@@ -586,6 +675,7 @@ public sealed class RadarSystem
     {
         c.Kind = target.Kind;
         c.FactionId = target.FactionId;
+        c.IsAbstract = target.IsAbstract;
         if (target.Kind == RadarTargetKind.Wreck)
         {
             c.Identity = RadarIdentity.Neutral;
@@ -621,24 +711,50 @@ public sealed class RadarSystem
         };
     }
 
-    private static void Snapshot(RadarContact c, RadarEntity target, WorldVector2 observerPos, float clarity, RadarTuning t, double time)
+    private static void Snapshot(RadarContact c, RadarEntity target, WorldVector2 observerPos, float clarity, RadarTuning t, double time, float lockProgress)
     {
         // T37: never write a non-finite timestamp/velocity/position into a snapshot (NaN breaks ContactWorldPosition).
         if (!double.IsFinite(time))
         {
             time = double.IsFinite(c.SnapshotTime) ? c.SnapshotTime : 0.0;
         }
-        float q = Math.Max(0.05f, clarity);
-        float trueBearing = RadarGeometry.AngleDegrees(observerPos, target.Position);
-        float trueRange = observerPos.DistanceTo(target.Position);
-        float trueSpeed = MathF.Sqrt(target.Velocity.X * target.Velocity.X + target.Velocity.Y * target.Velocity.Y);
+        // 017: never let a non-finite target velocity/position poison the snapshot and the filter state
+        // (one NaN velocity made prevEst NaN and every later snapshot NaN for the rest of the contact's life).
+        float tvx = float.IsFinite(target.Velocity.X) ? target.Velocity.X : 0f;
+        float tvy = float.IsFinite(target.Velocity.Y) ? target.Velocity.Y : 0f;
+        float tpx = target.Position.X;
+        float tpy = target.Position.Y;
+        if (!float.IsFinite(tpx) || !float.IsFinite(tpy))
+        {
+            bool havePrev = c.HasSnapshotPosition
+                && float.IsFinite(c.SnapshotWorldX) && float.IsFinite(c.SnapshotWorldY)
+                && float.IsFinite(c.SnapshotVelocityX) && float.IsFinite(c.SnapshotVelocityY);
+            if (havePrev)
+            {
+                double fallbackAge = float.IsFinite(c.SnapshotTime)
+                    ? Math.Clamp(time - c.SnapshotTime, 0.0, t.DeadReckonMaxSeconds)
+                    : 0.0;
+                tpx = c.SnapshotWorldX + (float)(c.SnapshotVelocityX * fallbackAge);
+                tpy = c.SnapshotWorldY + (float)(c.SnapshotVelocityY * fallbackAge);
+            }
+            else
+            {
+                tpx = observerPos.X;
+                tpy = observerPos.Y;
+            }
+        }
+        WorldVector2 safeTargetPos = new WorldVector2(tpx, tpy);
+        float trueBearing = RadarGeometry.AngleDegrees(observerPos, safeTargetPos);
+        float trueRange = observerPos.DistanceTo(safeTargetPos);
+        float trueSpeed = MathF.Sqrt(tvx * tvx + tvy * tvy);
         bool stationary = trueSpeed < t.StationarySpeedThresholdMps;
         // Owner 27.12.2026 14:15: no position noise close to the own ship (0.5 km must be exact);
         // noise scales in smoothly from CloseRangeNoiseFreeMeters to FullNoiseRangeMeters.
-        float noiseSpan = MathF.Max(1f, t.FullNoiseRangeMeters - t.CloseRangeNoiseFreeMeters);
-        float noiseScale = Math.Clamp((trueRange - t.CloseRangeNoiseFreeMeters) / noiseSpan, 0f, 1f);
-        noiseScale = noiseScale * noiseScale * (3f - 2f * noiseScale);
-        if (stationary && c.HasSnapshotPosition && noiseScale > 0f)
+        float noiseScale = NoiseScaleForRange(trueRange, t);
+        bool prevSnapshotFinite = float.IsFinite(c.SnapshotTime)
+            && float.IsFinite(c.SnapshotWorldX) && float.IsFinite(c.SnapshotWorldY)
+            && float.IsFinite(c.SnapshotVelocityX) && float.IsFinite(c.SnapshotVelocityY);
+        if (stationary && c.HasSnapshotPosition && noiseScale > 0f && prevSnapshotFinite)
         {
             // Owner 27.12.2026 14:15: a stationary target stays where it is. Freeze the current
             // estimated marker position instead of rolling a new noisy point; the previous path
@@ -655,8 +771,8 @@ public sealed class RadarSystem
             c.PrevSnapshotTime = (float)time;
             c.SnapshotWorldX = frozenX;
             c.SnapshotWorldY = frozenY;
-            c.SnapshotVelocityX = target.Velocity.X;
-            c.SnapshotVelocityY = target.Velocity.Y;
+            c.SnapshotVelocityX = tvx;
+            c.SnapshotVelocityY = tvy;
             c.SnapshotTime = (float)time;
             c.SnapshotIndex++;
             c.SpeedMetersPerSecond = trueSpeed;
@@ -673,46 +789,171 @@ public sealed class RadarSystem
         float n1 = Noise01(c.TargetKey, idx * 3 + 1);
         float n2 = Noise01(c.TargetKey, idx * 3 + 2);
         float n3 = Noise01(c.TargetKey, idx * 3 + 3);
-        float bearingErr = (n1 * 2f - 1f) * (t.BearingErrorDegrees / q) * noiseScale;
-        // Bound noisy multipliers so a live target can never collapse to 0 range or negative speed.
-        float rangeFactor = Math.Clamp(1f + (n2 * 2f - 1f) * (t.RangeErrorFraction / q) * noiseScale, 0.35f, 2.5f);
-        float speedFactor = Math.Clamp(1f + (n3 * 2f - 1f) * (t.SpeedErrorFraction / q) * noiseScale, 0.35f, 2.5f);
-        c.BearingDegrees = RadarGeometry.NormalizeDegrees(trueBearing + bearingErr);
-        c.RangeMeters = trueRange * rangeFactor;
-        // No flat +/-5 m/s on top of the speed: a stationary target shows trueSpeed (rounded 0), a moving
-        // one gets only the range-scaled multiplicative noise.
-        c.SpeedMetersPerSecond = stationary ? trueSpeed : MathF.Max(0f, trueSpeed * speedFactor);
-        c.SnapshotBearingErrorDeg = MathF.Abs(bearingErr);
-        c.SnapshotRangeErrorMeters = trueRange * MathF.Abs(rangeFactor - 1f);
-        c.SnapshotSpeedError = stationary ? 0f : trueSpeed * MathF.Abs(speedFactor - 1f);
-        // Noisy snapshot point in world meters: fixed in space until the next snapshot, dead-reckoned
-        // by the target velocity and smoothly blended from the previous snapshot path in RadarView.
-        float rad = c.BearingDegrees * (MathF.PI / 180f);
-        float newWorldX = observerPos.X + MathF.Cos(rad) * c.RangeMeters;
-        float newWorldY = observerPos.Y + MathF.Sin(rad) * c.RangeMeters;
+        // 017: bounded noise. Amplitude grows mildly in wider modes (m = 1..NoiseModeScaleMax) and
+        // shrinks with player lock progress; no 1/clarity blow-up and no unbounded multipliers.
+        float relief = 1f - Math.Clamp(t.LockNoiseRelief, 0f, 1f) * Math.Clamp(lockProgress, 0f, 1f);
+        float amp = ModeNoiseScale(clarity, t) * relief * noiseScale;
+        float bearingErr = (n1 * 2f - 1f) * t.BearingErrorDegrees * amp;
+        float rangeFactor = Math.Clamp(1f + (n2 * 2f - 1f) * t.RangeErrorFraction * amp, 0.85f, 1.15f);
+        float speedFactor = Math.Clamp(1f + (n3 * 2f - 1f) * SpeedNoiseFraction(t) * amp, 0.5f, 1.5f);
+        float measuredBearing = RadarGeometry.NormalizeDegrees(trueBearing + bearingErr);
+        float measuredRange = trueRange * rangeFactor;
+        float rad = measuredBearing * (MathF.PI / 180f);
+        float measX = observerPos.X + MathF.Cos(rad) * measuredRange;
+        float measY = observerPos.Y + MathF.Sin(rad) * measuredRange;
+        float measVelX = tvx * speedFactor;
+        float measVelY = tvy * speedFactor;
+        float estX;
+        float estY;
+        float velX;
+        float velY;
         if (c.HasSnapshotPosition)
         {
-            c.PrevSnapshotWorldX = c.SnapshotWorldX;
-            c.PrevSnapshotWorldY = c.SnapshotWorldY;
-            c.PrevSnapshotVelocityX = c.SnapshotVelocityX;
-            c.PrevSnapshotVelocityY = c.SnapshotVelocityY;
-            c.PrevSnapshotTime = c.SnapshotTime;
+            if (noiseScale > 0f && prevSnapshotFinite)
+            {
+                c.PrevSnapshotWorldX = c.SnapshotWorldX;
+                c.PrevSnapshotWorldY = c.SnapshotWorldY;
+                c.PrevSnapshotVelocityX = c.SnapshotVelocityX;
+                c.PrevSnapshotVelocityY = c.SnapshotVelocityY;
+                c.PrevSnapshotTime = c.SnapshotTime;
+                // 017: convergence filter. prevEst is the previous estimate dead-reckoned to `time`;
+                // the new noisy measurement is mixed in with alpha, so repeated sweeps shrink the error.
+                float age = (float)Math.Clamp(time - c.SnapshotTime, 0.0, t.DeadReckonMaxSeconds);
+                float prevEstX = c.SnapshotWorldX + c.SnapshotVelocityX * age;
+                float prevEstY = c.SnapshotWorldY + c.SnapshotVelocityY * age;
+                float alpha = Math.Clamp(t.SnapshotFilterAlpha, 0f, 1f);
+                estX = prevEstX + alpha * (measX - prevEstX);
+                estY = prevEstY + alpha * (measY - prevEstY);
+                velX = c.SnapshotVelocityX + alpha * (measVelX - c.SnapshotVelocityX);
+                velY = c.SnapshotVelocityY + alpha * (measVelY - c.SnapshotVelocityY);
+            }
+            else
+            {
+                // Close range (noise-free <= 2 km) or a polluted previous snapshot: snap to the measurement.
+                estX = measX;
+                estY = measY;
+                velX = tvx;
+                velY = tvy;
+                if (prevSnapshotFinite)
+                {
+                    c.PrevSnapshotWorldX = c.SnapshotWorldX;
+                    c.PrevSnapshotWorldY = c.SnapshotWorldY;
+                    c.PrevSnapshotVelocityX = c.SnapshotVelocityX;
+                    c.PrevSnapshotVelocityY = c.SnapshotVelocityY;
+                    c.PrevSnapshotTime = c.SnapshotTime;
+                }
+                else
+                {
+                    // Polluted previous snapshot: never blend from it (ContactWorldPosition would blend NaN).
+                    c.PrevSnapshotWorldX = estX;
+                    c.PrevSnapshotWorldY = estY;
+                    c.PrevSnapshotVelocityX = velX;
+                    c.PrevSnapshotVelocityY = velY;
+                    c.PrevSnapshotTime = (float)time;
+                }
+            }
         }
         else
         {
-            c.PrevSnapshotWorldX = newWorldX;
-            c.PrevSnapshotWorldY = newWorldY;
-            c.PrevSnapshotVelocityX = target.Velocity.X;
-            c.PrevSnapshotVelocityY = target.Velocity.Y;
+            estX = measX;
+            estY = measY;
+            velX = measVelX;
+            velY = measVelY;
+            c.PrevSnapshotWorldX = estX;
+            c.PrevSnapshotWorldY = estY;
+            c.PrevSnapshotVelocityX = velX;
+            c.PrevSnapshotVelocityY = velY;
             c.PrevSnapshotTime = (float)time;
         }
-        c.SnapshotWorldX = newWorldX;
-        c.SnapshotWorldY = newWorldY;
-        c.SnapshotVelocityX = target.Velocity.X;
-        c.SnapshotVelocityY = target.Velocity.Y;
+        // 017: polar fields follow the filtered estimate (same source of truth as the world point).
+        WorldVector2 estimate = new WorldVector2(estX, estY);
+        c.BearingDegrees = RadarGeometry.AngleDegrees(observerPos, estimate);
+        c.RangeMeters = observerPos.DistanceTo(estimate);
+        c.SpeedMetersPerSecond = stationary ? trueSpeed : MathF.Sqrt(velX * velX + velY * velY);
+        c.SnapshotBearingErrorDeg = MathF.Abs(bearingErr);
+        c.SnapshotRangeErrorMeters = trueRange * MathF.Abs(rangeFactor - 1f);
+        c.SnapshotSpeedError = stationary ? 0f : trueSpeed * MathF.Abs(speedFactor - 1f);
+        c.SnapshotWorldX = estX;
+        c.SnapshotWorldY = estY;
+        c.SnapshotVelocityX = velX;
+        c.SnapshotVelocityY = velY;
         c.SnapshotTime = (float)time;
         c.HasSnapshotPosition = true;
         SyncSnapshotLabels(c, target);
+    }
+
+    /// <summary>
+    /// 017: speed noise fraction. Older globalwar.json files only carry SpeedErrorFraction: when the
+    /// legacy value was changed from the default and the new MaxSpeedErrorFraction is still default,
+    /// honour the legacy value instead of silently ignoring the user's config.
+    /// </summary>
+    private static float SpeedNoiseFraction(RadarTuning t)
+    {
+        float max = float.IsFinite(t.MaxSpeedErrorFraction) ? t.MaxSpeedErrorFraction : 0f;
+        float legacy = float.IsFinite(t.SpeedErrorFraction) ? t.SpeedErrorFraction : max;
+        if (MathF.Abs(max - 0.25f) < 1e-6f && MathF.Abs(legacy - 0.25f) > 1e-6f) return legacy;
+        return max;
+    }
+
+    private static float NoiseScaleForRange(float trueRange, RadarTuning t)
+    {
+        float noiseSpan = MathF.Max(1f, t.FullNoiseRangeMeters - t.CloseRangeNoiseFreeMeters);
+        float noiseScale = Math.Clamp((trueRange - t.CloseRangeNoiseFreeMeters) / noiseSpan, 0f, 1f);
+        return noiseScale * noiseScale * (3f - 2f * noiseScale);
+    }
+
+    private static float ModeNoiseScale(float clarity, RadarTuning t)
+    {
+        float q = float.IsFinite(clarity) ? Math.Clamp(clarity, 0f, 1f) : 0f;
+        float slope = float.IsFinite(t.NoiseModeSlope) && t.NoiseModeSlope > 0f ? t.NoiseModeSlope : 0f;
+        float max = float.IsFinite(t.NoiseModeScaleMax) && t.NoiseModeScaleMax >= 1f ? t.NoiseModeScaleMax : 1f;
+        return Math.Clamp(1f + (1f - q) * slope, 1f, max);
+    }
+
+    /// <summary>017: bearing-only noise (direction only; no range/speed/world point is ever stored).</summary>
+    private static float BearingNoise(RadarContact c, float clarity, float trueRange, RadarTuning t)
+    {
+        float noiseScale = NoiseScaleForRange(trueRange, t);
+        if (noiseScale <= 0f) return 0f;
+        int idx = c.SnapshotIndex++;
+        float n1 = Noise01(c.TargetKey, idx * 3 + 1);
+        return (n1 * 2f - 1f) * t.BearingErrorDegrees * ModeNoiseScale(clarity, t) * noiseScale;
+    }
+
+    private static float LockProgressFor(RadarObserver observer, string targetKey)
+    {
+        for (int i = 0; i < observer.Locks.Count; i++)
+        {
+            if (observer.Locks[i].TargetKey == targetKey) return observer.Locks[i].Progress;
+        }
+        return 0f;
+    }
+
+    /// <summary>017 (R05): degrade Tracked -> BearingOnly: forget identity and the whole snapshot.</summary>
+    private static void ResetClassificationAndSnapshot(RadarContact c)
+    {
+        c.Classified = false;
+        c.Identity = RadarIdentity.Unknown;
+        c.Name = "";
+        c.ClassLabel = "";
+        c.PartCountEstimate = 0;
+        c.ShipCount = 0;
+        c.HasSnapshotPosition = false;
+        c.SnapshotWorldX = 0f;
+        c.SnapshotWorldY = 0f;
+        c.PrevSnapshotWorldX = 0f;
+        c.PrevSnapshotWorldY = 0f;
+        c.SnapshotVelocityX = 0f;
+        c.SnapshotVelocityY = 0f;
+        c.PrevSnapshotVelocityX = 0f;
+        c.PrevSnapshotVelocityY = 0f;
+        c.SnapshotBearingErrorDeg = 0f;
+        c.SnapshotRangeErrorMeters = 0f;
+        c.SnapshotSpeedError = 0f;
+        c.RangeMeters = 0f;
+        c.SpeedMetersPerSecond = 0f;
+        c.SnapshotTime = -1000f;
+        c.PrevSnapshotTime = -1000f;
     }
 
     private static void SyncSnapshotLabels(RadarContact c, RadarEntity target)
@@ -747,7 +988,7 @@ public sealed class RadarSystem
             RadarEntity? target = null;
             RadarContact? c = null;
             bool neb = bestInNebula;
-            if (observer.BestActive && observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out c) && c.Kind != RadarTargetKind.Wreck && c.State == ContactState.Tracked && c.Classified && c.Identity == RadarIdentity.Enemy)
+            if (observer.BestActive && observer.BestRadarBlocks > 0 && observer.Contacts.TryGetValue(l.TargetKey, out c) && !c.IsAbstract && c.Kind != RadarTargetKind.Wreck && c.State == ContactState.Tracked && c.Classified && c.Identity == RadarIdentity.Enemy)
             {
                 byKey.TryGetValue(l.TargetKey, out target);
                 if (target != null && target.IsAlive)
@@ -808,9 +1049,14 @@ public sealed class RadarSystem
             reason = "passive";
             return false;
         }
-        if (!observer.Contacts.TryGetValue(targetKey, out RadarContact? c) || c.Kind == RadarTargetKind.Wreck || c.State != ContactState.Tracked || !c.Classified || c.Identity != RadarIdentity.Enemy)
+        if (!observer.Contacts.TryGetValue(targetKey, out RadarContact? c) || c.IsAbstract || c.Kind == RadarTargetKind.Wreck || c.State != ContactState.Tracked || !c.Classified || c.Identity != RadarIdentity.Enemy)
         {
             reason = "not_tracked_enemy";
+            return false;
+        }
+        if (!c.Illuminated)
+        {
+            reason = "not_lit";
             return false;
         }
         if (observer.Locks.Count >= observer.BestRadarBlocks)

@@ -347,46 +347,48 @@ public class Iteration016Tests
     }
 
     [Fact]
-    public void RadarSnapshot_NonFiniteTime_WritesFiniteTimestamp()
+    public void RadarStep_NonFiniteTime_KeepsContactFieldsFinite()
     {
-        MethodInfo? snapshot = typeof(RadarSystem).GetMethod("Snapshot", BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.NotNull(snapshot);
+        // 017: public Step path with NaN/Infinity time (T37 no longer uses reflection into Snapshot).
         var tuning = new RadarTuning();
-        var target = new RadarEntity
+        var sys = new RadarSystem(tuning);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = new RadarEntity
         {
-            Key = "enemy",
-            Kind = RadarTargetKind.Ship,
-            FactionId = 2,
-            Position = new WorldVector2(5000f, 0f),
-            HeadingRadians = 0f,
-            Velocity = new WorldVector2(0f, 0f),
-            Signal = 0.57f,
-            ClassName = "Ship",
-            PartCount = 100,
-            ShipCount = 1,
-            RadarBlocks = 0,
-            Mode = RadarMode.Cone,
-            Active = true,
+            Key = "own", Kind = RadarTargetKind.Ship, FactionId = 0, Position = new WorldVector2(0f, 0f),
+            HeadingRadians = 0f, Velocity = new WorldVector2(0f, 0f), Signal = 0.57f, ClassName = "Ship",
+            PartCount = 100, ShipCount = 1, RadarBlocks = 1, Mode = RadarMode.Cone, Active = true,
+            IsAlive = true, IsObserverOwn = true
+        };
+        var enemy = new RadarEntity
+        {
+            Key = "enemy", Kind = RadarTargetKind.Ship, FactionId = 1, Position = new WorldVector2(5000f, 0f),
+            HeadingRadians = 0f, Velocity = new WorldVector2(0f, 0f), Signal = 0.57f, ClassName = "Ship",
+            PartCount = 100, ShipCount = 1, RadarBlocks = 0, Mode = RadarMode.Cone, Active = true,
             IsAlive = true
         };
-        var contact = new RadarContact
+        var entities = new System.Collections.Generic.List<RadarEntity> { own, enemy };
+        double time = 0.0;
+        for (int i = 0; i < 130; i++)
         {
-            TargetKey = "enemy",
-            SnapshotTime = 12f,
-            HasSnapshotPosition = true,
-            SnapshotWorldX = 100f,
-            SnapshotWorldY = 50f
-        };
-
-        snapshot!.Invoke(null, new object[] { contact, target, new WorldVector2(0f, 0f), 1f, tuning, double.NaN });
-
-        Assert.True(float.IsFinite(contact.SnapshotTime));
-        Assert.True(float.IsFinite(contact.SnapshotWorldX));
-        Assert.True(float.IsFinite(contact.SnapshotWorldY));
-        Assert.True(float.IsFinite(contact.SnapshotVelocityX));
-        Assert.True(float.IsFinite(contact.SnapshotVelocityY));
-        Assert.True(float.IsFinite(contact.BearingDegrees));
-        Assert.True(float.IsFinite(contact.RangeMeters));
+            time += 0.1;
+            sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = tuning });
+        }
+        Assert.True(obs.Contacts.TryGetValue("enemy", out RadarContact? c));
+        Assert.True(c!.HasSnapshotPosition);
+        foreach (double bad in new[] { double.NaN, double.PositiveInfinity })
+        {
+            sys.Step(obs, new RadarStepContext { Time = bad, Dt = 0.1f, Entities = entities, Tuning = tuning });
+            Assert.True(float.IsFinite(c.SnapshotTime));
+            Assert.True(float.IsFinite(c.SnapshotWorldX) && float.IsFinite(c.SnapshotWorldY));
+            Assert.True(float.IsFinite(c.SnapshotVelocityX) && float.IsFinite(c.SnapshotVelocityY));
+            Assert.True(float.IsFinite(c.BearingDegrees) && float.IsFinite(c.RangeMeters));
+            Assert.True(float.IsFinite(c.Progress) && float.IsFinite(c.Quality));
+        }
+        time += 1.0;
+        sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = tuning });
+        Assert.True(float.IsFinite(c.Progress));
+        Assert.True(float.IsFinite(c.BearingDegrees));
     }
 
     // ---------- T12/T45/T58: state validation and legacy normalization ----------

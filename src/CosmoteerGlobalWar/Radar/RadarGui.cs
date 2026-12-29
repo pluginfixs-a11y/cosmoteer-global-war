@@ -59,6 +59,10 @@ internal static class RadarGui
         public List<(string Label, string Value)> Rows = new List<(string, string)>();
         public float Width;
         public float Height;
+        // 017: lock button inside the card; coordinates are relative to the card's top-left.
+        public Rect ButtonRect;
+        public string ButtonLabel = "";
+        public bool ButtonVisible;
     }
 
     private readonly struct ContactDraw
@@ -106,7 +110,10 @@ internal static class RadarGui
     private static readonly Color TextMain = new Color(0.94f, 0.96f, 1f, 1f);
     private static readonly Color SelectedRing = new Color(1.0f, 0.95f, 0.76f, 0.95f);
     private static readonly Color HoverRing = new Color(0.94f, 0.97f, 1f, 0.62f);
+    private static readonly Color LockColor = new Color(1.0f, 0.58f, 0.22f, 0.95f);
     private static readonly Color ClearBackdrop = new Color(0f, 0f, 0f, 0f);
+    private const float EdgeArcHalfDegrees = 5f;
+    private const float EdgeArcHalfRadians = EdgeArcHalfDegrees * MathF.PI / 180f;
 
     private const float OverlayLineWidth = 1.1f;
     // Owner 27.12.2026 12:20: with the radar switched off (passive) the overlay circle/sector is dimmer.
@@ -287,11 +294,6 @@ internal static class RadarGui
             }
             Vector2 mouse = game.Gui.UIMouseLocation;
             InstalledByGui.TryGetValue(game.Gui, out Installed? inst);
-            if (inst?.Panel != null && inst.Panel.SelfActive && inst.Panel.RenderSettings.ColorScale.A > 0.01f && inst.Panel.ScreenRect.Contains(mouse))
-            {
-                HandlePanelClick(inst.Panel.ScreenRect, mouse, runtime);
-                return true;
-            }
             if (game.Gui.Minimap != null && game.Gui.Minimap.ScreenRect.Contains(mouse))
             {
                 return false;
@@ -308,15 +310,37 @@ internal static class RadarGui
             FillVisibleContacts(observer, contacts, ownWorld, tuning, time);
             RadarContact? selected = FindSelected(contacts, runtime.SelectedContactKey);
             if (selected != null && TryGetContactPos(game, runtime, observer, selected, tuning, time, out Vector2 selAnchor, out _)
-                && TryBuildCard(selected, tuning, ownWorld, time, out CardModel? card, out _)
+                && TryBuildCard(selected, observer, tuning, ownWorld, time, out CardModel? card, out _)
                 && card != null)
             {
                 Rect view = ViewUiRect(game);
                 Rect cardRect = PlaceCard(selAnchor, view, card.Width, card.Height);
+                if (card.ButtonVisible)
+                {
+                    // 017: the lock button inside the card consumes the click (Reacted via TickInput=true).
+                    Rect buttonUi = Rect.FromEdges(
+                        cardRect.X + card.ButtonRect.X,
+                        cardRect.Y + card.ButtonRect.Y,
+                        cardRect.X + card.ButtonRect.Right,
+                        cardRect.Y + card.ButtonRect.Bottom);
+                    if (buttonUi.Contains(mouse))
+                    {
+                        runtime.ToggleLock(selected.TargetKey);
+                        return true;
+                    }
+                }
                 if (cardRect.Contains(mouse))
                 {
                     return false;
                 }
+            }
+
+            // Panel buttons are checked after the card: a card (up to 270 px wide) that overlaps the
+            // bottom-right panel must not steal the click from the card's lock button.
+            if (inst?.Panel != null && inst.Panel.SelfActive && inst.Panel.RenderSettings.ColorScale.A > 0.01f && inst.Panel.ScreenRect.Contains(mouse))
+            {
+                HandlePanelClick(inst.Panel.ScreenRect, mouse, runtime);
+                return true;
             }
 
             string? hit = null;
@@ -324,6 +348,11 @@ internal static class RadarGui
             for (int i = 0; i < contacts.Count; i++)
             {
                 RadarContact c = contacts[i];
+                // 017: only tracked (position-known) contacts are clickable; BearingOnly edge arcs are not.
+                if (!RadarView.IsClickable(c))
+                {
+                    continue;
+                }
                 // Offscreen contacts are clamped to the view edge and drawn as chevrons; clicking the
                 // chevron selects the contact too (same clamped anchor as the overlay/card).
                 if (!TryGetContactPos(game, runtime, observer, c, tuning, time, out Vector2 pos, out _))
@@ -413,19 +442,22 @@ internal static class RadarGui
         {
             RadarContact c = kv.Value;
             if (!RadarView.IsVisibleOnPanel(c)) continue;
-            // Owner 27.12.2026 14:15: contacts closer than 0.75 km to the own ship are hidden (they are
-            // plainly visible in space). Bearing-only contacts without a snapshot have no world point and
-            // their synthetic marker sits at BestRangeMeters (>= 1 km), so they are never near.
-            bool hasPoint = RadarView.ContactWorldPosition(c, time, tuning, out float wx, out float wy);
-            float distance = 0f;
-            if (hasPoint)
+            // Owner 27.12.2026 14:15: tracked contacts closer than 0.75 km to the own ship are hidden
+            // (they are plainly visible in space). 017: bearing-only edge indicators have no position
+            // and are never filtered by distance.
+            if (RadarView.IsClickable(c))
             {
-                float dx = wx - ownWorld.X;
-                float dy = wy - ownWorld.Y;
-                float d2 = dx * dx + dy * dy;
-                distance = d2 <= 1e-4f || !float.IsFinite(d2) ? 0f : MathF.Sqrt(d2);
+                bool hasPoint = RadarView.ContactWorldPosition(c, time, tuning, out float wx, out float wy);
+                float distance = 0f;
+                if (hasPoint)
+                {
+                    float dx = wx - ownWorld.X;
+                    float dy = wy - ownWorld.Y;
+                    float d2 = dx * dx + dy * dy;
+                    distance = d2 <= 1e-4f || !float.IsFinite(d2) ? 0f : MathF.Sqrt(d2);
+                }
+                if (RadarView.IsHiddenNearContact(hasPoint, distance, tuning)) continue;
             }
-            if (RadarView.IsHiddenNearContact(hasPoint, distance, tuning)) continue;
             list.Add(c);
         }
     }
@@ -451,7 +483,7 @@ internal static class RadarGui
         if (string.IsNullOrEmpty(key)) return null;
         for (int i = 0; i < contacts.Count; i++)
         {
-            if (contacts[i].TargetKey == key) return contacts[i];
+            if (contacts[i].TargetKey == key && RadarView.IsClickable(contacts[i])) return contacts[i];
         }
         return null;
     }
@@ -554,28 +586,34 @@ internal static class RadarGui
 
                 // Sweep bar: 1.5 s per 90 deg, ship-relative frame, logical time (stops on pause).
                 // Passive radar does not sweep (owner 27.12.2026 12:20).
-                float ownHeadingDeg = RadarGeometry.NormalizeDegrees(LiveOwnHeadingRadians(runtime, observer) * (180f / MathF.PI)) + 90f;
+                float liveHeadingDeg = RadarGeometry.NormalizeDegrees(LiveOwnHeadingRadians(runtime, observer) * (180f / MathF.PI));
+                float ownHeadingDeg = liveHeadingDeg + 90f;
                 if (observer.BestActive)
                 {
-                    // Owner 27.12.2026 15:04: in Cone/Hemisphere the sweep bounces between the sector walls
-                    // (left-right-left); Sphere keeps the circular sweep.
+                    // 017 (R12): the sweep is attached to the nose and drawn at the current logical time in
+                    // the same ship-relative frame as contacts/arcs (smooth at 60 fps; equals the Core
+                    // observer.SweepDegrees at LastStepTime because both use the same sweep formulas).
                     RadarMode panelMode = observer.BestMode;
-                    float sweep;
-                    if (panelMode == RadarMode.Sphere)
+                    float sweepRel;
+                    if (!double.IsFinite(time) || tuning == null)
                     {
-                        sweep = RadarSystem.SweepDegreesAt(time, tuning) - ownHeadingDeg;
+                        sweepRel = observer.SweepDegrees - observer.BestHeadingRadians * (180f / MathF.PI);
+                    }
+                    else if (panelMode == RadarMode.Sphere)
+                    {
+                        sweepRel = RadarSystem.SweepDegreesAt(time, tuning) - liveHeadingDeg;
                     }
                     else
                     {
-                        float panelOffset = RadarSystem.SweepOffsetDegrees(time, tuning, RadarGeometry.HalfWidthDegrees(panelMode));
-                        sweep = panelOffset - 90f;
+                        sweepRel = RadarSystem.SweepOffsetDegrees(time, tuning, RadarGeometry.HalfWidthDegrees(panelMode));
                     }
+                    float sweep = RadarGeometry.NormalizeDegrees(sweepRel - 90f);
                     float sweepRad = sweep * (MathF.PI / 180f);
                     Vector2 sweepEnd = new Vector2(cx + MathF.Cos(sweepRad) * radius, cy + MathF.Sin(sweepRad) * radius);
                     DrawLineImmediate(gfx, center, sweepEnd, 1.0f, new Color(0.90f, 0.93f, 0.96f, 0.72f * fade));
                 }
 
-                float displayRange = MathF.Max(1000f, observer.BestRangeMeters);
+                float displayRange = RadarView.DisplayRangeMeters(observer, tuning);
                 List<RadarContact> contacts = VisibleScratch;
                 FillVisibleContacts(observer, contacts, ownWorld, tuning, time);
                 List<(Vector2 Pos, float Range, Color Color, bool Selected)> labelItems = PanelLabelsScratch;
@@ -588,46 +626,54 @@ internal static class RadarGui
                     bool selected = runtime.SelectedContactKey == c.TargetKey;
                     float baseAlpha = MathF.Max(0.75f, RadarView.ContactAlpha(c, tuning)) * fade;
                     Color color = ColorForContact(c, baseAlpha);
-                    if (c.State == ContactState.BearingOnly)
+                    if (RadarView.IsEdgeOnly(c))
                     {
+                        // 017: bearing-only = non-clickable edge arc on the panel circle (like RWR).
                         float bearing = RadarGeometry.NormalizeDegrees(c.BearingDegrees - ownHeadingDeg);
                         float rad = bearing * (MathF.PI / 180f);
-                        Vector2 edge = new Vector2(cx + MathF.Cos(rad) * radius, cy + MathF.Sin(rad) * radius);
-                        Vector2 inner = new Vector2(cx + MathF.Cos(rad) * (radius - 9f), cy + MathF.Sin(rad) * (radius - 9f));
-                        DrawLineImmediate(gfx, inner, edge, 1.8f, color);
-                        DrawDiscImmediate(gfx, edge, 3.2f, markerHalo);
-                        DrawDiamondImmediate(gfx, edge, c.Kind == RadarTargetKind.Wreck ? 2.6f : 3.0f, color);
-                        if (selected)
-                        {
-                            DrawCircleOutlineImmediate(gfx, edge, 6.0f, 1.2f, selectedRing, 16);
-                        }
+                        DrawArc(gfx, center, radius, rad - EdgeArcHalfRadians, rad + EdgeArcHalfRadians, 1.8f, color);
+                        continue;
                     }
-                    else
+                    float bearingDeg = c.BearingDegrees;
+                    float rangeMeters = c.RangeMeters;
+                    if (RadarView.ContactWorldPosition(c, time, tuning, out float wx, out float wy))
                     {
-                        float bearingDeg = c.BearingDegrees;
-                        float rangeMeters = c.RangeMeters;
-                        if (RadarView.ContactWorldPosition(c, time, tuning, out float wx, out float wy))
+                        WorldVector2 worldPoint = new WorldVector2(wx, wy);
+                        float dx = wx - ownWorld.X;
+                        float dy = wy - ownWorld.Y;
+                        if (dx * dx + dy * dy > 1e-4f)
                         {
-                            WorldVector2 worldPoint = new WorldVector2(wx, wy);
-                            float dx = wx - ownWorld.X;
-                            float dy = wy - ownWorld.Y;
-                            if (dx * dx + dy * dy > 1e-4f)
-                            {
-                                bearingDeg = RadarGeometry.AngleDegrees(ownWorld, worldPoint);
-                                rangeMeters = MathF.Sqrt(dx * dx + dy * dy);
-                            }
+                            bearingDeg = RadarGeometry.AngleDegrees(ownWorld, worldPoint);
+                            rangeMeters = MathF.Sqrt(dx * dx + dy * dy);
                         }
-                        (float px, float py) = RadarView.PanelPositionFromPolar(bearingDeg, rangeMeters, displayRange, cx, cy, radius - 5f, ownHeadingDeg);
-                        Vector2 p = new Vector2(px, py);
-                        float dotRadius = c.Kind == RadarTargetKind.Wreck ? 3.0f : 3.6f;
-                        DrawDiscImmediate(gfx, p, 5.8f, markerHalo);
-                        DrawDiscImmediate(gfx, p, dotRadius, color);
-                        if (selected)
-                        {
-                            DrawCircleOutlineImmediate(gfx, p, 7.8f, 1.4f, selectedRing, 18);
-                        }
-                        labelItems.Add((p, rangeMeters, color, selected));
                     }
+                    (float px, float py) = RadarView.PanelPositionFromPolar(bearingDeg, rangeMeters, displayRange, cx, cy, radius - 5f, ownHeadingDeg);
+                    Vector2 p = new Vector2(px, py);
+                    bool hasLock = RadarView.TryGetLock(observer, c.TargetKey, out RadarLock? lockEntry) && lockEntry != null;
+                    if (hasLock)
+                    {
+                        // 017: a line to the target only when it is locked/locking; owner 29.12.2026:
+                        // during Locking the line blinks (same 2 Hz pattern as the RWR locking arc).
+                        Color lockLine = color;
+                        if (!lockEntry!.Locked)
+                        {
+                            float s = MathF.Sin((float)(time * Math.PI * 2.0));
+                            lockLine = new Color(color.R, color.G, color.B, color.A * (0.35f + 0.65f * s * s));
+                        }
+                        DrawLineImmediate(gfx, center, p, 1.0f, lockLine);
+                    }
+                    float dotRadius = c.Kind == RadarTargetKind.Wreck ? 3.0f : 3.6f;
+                    DrawDiscImmediate(gfx, p, 5.8f, markerHalo);
+                    DrawDiscImmediate(gfx, p, dotRadius, color);
+                    if (hasLock)
+                    {
+                        DrawLockRing(gfx, p, 7.2f, lockEntry!.Progress, fade);
+                    }
+                    if (selected)
+                    {
+                        DrawCircleOutlineImmediate(gfx, p, 7.8f, 1.4f, selectedRing, 18);
+                    }
+                    labelItems.Add((p, rangeMeters, color, selected));
                 }
 
                 // ---------------- phase 2: all text last (no raw primitives after this point)
@@ -893,7 +939,8 @@ internal static class RadarGui
                 {
                     return;
                 }
-                float radiusUi = WorldLengthToUi(game, ownWorld.X, ownWorld.Y, MathF.Max(1000f, observer.BestRangeMeters));
+                float displayRange = RadarView.DisplayRangeMeters(observer, tuning);
+                float radiusUi = WorldLengthToUi(game, ownWorld.X, ownWorld.Y, displayRange);
                 if (radiusUi < 4f) return;
 
                 // ---------------- collect contacts / selected card before raw drawing
@@ -904,11 +951,16 @@ internal static class RadarGui
                 for (int i = 0; i < contacts.Count; i++)
                 {
                     RadarContact c = contacts[i];
+                    // 017: BearingOnly contacts are drawn as edge arcs, never as dots or clickable targets.
+                    if (!RadarView.IsClickable(c))
+                    {
+                        continue;
+                    }
                     if (!TryGetContactPos(game, runtime, observer, c, tuning, time, out Vector2 pos, out bool onScreen))
                     {
                         continue;
                     }
-                    items.Add(new ContactDraw(c, pos, onScreen, c.State == ContactState.BearingOnly));
+                    items.Add(new ContactDraw(c, pos, onScreen, false));
                 }
                 RadarContact? selected = FindSelected(contacts, runtime.SelectedContactKey);
                 Vector2 selectedPos = Vector2.Zero;
@@ -919,7 +971,7 @@ internal static class RadarGui
                 Color selectedColor = WhiteColor;
                 if (selected != null
                     && TryGetContactPos(game, runtime, observer, selected, tuning, time, out selectedPos, out _)
-                    && TryBuildCard(selected, tuning, ownWorld, time, out card, out selectedColor) && card != null)
+                    && TryBuildCard(selected, observer, tuning, ownWorld, time, out card, out selectedColor) && card != null)
                 {
                     Rect view = ViewUiRect(game);
                     cardRect = PlaceCard(selectedPos, view, card.Width, card.Height);
@@ -937,16 +989,43 @@ internal static class RadarGui
                 if (!radarActive) alpha *= PassiveFovAlphaFactor;
                 Color fovColor = new Color(0.92f, 0.95f, 0.98f, alpha);
                 RadarMode mode = observer.BestMode;
+                // 017 (R12): FOV walls and the sweep use the live ship heading (smooth at 60 fps, same
+                // frame as the panel); the sweep angle itself is evaluated from the Core formulas at
+                // the current logical time.
                 float headingDeg = RadarGeometry.NormalizeDegrees(LiveOwnHeadingRadians(runtime, observer) * (180f / MathF.PI));
                 if (fovFade > 0.01f)
                 {
-                    DrawFov(gfx, game, ownWorld, mode, headingDeg, radiusUi, fovColor, tuning, time, radarActive);
+                    DrawFov(gfx, game, ownWorld, mode, headingDeg, radiusUi, fovColor, observer, radarActive, time, tuning);
                 }
 
                 // RWR arcs around the ship (white/yellow/red, enemy radars only, fade with overlay).
                 DrawRwrAround(gfx, shipUi, observer, tuning, time, fade, 0f, 0f);
 
-                bool labels = RadarView.OverlayLabelsVisible(viewWidth, observer.BestRangeMeters, tuning, panAway);
+                // 017: bearing-only contacts = non-clickable arcs on the radar range boundary (like RWR),
+                // no dot, no line to the ship, no label. Off-screen boundary arcs are simply not drawn in
+                // the overlay (the panel always shows them).
+                for (int i = 0; i < contacts.Count; i++)
+                {
+                    RadarContact c = contacts[i];
+                    if (!RadarView.IsEdgeOnly(c)) continue;
+                    float cAlpha = MathF.Max(0.55f, RadarView.ContactAlpha(c, tuning));
+                    Color arcColor = ColorForContact(c, cAlpha);
+                    float arcBearing = c.BearingDegrees;
+                    if (mode != RadarMode.Sphere)
+                    {
+                        // The overlay draws a sector, not a full circle: keep the arc on the sector's outer
+                        // edge (clamped to [heading-half+arcHalf, heading+half-arcHalf]) even when the target
+                        // drifted out of the sector while the track is decaying.
+                        float half = RadarGeometry.HalfWidthDegrees(mode);
+                        float rel = RadarGeometry.AngleDiffDegrees(arcBearing, headingDeg);
+                        float clamp = MathF.Max(0f, half - EdgeArcHalfDegrees);
+                        rel = Math.Clamp(rel, -clamp, clamp);
+                        arcBearing = RadarGeometry.NormalizeDegrees(headingDeg + rel);
+                    }
+                    DrawWorldBoundaryArc(gfx, game, ownWorld, arcBearing, EdgeArcHalfDegrees, displayRange, 1.5f, arcColor, viewRect);
+                }
+
+                bool labels = RadarView.OverlayLabelsVisible(viewWidth, displayRange, tuning, panAway);
                 string kmUnit = T("GlobalWar/Radar/UnitKm");
                 string mpsUnit = T("GlobalWar/Radar/UnitMps");
 
@@ -958,24 +1037,31 @@ internal static class RadarGui
                     Color color = ColorForContact(c, cAlpha);
                     bool isSelected = selectedOk && selected != null && c.TargetKey == selected.TargetKey;
                     bool isHovered = hoveredKey != null && c.TargetKey == hoveredKey;
-                    if (item.BearingOnly)
+                    bool hasLock = RadarView.TryGetLock(observer, c.TargetKey, out RadarLock? lockEntry) && lockEntry != null;
+                    if (hasLock)
                     {
-                        Color lineColor = ColorForContact(c, MathF.Max(tuning.BearingLineAlpha, 0.35f));
+                        // 017: line from the ship to the target ONLY for a player lock; owner 29.12.2026:
+                        // while Locking the line blinks (same logical-time pattern as the RWR locking arc).
+                        float lineAlpha = MathF.Max(tuning.BearingLineAlpha, 0.5f);
+                        if (!lockEntry!.Locked)
+                        {
+                            float s = MathF.Sin((float)(time * Math.PI * 2.0));
+                            lineAlpha *= 0.35f + 0.65f * s * s;
+                        }
+                        Color lineColor = ColorForContact(c, lineAlpha);
                         DrawLineImmediate(gfx, shipUi, item.Pos, 1.0f, lineColor);
-                        DrawDiamondImmediate(gfx, item.Pos, 5.2f, MarkerHalo);
-                        DrawDiamondImmediate(gfx, item.Pos, c.Kind == RadarTargetKind.Wreck ? 2.8f : 3.5f, color);
                     }
-                    else
-                    {
-                        // Tracked contacts are a plain coloured dot with a dark halo; no line to the ship,
-                        // a dozen sibling lines across the cluster only made the overlay noisy.
-                        float dotRadius = c.Kind == RadarTargetKind.Wreck ? 3.2f : 4.3f;
-                        DrawDiscImmediate(gfx, item.Pos, 6.6f, MarkerHalo);
-                        DrawDiscImmediate(gfx, item.Pos, dotRadius, color);
-                    }
+                    // Tracked contacts are a plain coloured dot with a dark halo.
+                    float dotRadius = c.Kind == RadarTargetKind.Wreck ? 3.2f : 4.3f;
+                    DrawDiscImmediate(gfx, item.Pos, 6.6f, MarkerHalo);
+                    DrawDiscImmediate(gfx, item.Pos, dotRadius, color);
                     if (!item.OnScreen)
                     {
                         DrawEdgeChevron(gfx, item.Pos, shipUi, color);
+                    }
+                    if (hasLock)
+                    {
+                        DrawLockRing(gfx, item.Pos, 9.5f, lockEntry!.Progress, 1f);
                     }
                     if (isSelected)
                     {
@@ -989,7 +1075,7 @@ internal static class RadarGui
 
                 if (showCard && card != null)
                 {
-                    DrawCardRaw(gfx, cardRect, selectedPos);
+                    DrawCardRaw(gfx, card, cardRect, selectedPos);
                 }
 
                 // ---------------- phase 2: all text last
@@ -1071,6 +1157,7 @@ internal static class RadarGui
         float bestDistSq = ContactHitRadius * ContactHitRadius;
         for (int i = 0; i < items.Count; i++)
         {
+            if (!RadarView.IsClickable(items[i].Contact)) continue;
             Vector2 pos = items[i].Pos;
             float dx = pos.X - mouse.X;
             float dy = pos.Y - mouse.Y;
@@ -1084,7 +1171,7 @@ internal static class RadarGui
         return hovered;
     }
 
-    private static void DrawFov(GraphicsManager gfx, GameRoot game, WorldVector2 ownWorld, RadarMode mode, float headingDeg, float radiusUi, Color color, RadarTuning tuning, double time, bool radarActive)
+    private static void DrawFov(GraphicsManager gfx, GameRoot game, WorldVector2 ownWorld, RadarMode mode, float headingDeg, float radiusUi, Color color, RadarObserver observer, bool radarActive, double time, RadarTuning tuning)
     {
         Vector2 shipUi = Vector2.Zero;
         if (!TryWorldToUi(game, ownWorld.X, ownWorld.Y, out shipUi))
@@ -1105,18 +1192,54 @@ internal static class RadarGui
         {
             return;
         }
-        // Single moving sweep line. Owner 27.12.2026 15:04: in Cone/Hemisphere the beam bounces
-        // between the sector walls (left-right-left like a fighter radar); Sphere rotates 360 deg.
-        float sweepDeg;
-        if (mode == RadarMode.Sphere)
-        {
-            sweepDeg = RadarSystem.SweepDegreesAt(time, tuning);
-        }
-        else
-        {
-            sweepDeg = RadarGeometry.NormalizeDegrees(headingDeg + RadarSystem.SweepOffsetDegrees(time, tuning, half));
-        }
+        // 017 (R12): same sweep formulas as the Core, evaluated at the current logical time from the
+        // live heading passed in (matches the FOV sector; equal to observer.SweepDegrees at LastStepTime;
+        // fallback to the stored value when time/tuning is not usable).
+        float headingRad = headingDeg * (MathF.PI / 180f);
+        float sweepDeg = double.IsFinite(time) && tuning != null
+            ? RadarSystem.SweepDegreesFor(headingRad, mode, time, tuning)
+            : observer.SweepDegrees;
         DrawWorldRay(gfx, game, ownWorld, sweepDeg, radiusUi, 1.1f, new Color(color.R, color.G, color.B, Math.Min(0.55f, color.A * 2.4f)));
+    }
+
+    /// <summary>017: arc on the radar range boundary in the given world bearing (bearing-only contact).</summary>
+    private static void DrawWorldBoundaryArc(GraphicsManager gfx, GameRoot game, WorldVector2 center, float bearingDeg, float halfSpanDeg, float rangeMeters, float thickness, Color color, Rect viewRect)
+    {
+        if (rangeMeters <= 0f || !float.IsFinite(rangeMeters)) return;
+        // Skip when the boundary point is off-screen: no chevron for bearing-only (panel still shows it).
+        float bRad = bearingDeg * (MathF.PI / 180f);
+        WorldVector2 mid = new WorldVector2(center.X + MathF.Cos(bRad) * rangeMeters, center.Y + MathF.Sin(bRad) * rangeMeters);
+        if (!TryWorldToUi(game, mid.X, mid.Y, out Vector2 midUi)) return;
+        if (midUi.X < viewRect.Left || midUi.X > viewRect.Right || midUi.Y < viewRect.Top || midUi.Y > viewRect.Bottom) return;
+        const int steps = 8;
+        Vector2 prev = Vector2.Zero;
+        bool hasPrev = false;
+        for (int i = 0; i <= steps; i++)
+        {
+            float a = (bearingDeg - halfSpanDeg + (2f * halfSpanDeg) * i / steps) * (MathF.PI / 180f);
+            WorldVector2 world = new WorldVector2(center.X + MathF.Cos(a) * rangeMeters, center.Y + MathF.Sin(a) * rangeMeters);
+            if (!TryWorldToUi(game, world.X, world.Y, out Vector2 ui)) continue;
+            if (hasPrev)
+            {
+                DrawLineImmediate(gfx, prev, ui, thickness, color);
+            }
+            prev = ui;
+            hasPrev = true;
+        }
+    }
+
+    /// <summary>017: lock progress ring (arc from the top over Progress*360 deg; full circle when Locked).</summary>
+    private static void DrawLockRing(GraphicsManager gfx, Vector2 center, float radiusPx, float progress, float fade)
+    {
+        float p = float.IsFinite(progress) ? Math.Clamp(progress, 0f, 1f) : 0f;
+        Color color = FadeColor(LockColor, float.IsFinite(fade) ? Math.Clamp(fade, 0f, 1f) : 1f);
+        if (p >= 1f)
+        {
+            DrawCircleOutlineImmediate(gfx, center, radiusPx, 1.4f, color, 20);
+            return;
+        }
+        const float start = -MathF.PI / 2f;
+        DrawArc(gfx, center, radiusPx, start, start + MathF.PI * 2f * p, 1.4f, color);
     }
 
     private static void DrawSector(GraphicsManager gfx, GameRoot game, WorldVector2 center, float startDeg, float endDeg, float radiusUi, float thickness, Color color)
@@ -1300,27 +1423,20 @@ internal static class RadarGui
         ui = Vector2.Zero;
         onScreen = false;
         if (observer == null || !observer.HasBestShip) return false;
+        // 017: only tracked contacts have a world position; BearingOnly is an edge arc (see DrawWorldBoundaryArc).
+        if (contact.State != ContactState.Tracked) return false;
         WorldVector2 ownWorld = LiveOwnPosition(runtime, observer);
         float wx;
         float wy;
-        if (contact.State == ContactState.BearingOnly)
-        {
-            // Bearing-only contacts have no known world point (owner answer 14): a bearing line from
-            // the live own ship to the panel edge at the current radar range.
-            float rad = contact.BearingDegrees * (MathF.PI / 180f);
-            float range = MathF.Max(1000f, observer.BestRangeMeters);
-            wx = ownWorld.X + MathF.Cos(rad) * range;
-            wy = ownWorld.Y + MathF.Sin(rad) * range;
-        }
-        else if (RadarView.ContactWorldPosition(contact, time, tuning, out wx, out wy))
+        if (RadarView.ContactWorldPosition(contact, time, tuning, out wx, out wy))
         {
             // Tracked contact stays at its fixed estimated point in space (dead-reckoned snapshot).
         }
         else
         {
-            // Tracked before the first snapshot: fall back to the snapshot polar values from own ship.
+            // Tracked before the first snapshot: fall back to the polar values from own ship.
             float rad = contact.BearingDegrees * (MathF.PI / 180f);
-            float range = contact.RangeMeters > 1f && !float.IsNaN(contact.RangeMeters) ? contact.RangeMeters : MathF.Max(1000f, observer.BestRangeMeters);
+            float range = contact.RangeMeters > 1f && !float.IsNaN(contact.RangeMeters) ? contact.RangeMeters : RadarView.DisplayRangeMeters(observer, tuning);
             wx = ownWorld.X + MathF.Cos(rad) * range;
             wy = ownWorld.Y + MathF.Sin(rad) * range;
         }
@@ -1337,7 +1453,7 @@ internal static class RadarGui
 
     // ---------------------------------------------------------------- contact card
 
-    private static bool TryBuildCard(RadarContact contact, RadarTuning tuning, WorldVector2 ownWorld, double time, out CardModel? model, out Color titleColor)
+    private static bool TryBuildCard(RadarContact contact, RadarObserver observer, RadarTuning tuning, WorldVector2 ownWorld, double time, out CardModel? model, out Color titleColor)
     {
         model = null;
         titleColor = WhiteColor;
@@ -1394,7 +1510,17 @@ internal static class RadarGui
                 }
             }
             rows.Add((T("GlobalWar/Radar/Status"), contact.State == ContactState.Tracked ? T("GlobalWar/Radar/StatusTracked") : T("GlobalWar/Radar/StatusBearing")));
-            if (rows.Count > 5) rows.RemoveRange(5, rows.Count - 5);
+            RadarLock? lockEntry = null;
+            RadarView.TryGetLock(observer, contact.TargetKey, out lockEntry);
+            bool canLock = RadarView.CanLock(contact);
+            bool hasLock = lockEntry != null;
+            if (hasLock && lockEntry != null)
+            {
+                int pct = (int)MathF.Round(Math.Clamp(lockEntry.Progress, 0f, 1f) * 100f);
+                string lockValue = lockEntry.Locked ? T("GlobalWar/Radar/LockLocked") : FormatLocalized("GlobalWar/Radar/LockLocking", pct);
+                rows.Add((T("GlobalWar/Radar/Lock"), lockValue));
+            }
+            if (rows.Count > 6) rows.RemoveRange(6, rows.Count - 6);
 
             const float pad = 12f;
             const float colGap = 14f;
@@ -1424,8 +1550,30 @@ internal static class RadarGui
             }
             float titleH = MathF.Max(16f, MeasureText("Ag", (int)TitleFontSize).Y);
             float lineH = MathF.Max(16f, MeasureText("Ag", OverlayFontSize).Y);
-            float height = 10f + titleH + 5f + rows.Count * lineH + 9f;
-            model = new CardModel { Title = title, Rows = rows, Width = width, Height = height };
+            // A lock needs an active radar with at least one radar block (cabin/passive locks are rejected
+            // by TryTogglePlayerLock): do not offer a button that would silently fail.
+            bool canLockNow = canLock && observer.BestActive && observer.BestRadarBlocks > 0;
+            bool showButton = canLockNow || hasLock;
+            float rowsBottom = 10f + titleH + 5f + rows.Count * lineH;
+            float height = rowsBottom + (showButton ? 32f : 9f);
+            Rect buttonRect = default;
+            string buttonLabel = "";
+            if (showButton)
+            {
+                buttonLabel = hasLock ? T("GlobalWar/Radar/UnlockAction") : T("GlobalWar/Radar/LockAction");
+                float buttonW = Math.Clamp(MeasureText(buttonLabel, OverlayFontSize).X + 24f, 88f, width - 24f);
+                buttonRect = Rect.FromEdges(12f, rowsBottom + 4f, 12f + buttonW, rowsBottom + 4f + 20f);
+            }
+            model = new CardModel
+            {
+                Title = title,
+                Rows = rows,
+                Width = width,
+                Height = height,
+                ButtonVisible = showButton,
+                ButtonRect = buttonRect,
+                ButtonLabel = buttonLabel
+            };
             return true;
         }
         catch (Exception ex)
@@ -1490,7 +1638,7 @@ internal static class RadarGui
         return Rect.FromEdges(x, y, x + width, y + height);
     }
 
-    private static void DrawCardRaw(GraphicsManager gfx, Rect rect, Vector2 anchor)
+    private static void DrawCardRaw(GraphicsManager gfx, CardModel card, Rect rect, Vector2 anchor)
     {
         // Leader line from the contact to the nearest point on the card edge.
         float cx = Math.Clamp(anchor.X, rect.Left, rect.Right);
@@ -1504,6 +1652,24 @@ internal static class RadarGui
         DrawLineImmediate(gfx, new Vector2(rect.Left, rect.Bottom), new Vector2(rect.Right, rect.Bottom), 1.0f, CardBorder);
         DrawLineImmediate(gfx, new Vector2(rect.Left, rect.Top), new Vector2(rect.Left, rect.Bottom), 1.0f, CardBorder);
         DrawLineImmediate(gfx, new Vector2(rect.Right, rect.Top), new Vector2(rect.Right, rect.Bottom), 1.0f, CardBorder);
+        if (card.ButtonVisible)
+        {
+            Rect br = CardButtonUi(card, rect);
+            DrawFilledRectImmediate(gfx, br.Left, br.Top, br.Right, br.Bottom, PanelButtonFill);
+            DrawLineImmediate(gfx, new Vector2(br.Left, br.Top), new Vector2(br.Right, br.Top), 1.0f, CardBorder);
+            DrawLineImmediate(gfx, new Vector2(br.Left, br.Bottom), new Vector2(br.Right, br.Bottom), 1.0f, CardBorder);
+            DrawLineImmediate(gfx, new Vector2(br.Left, br.Top), new Vector2(br.Left, br.Bottom), 1.0f, CardBorder);
+            DrawLineImmediate(gfx, new Vector2(br.Right, br.Top), new Vector2(br.Right, br.Bottom), 1.0f, CardBorder);
+        }
+    }
+
+    private static Rect CardButtonUi(CardModel card, Rect rect)
+    {
+        return Rect.FromEdges(
+            rect.X + card.ButtonRect.X,
+            rect.Y + card.ButtonRect.Y,
+            rect.X + card.ButtonRect.Right,
+            rect.Y + card.ButtonRect.Bottom);
     }
 
     private static void DrawCardText(GraphicsManager gfx, CardModel card, Rect rect, Color titleColor)
@@ -1522,6 +1688,24 @@ internal static class RadarGui
             float vw = MeasureText(value, OverlayFontSize).X;
             Font.Default.DrawText(gfx, value, new Vector2(valueRight - vw, y), TextMain, ClearBackdrop, OverlayFontSize, 1f, FontStyle.Regular, 0f, orthographic: false);
             y += lineH;
+        }
+        if (card.ButtonVisible)
+        {
+            DrawCenteredText(gfx, card.ButtonLabel, CardButtonUi(card, rect), TextMain, OverlayFontSize);
+        }
+    }
+
+    private static string FormatLocalized(string key, params object[] args)
+    {
+        string template = T(key);
+        if (string.IsNullOrEmpty(template)) return "";
+        try
+        {
+            return string.Format(CultureInfo.InvariantCulture, template, args);
+        }
+        catch
+        {
+            return template;
         }
     }
 
