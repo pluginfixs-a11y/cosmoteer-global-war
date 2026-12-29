@@ -112,6 +112,8 @@ internal sealed class RadarRuntime
     private string _lockInputText = "";
     private string _pinnedObserverKey = "";
     private readonly HashSet<string> _selectedShipKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> _pendingSelectedShipKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> _lastSelectedShipKeys = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> _candKeys = new List<string>();
     private readonly List<Ship> _candShips = new List<Ship>();
     private readonly List<int> _candBlocks = new List<int>();
@@ -305,6 +307,8 @@ internal sealed class RadarRuntime
         _lockInput = null;
         _pinnedObserverKey = "";
         _selectedShipKeys.Clear();
+        _pendingSelectedShipKeys.Clear();
+        _lastSelectedShipKeys.Clear();
         _candKeys.Clear();
         _candShips.Clear();
         _candBlocks.Clear();
@@ -375,7 +379,38 @@ internal sealed class RadarRuntime
         if (dtLogical < 0.0) dtLogical = 0.0;
         if (dtLogical > 2.0) dtLogical = 2.0;
 
+        // 018 (F01): a selection change must re-pin the observer BEFORE hotkeys/clicks are handled,
+        // also while paused (dtLogical == 0 skips the regular step loop).
+        bool selectionChanged = false;
+        if (game.Sim != null)
+        {
+            FillSelectedShipKeys(game.Sim, _pendingSelectedShipKeys);
+            if (!_pendingSelectedShipKeys.SetEquals(_lastSelectedShipKeys))
+            {
+                selectionChanged = true;
+                _lastSelectedShipKeys.Clear();
+                foreach (string key in _pendingSelectedShipKeys)
+                {
+                    _lastSelectedShipKeys.Add(key);
+                }
+            }
+        }
         EnsureInputs();
+        if (selectionChanged && _steppedOnce)
+        {
+            // Review 018: a zero-dt pin step must not advance LastStepTime to the current time; otherwise
+            // the regular steps of this same frame (stepTime = time - accumulator) look like a rewind
+            // to the Core and lose one tick of progress on every selection change. Keep the previous
+            // time (dt=0, no sweep); if it is unknown (ResetStepState) or ahead, fall back to the
+            // frame's start time (time - dtLogical <= time).
+            double pinTime = double.IsFinite(_observer.LastStepTime) && _observer.LastStepTime <= time
+                ? _observer.LastStepTime
+                : time - dtLogical;
+            Step(game, state, pinTime, 0f);
+            UpdateContactLog();
+            UpdateLockLog();
+            UpdateRwrLog();
+        }
         HandleHotkeys(game, state);
 
         if (!_steppedOnce)
@@ -475,7 +510,29 @@ internal sealed class RadarRuntime
         _initLogged = false;
         _lastBestKey = "";
         _forceStep = true;
-        ModEntry.Log("RADAR config applied ranges=30/45/55/60 mode=" + Cfg.ModeHotkey + " passive=" + Cfg.PassiveHotkey);
+        ModEntry.Log("RADAR config applied ranges=30/45/55/60 mode=" + Cfg.ModeHotkey + " passive=" + Cfg.PassiveHotkey + " lock=" + Cfg.LockHotkey);
+    }
+
+    /// <summary>Collects the local non-wreck ships currently selected by the player (shared by Update and Step).</summary>
+    private void FillSelectedShipKeys(SimRoot sim, HashSet<string> dest)
+    {
+        dest.Clear();
+        try
+        {
+            if (sim == null || sim.PlayerInput == null) return;
+            foreach (Ship selectedShip in sim.PlayerInput.SelectedShips)
+            {
+                if (selectedShip == null) continue;
+                if (!selectedShip.ExistsInSim(sim)) continue;
+                if (IsWreckShip(selectedShip)) continue;
+                if (!selectedShip.IsLocalPlayerShip) continue;
+                dest.Add(GetShipKey(selectedShip));
+            }
+        }
+        catch
+        {
+            dest.Clear();
+        }
     }
 
     private void EnsureInputs()
@@ -748,25 +805,7 @@ internal sealed class RadarRuntime
         _candCam.Clear();
         // 017 (R09): the observer is pinned to the ship the player selected (Sim.PlayerInput.SelectedShips,
         // including a 0-block cabin). Without a selected local ship the previous pin stays alive.
-        _selectedShipKeys.Clear();
-        try
-        {
-            if (sim.PlayerInput != null)
-            {
-                foreach (Ship selectedShip in sim.PlayerInput.SelectedShips)
-                {
-                    if (selectedShip == null) continue;
-                    if (!selectedShip.ExistsInSim(sim)) continue;
-                    if (IsWreckShip(selectedShip)) continue;
-                    if (!selectedShip.IsLocalPlayerShip) continue;
-                    _selectedShipKeys.Add(GetShipKey(selectedShip));
-                }
-            }
-        }
-        catch
-        {
-            _selectedShipKeys.Clear();
-        }
+        FillSelectedShipKeys(sim, _selectedShipKeys);
         foreach (Ship ship in sim.Ships)
         {
             if (ship == null) continue;
@@ -1124,7 +1163,7 @@ internal sealed class RadarRuntime
         }
         else
         {
-            BestShipName = BestNameForKey(_entities, bestKey);
+            // 018 (F29): the name was resolved when the best key last changed; do not scan all entities every step.
             BestMode = _observer.BestMode;
         }
         long t1 = System.Diagnostics.Stopwatch.GetTimestamp();

@@ -163,7 +163,7 @@
 
 ## Итерация 016 (28.12.2026): мир, карта и LOD
 
-- Схема сейва v4 (012), миграции v1->v2->v3->v4; на 28.12.2026: 421/421 тестов, `PATCHES applied=18 failed=0`.
+- Схема сейва v4 (012), миграции v1->v2->v3->v4; на 28.12.2026 (016): 421/421 тестов, `PATCHES applied=18 failed=0`; на 29.12.2026 (017/018): 458/458 тестов, `PATCHES applied=18 failed=0` (018: `WorldAnchors` читает позицию в try/catch, post-spawn LOD в try/catch).
 - T18: `AsteroidFieldLod.AdoptExisting` собирает кандидатов, сортирует по `(fieldId, rockIndex, ship.UniqueID)`, принимает только пока `_activeSlots + weight <= ActiveRockSlots` (80); лишние/дубликаты тегированных камней удаляются.
 - T19: скорость якорей считается по тем же дебенденным якорям, что и LOD; `_prevAnchors` обновляется после расчёта скорости; `dt` клампится в `[0.001, 1.0]` с.
 - T20/T21/T23/T74 (карта войны): подписка на `Strings.LanguageLoaded` через `WeakEventHandler.SubscribeStatic` (отписка в `PoppedDelayed`) + страховочная сверка языка в `OnBeforeFrameInput` -> перестройка инспектора и предзагрузка глифов 14/15/16/20 px; без локального корабля маркер корабля не рисуется (Observer); при ошибке формата/отсутствии ключа строка не показывается сырым enum/ключом (пустая строка + лог). `MapSelectionInfo` с 016 использует динамическую вражду (`WarSystem.IsHostile`) для `DescPointEnemy/Neutral`.

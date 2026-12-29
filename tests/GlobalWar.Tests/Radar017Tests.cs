@@ -204,6 +204,158 @@ public class Radar017Tests
     }
 
     [Fact]
+    public void Step_NonFiniteDt_TreatedAsZero()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, own: true);
+        var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 3.0);
+        RadarContact c = obs.Contacts["t"];
+        float progress = c.Progress;
+        time += 0.1;
+        sys.Step(obs, new RadarStepContext { Time = time, Dt = float.NaN, Entities = entities, Tuning = t });
+        Assert.Equal(progress, c.Progress, 3);
+        time += 0.1;
+        sys.Step(obs, new RadarStepContext { Time = time, Dt = float.PositiveInfinity, Entities = entities, Tuning = t });
+        Assert.Equal(progress, c.Progress, 3);
+        Assert.True(float.IsFinite(c.Quality) && float.IsFinite(c.Progress));
+        time += 0.1;
+        sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.1f, Entities = entities, Tuning = t });
+        Assert.True(c.Progress > progress);
+    }
+
+    [Fact]
+    public void Step_PassiveBest_BeamDoesNotRevealOrRefresh()
+    {
+        // Review 018: TrackSeconds is raised above the total run (12.7 s) so the reveal after own.Active=true
+        // can only come from the sweep beam crossing, not from the Tracked promotion branch (BearingOnly
+        // reveals bearing only; the snapshot belongs to Tracked and is covered by other tests).
+        var t = new RadarTuning { TrackSeconds = 20f };
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        // Best ship is passive; another own active ship lights the target so the contact progresses.
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, active: false, own: true);
+        var ally = Ship("ally", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, active: true, own: true);
+        var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
+        var entities = new List<RadarEntity> { own, ally, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 6.2);
+        Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
+        Assert.True(c!.Progress >= t.DetectSeconds);
+        Assert.False(c.Revealed);
+        Assert.False(c.HasSnapshotPosition);
+        Assert.Equal(0f, c.RangeMeters);
+        Assert.True(c.Progress < t.TrackSeconds, "progress=" + c.Progress);
+
+        own.Active = true;
+        Run(sys, obs, entities, ref time, 0.1f, 6.5);
+        Assert.True(c.Progress < t.TrackSeconds, "progress=" + c.Progress);
+        Assert.True(c.Revealed);
+        // Still BearingOnly (< TrackSeconds): the beam reveals the bearing only, no snapshot/range yet.
+        Assert.Equal(ContactState.BearingOnly, c.State);
+        Assert.False(c.HasSnapshotPosition);
+    }
+
+    [Fact]
+    public void Step_LockEligibility_UsesBestGeometryNotOtherSource()
+    {
+        var t = new RadarTuning { SphereClarity = 1f };
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Cone, 0f, 0.57f, own: true);
+        var ally = Ship("ally", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
+        // Best cone points along +X (heading 0); the target starts behind it, lit only by the ally sphere.
+        var target = Ship("t", 1, -12_000f, 0f, 0, signal: 0.8f);
+        var entities = new List<RadarEntity> { own, ally, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 13.0);
+        RadarContact c = obs.Contacts["t"];
+        Assert.True(c.Classified);
+        Assert.False(c.Illuminated);
+        Assert.False(RadarView.CanLock(c));
+        Assert.False(sys.TryTogglePlayerLock(obs, "t", out string reason));
+        Assert.Equal("not_lit", reason);
+        Assert.Empty(obs.Locks);
+
+        target.Position = new WorldVector2(12_000f, 0f);
+        Run(sys, obs, entities, ref time, 0.1f, 0.2);
+        Assert.True(c.Illuminated);
+        Assert.True(RadarView.CanLock(c));
+        Assert.True(sys.TryTogglePlayerLock(obs, "t", out reason));
+        Assert.Equal("locking", reason);
+        Assert.Single(obs.Locks);
+    }
+
+    [Fact]
+    public void Step_MicroRewind_Sphere_NoFakeCrossing()
+    {
+        var t = new RadarTuning { DetectSeconds = 6.05f, TrackSeconds = 12f, ClassifySeconds = 1f, SphereClarity = 1f };
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, own: true);
+        var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        for (int i = 0; i < 12; i++)
+        {
+            time += 0.5;
+            sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.5f, Entities = entities, Tuning = t });
+        }
+        Assert.Equal(6.0, time, 6);
+        RadarContact c = obs.Contacts["t"];
+        Assert.False(c.Revealed);
+        float progress = c.Progress;
+        // Micro-rewind (< 1e-9): must count as rewind (dt=0), not as a 355-degree Sphere sweep.
+        time -= 1e-10;
+        sys.Step(obs, new RadarStepContext { Time = time, Dt = 0.5f, Entities = entities, Tuning = t });
+        Assert.False(c.Revealed);
+        Assert.Equal(progress, c.Progress, 3);
+    }
+
+    [Fact]
+    public void Step_NonFiniteTime_DoesNotPoisonLastStepOrSnapshot()
+    {
+        var t = new RadarTuning();
+        var sys = new RadarSystem(t);
+        var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
+        var own = Ship("own", 0, 0f, 0f, 1, own: true);
+        var target = Ship("t", 1, 10_000f, 0f, 0, signal: 0.8f);
+        var entities = new List<RadarEntity> { own, target };
+        double time = 0.0;
+        Run(sys, obs, entities, ref time, 0.1f, 13.0);
+        RadarContact c = obs.Contacts["t"];
+        Assert.True(double.IsFinite(obs.LastStepTime));
+        Assert.True(float.IsFinite(c.SnapshotTime));
+        float progress = c.Progress;
+        double lastTime = obs.LastStepTime;
+        sys.Step(obs, new RadarStepContext { Time = double.NaN, Dt = 0f, Entities = entities, Tuning = t });
+        Assert.True(double.IsFinite(obs.LastStepTime));
+        Assert.Equal(lastTime, obs.LastStepTime, 6);
+        Assert.Equal(progress, c.Progress, 3);
+        sys.Step(obs, new RadarStepContext { Time = double.PositiveInfinity, Dt = 0f, Entities = entities, Tuning = t });
+        Assert.True(double.IsFinite(obs.LastStepTime));
+        // A finite dt with non-finite time still progresses and promotes, but timestamps stay finite.
+        sys.Step(obs, new RadarStepContext { Time = double.NaN, Dt = 0.1f, Entities = entities, Tuning = t });
+        Assert.True(double.IsFinite(obs.LastStepTime));
+        Assert.True(float.IsFinite(c.SnapshotTime));
+        Assert.True(c.Progress > progress);
+        Assert.True(RadarView.ContactWorldPosition(c, obs.LastStepTime + 0.1, t, out _, out _));
+    }
+
+    [Fact]
+    public void SweepDegreesAt_NonFinite_ReturnsZero()
+    {
+        var t = new RadarTuning();
+        Assert.Equal(0f, RadarSystem.SweepDegreesAt(double.NaN, t));
+        Assert.Equal(0f, RadarSystem.SweepDegreesAt(double.PositiveInfinity, t));
+        Assert.Equal(0f, RadarSystem.SweepDegreesAt(double.NegativeInfinity, t));
+    }
+
+    [Fact]
     public void SectorBeamCrossed_RejectsNonFiniteTimes()
     {
         var t = new RadarTuning();
@@ -403,6 +555,12 @@ public class Radar017Tests
         Assert.Equal(0f, moved.PrevSnapshotWorldX);
         Assert.Equal(0f, moved.SnapshotVelocityX);
         Assert.False(RadarView.ContactWorldPosition(moved, time, t, out _, out _));
+        // 018 (F35): an unclassified migration keeps the 017 "Unknown until ClassifySeconds" model.
+        Assert.Equal(RadarIdentity.Unknown, moved.Identity);
+        Assert.Equal("", moved.Name);
+        Assert.Equal("", moved.ClassLabel);
+        Assert.Equal(0, moved.PartCountEstimate);
+        Assert.Equal(0, moved.ShipCount);
     }
 
     [Fact]

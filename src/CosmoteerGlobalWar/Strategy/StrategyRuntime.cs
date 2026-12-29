@@ -598,7 +598,11 @@ internal sealed class StrategyRuntime
                 }
                 bool local;
                 try { local = ship.IsLocalPlayerShip; }
-                catch { local = false; }
+                catch (Exception ex)
+                {
+                    local = false;
+                    ModEntry.LogOnce("STRAT player asset local check error: " + ex.GetType().Name + ": " + ex.Message);
+                }
                 if (!local)
                 {
                     continue;
@@ -632,7 +636,12 @@ internal sealed class StrategyRuntime
                 else
                 {
                     int parts = 0;
-                    try { parts = ship.Parts.Count; } catch { parts = 0; }
+                    try { parts = ship.Parts.Count; }
+                    catch (Exception ex)
+                    {
+                        parts = 0;
+                        ModEntry.LogOnce("STRAT player asset parts error: " + ex.GetType().Name + ": " + ex.Message);
+                    }
                     var synthetic = new ShipRecord
                     {
                         Role = ShipRole.Combat,
@@ -705,8 +714,9 @@ internal sealed class StrategyRuntime
                 StrategyConstants.MaterializeRadiusMeters, StrategyConstants.DematerializeRadiusMeters, busyKeys);
             // Half-live records (partial adopt/preflight) are rolled back to full snapshots first,
             // so nothing stays half-materialized near the player.
-            DematerializeMixedRecords(game, strategy, maxR, now);
-            for (int i = 0; i < plan.ToDematerialize.Count; i++)
+            // Review 018: one mixed record (or one normal record) per pass, never both in the same pass.
+            bool mixedAttempted = DematerializeMixedRecords(game, strategy, maxR, now, pendingKeys, busyKeys);
+            for (int i = 0; i < plan.ToDematerialize.Count && !mixedAttempted; i++)
             {
                 PlannerRecord rec = plan.ToDematerialize[i];
                 long dematKey = MaterializationPlanner.Key(rec.Kind, rec.Id);
@@ -1872,28 +1882,40 @@ internal sealed class StrategyRuntime
     /// stay stuck near the player: dematerialize the live part so the record becomes a complete snapshot
     /// and can be rematerialized as a whole later.
     /// </summary>
-    private void DematerializeMixedRecords(GameRoot game, StrategyState strategy, float maxR, double now)
+    private bool DematerializeMixedRecords(GameRoot game, StrategyState strategy, float maxR, double now, HashSet<long> pendingKeys, HashSet<long> busyKeys)
     {
-        if (_shipsByRecordId.Count == 0)
+        if (_shipsByRecordId.Count == 0 || _dematJob != null)
         {
-            return;
+            return false;
         }
         for (int i = 0; i < strategy.Fleets.Count; i++)
         {
             FleetRecord fleet = strategy.Fleets[i];
-            if (IsMixedRegistry(fleet.Ships))
+            long key = MaterializationPlanner.Key(StrategyRecordKind.Fleet, fleet.Id);
+            if (!StrategyRuntimeRules.ShouldDematerializeMixed(IsMixedRegistry(fleet.Ships), pendingKeys.Contains(key), busyKeys.Contains(key)))
             {
-                DematerializeMixedUnit(game, strategy, StrategyRecordKind.Fleet, fleet.Id, maxR, now);
+                continue;
+            }
+            // Review 018: a record in backoff must not block the other mixed records of this pass.
+            if (DematerializeMixedUnit(game, strategy, StrategyRecordKind.Fleet, fleet.Id, maxR, now))
+            {
+                return true; // 018 (F45): at most one record per 0.25 s pass (same budget rule as normal demat)
             }
         }
         for (int i = 0; i < strategy.Convoys.Count; i++)
         {
             ConvoyRecord convoy = strategy.Convoys[i];
-            if (IsMixedRegistry(convoy.Ships))
+            long key = MaterializationPlanner.Key(StrategyRecordKind.Convoy, convoy.Id);
+            if (!StrategyRuntimeRules.ShouldDematerializeMixed(IsMixedRegistry(convoy.Ships), pendingKeys.Contains(key), busyKeys.Contains(key)))
             {
-                DematerializeMixedUnit(game, strategy, StrategyRecordKind.Convoy, convoy.Id, maxR, now);
+                continue;
+            }
+            if (DematerializeMixedUnit(game, strategy, StrategyRecordKind.Convoy, convoy.Id, maxR, now))
+            {
+                return true;
             }
         }
+        return false;
     }
 
     private bool IsMixedRegistry(List<ShipRecord> ships)
@@ -1909,14 +1931,19 @@ internal sealed class StrategyRuntime
         return live > 0 && live < ships.Count;
     }
 
-    private void DematerializeMixedUnit(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int recordId, float maxR, double now)
+    private bool DematerializeMixedUnit(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int recordId, float maxR, double now)
     {
         long key = MaterializationPlanner.Key(kind, recordId);
         if (_failedDematerializations.TryGetValue(key, out double retryAt) && now < retryAt)
         {
-            return;
+            return false;
+        }
+        if (_dematJob != null || FindRecordShips(strategy, kind, recordId) == null)
+        {
+            return false;
         }
         DematerializeRecord(game, strategy, kind, recordId, maxR, now);
+        return true;
     }
 
     private void AdoptExisting(GameRoot game, StrategyState strategy, float maxR)
@@ -1988,10 +2015,17 @@ internal sealed class StrategyRuntime
                 // as a live strategic ship nor deleted as stale on the next load. H2-m2: if the junk
                 // still maps to a strategic ship record, report it lost before stripping the tag so
                 // the record cannot "resurrect" from its blueprint/summary.
-                if (StrategyLifecycleRules.ShouldNotifyLostOnStrip(StrategyAdapter.FindShipRecord(strategy, shipRecordId, out _) != null))
+                ShipRecord? lostRecord = StrategyAdapter.FindShipRecord(strategy, shipRecordId, out _);
+                if (StrategyLifecycleRules.ShouldNotifyLostOnStrip(lostRecord != null))
                 {
-                    WorldVector2 junkPos = default;
-                    try { junkPos = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y); } catch { }
+                    // 018 (F66): if the disposed ship cannot be read, report the loss at the record's last
+                    // known position instead of the world origin (0, 0).
+                    WorldVector2 junkPos = lostRecord != null ? lostRecord.Position : default;
+                    try { junkPos = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y); }
+                    catch (Exception ex)
+                    {
+                        ModEntry.LogOnce("STRAT junk position error ship=" + shipRecordId.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+                    }
                     StrategySim.NotifyShipLost(strategy, shipRecordId, strategy.Tick, junkPos);
                     ModEntry.LogOnce("STRAT adopt junk lost ship=" + shipRecordId.ToString(CultureInfo.InvariantCulture));
                 }

@@ -940,7 +940,9 @@ public static class StrategySim
             }
             else if (fleet.FactionId == FactionModel.CoalitionA || fleet.FactionId == FactionModel.CoalitionB)
             {
-                if (station.Health <= tuning.StationCaptureHealth)
+                // Recheck 018: a just-captured station is immune to a second capture for a short window,
+                // so a strong enemy fleet arriving on the next tick cannot ping-pong it instantly.
+                if (station.Health <= tuning.StationCaptureHealth && tick >= station.CaptureImmuneUntilTick)
                 {
                     CaptureStation(state, ctx.World, station, fleet, tick);
                     ResetOrder(fleet);
@@ -949,11 +951,18 @@ public static class StrategySim
         }
     }
 
+    /// <summary>Recheck 018 (F42): capture immunity window (1 min at 1 tick/s).</summary>
+    public const long StationCaptureImmunityTicks = 60;
+
     private static void CaptureStation(StrategyState state, WorldModel world, StationRecord station, FleetRecord fleet, long tick)
     {
         int oldOwner = station.FactionId;
         station.FactionId = fleet.FactionId;
-        station.Health = 0.5f;
+        // 018 (F42) + recheck: one Large fleet deals ~0.25 siege damage per tick, more than any fixed
+        // margin above StationCaptureHealth. Restore full health and add a short capture immunity so a
+        // fresh capture can never be instantly re-captured on the next tick (no ping-pong).
+        station.Health = 1f;
+        station.CaptureImmuneUntilTick = tick + StationCaptureImmunityTicks;
         station.DestroyedAtTick = 0;
         station.LastProductionTick = tick;
         string summary = "station-captured station=" + station.Id + " from=" + oldOwner + " to=" + fleet.FactionId + " tick=" + tick;

@@ -176,6 +176,7 @@ public sealed class RadarSystem
 
     public static float SweepDegreesAt(double time, RadarTuning tuning)
     {
+        if (!double.IsFinite(time)) return 0f;
         double total = tuning.TotalSweepSeconds;
         if (total <= 0) return 0f;
         double turns = time / total;
@@ -278,9 +279,17 @@ public sealed class RadarSystem
         Func<int, int, bool>? hostile = ctx.IsHostile;
         observer.Migrations.Clear();
         _snapshotThisStep.Clear();
-        float dt = Math.Max(0f, ctx.Dt);
+        // Recheck 018: a non-finite ctx.Time must not poison LastStepTime/SnapshotTime with NaN (then the
+        // contact loses its world position until the next snapshot). Treat it as the previous finite time
+        // (sweep/snapshot timestamps stay finite); progress still uses the finite dt.
+        double time = double.IsFinite(ctx.Time)
+            ? ctx.Time
+            : (double.IsFinite(observer.LastStepTime) ? observer.LastStepTime : 0.0);
+        // 018 (F37): Math.Max(0, NaN) is NaN and Math.Max(0, +Inf) is +Inf; a non-finite dt is treated as 0.
+        float dt = float.IsFinite(ctx.Dt) && ctx.Dt > 0f ? ctx.Dt : 0f;
         // A backward time jump (load/rewind) must not sweep a huge fake arc and reveal contacts.
-        bool timeRewind = !double.IsNaN(observer.LastStepTime) && ctx.Time < observer.LastStepTime - 1e-9;
+        // 018 (F40): even a micro-rewind (< 1e-9) is a rewind; Sphere's angle wrap would otherwise fake a crossing.
+        bool timeRewind = double.IsFinite(observer.LastStepTime) && double.IsFinite(ctx.Time) && ctx.Time < observer.LastStepTime;
 
         List<RadarEntity> entities = ctx.Entities;
         Dictionary<string, RadarEntity> byKey = _entityByKey;
@@ -319,7 +328,7 @@ public sealed class RadarSystem
         if (observer.BestShipKey != null) byKey.TryGetValue(observer.BestShipKey, out best);
         if (best == null || !best.IsAlive || best.Kind == RadarTargetKind.Wreck)
         {
-            float idleSweep = SweepDegreesAt(ctx.Time, t);
+            float idleSweep = SweepDegreesAt(time, t);
             observer.PreviousSweepDegrees = idleSweep;
             observer.SweepDegrees = idleSweep;
             observer.HasBestShip = false;
@@ -327,7 +336,7 @@ public sealed class RadarSystem
             observer.Locks.Clear();
             observer.Rwr.Clear();
             observer.EnemyTracks.Clear();
-            observer.LastStepTime = ctx.Time;
+            observer.LastStepTime = time;
             return;
         }
         RadarProfile bestProfile = RadarGeometry.Profile(best, t);
@@ -335,7 +344,7 @@ public sealed class RadarSystem
         // (left-right-left, like a fighter radar); Sphere keeps the circular 360 degree sweep.
         bool bouncing = bestProfile.Mode != RadarMode.Sphere;
         float halfSweep = bouncing ? RadarGeometry.HalfWidthDegrees(bestProfile.Mode) : 0f;
-        float sweep = SweepDegreesFor(best.HeadingRadians, bestProfile.Mode, ctx.Time, t);
+        float sweep = SweepDegreesFor(best.HeadingRadians, bestProfile.Mode, time, t);
         // T43-fix: after ResetStepState (LastStepTime = NaN) there is no stored previous sweep; using
         // SweepDegrees = 0 would let Sphere's BeamCrossed(0, sweep, bearing) treat 0..sweep as swept.
         // Derive the previous sweep from (ctx.Time - dt) instead, matching the bouncing SectorBeamCrossed
@@ -343,9 +352,9 @@ public sealed class RadarSystem
         float prevSweep = timeRewind
             ? sweep
             : double.IsNaN(observer.LastStepTime)
-                ? SweepDegreesFor(best.HeadingRadians, bestProfile.Mode, ctx.Time - dt, t)
+                ? SweepDegreesFor(best.HeadingRadians, bestProfile.Mode, time - dt, t)
                 : observer.SweepDegrees;
-        double prevSweepTime = double.IsNaN(observer.LastStepTime) ? ctx.Time - dt : observer.LastStepTime;
+        double prevSweepTime = double.IsNaN(observer.LastStepTime) ? time - dt : observer.LastStepTime;
         observer.PreviousSweepDegrees = prevSweep;
         observer.SweepDegrees = sweep;
         if (timeRewind)
@@ -452,15 +461,27 @@ public sealed class RadarSystem
                 moved.Identity = RadarIdentity.Neutral;
                 moved.Name = "";
                 moved.ClassLabel = "Wreck";
+                moved.ShipCount = newTarget.ShipCount;
+                moved.PartCountEstimate = newTarget.PartCount;
             }
-            else
+            else if (moved.Classified)
             {
                 moved.Identity = RadarGeometry.IdentityFor(observer.FactionId, moved.FactionId, hostile);
                 moved.Name = newTarget.Name;
                 moved.ClassLabel = newTarget.ClassName;
+                moved.ShipCount = newTarget.ShipCount;
+                moved.PartCountEstimate = newTarget.PartCount;
             }
-            moved.ShipCount = newTarget.ShipCount;
-            moved.PartCountEstimate = newTarget.PartCount;
+            else
+            {
+                // 018 (F35): a migrated contact that is not classified yet (BearingOnly or Tracked white dot)
+                // must stay unidentified until ClassifySeconds; SyncContactTarget fills labels on classification.
+                moved.Identity = RadarIdentity.Unknown;
+                moved.Name = "";
+                moved.ClassLabel = "";
+                moved.ShipCount = 0;
+                moved.PartCountEstimate = 0;
+            }
             moved.IsAbstract = newTarget.IsAbstract;
             // 017 (R10): the contact now points at the real ship (formation offset 250-700 m + asteroid
             // push). Start the snapshot path at the ship's real position: Prev == New with the same
@@ -568,7 +589,7 @@ public sealed class RadarSystem
                     float clarity = lit.TryGetValue(c.TargetKey, out Illumination promo) && promo.Clarity > 0f
                         ? promo.Clarity
                         : Math.Max(0.05f, observer.BestClarity);
-                    Snapshot(c, target, best.Position, clarity, t, ctx.Time, LockProgressFor(observer, c.TargetKey));
+                    Snapshot(c, target, best.Position, clarity, t, time, LockProgressFor(observer, c.TargetKey));
                     _snapshotThisStep.Add(c.TargetKey);
                 }
             }
@@ -578,9 +599,18 @@ public sealed class RadarSystem
                 c.Classified = true;
             }
             SyncContactTarget(c, target, observer.FactionId, hostile);
-            // 017: a decaying contact (left the radar zone/sector) stays Tracked for a while but cannot
-            // start a new lock: the button/hotkey and TryTogglePlayerLock require current illumination.
-            c.Illuminated = lit.ContainsKey(c.TargetKey);
+            // 018 (F36): lock eligibility must match UpdatePlayerLocks: the target has to be inside the
+            // BEST ship's sector/detection geometry (not merely lit by some other own radar), otherwise
+            // the lock starts and vanishes on the next Step. Also covers decaying contacts.
+            bool litByBest = false;
+            if (observer.BestActive && observer.BestRadarBlocks > 0 && target != null && target.IsAlive)
+            {
+                bool targetNebula = bestInNebula || (indexByKey.TryGetValue(c.TargetKey, out int targetIndex) && nebula[targetIndex]);
+                float detectionRange = RadarGeometry.DetectionRange(best, target, bestProfile, targetNebula, t);
+                litByBest = target.Position.DistanceTo(best.Position) <= detectionRange
+                    && RadarGeometry.InSector(best.Position, best.HeadingRadians, bestProfile.Mode, target.Position);
+            }
+            c.Illuminated = litByBest;
             c.Quality = Math.Clamp(c.Progress / t.TrackSeconds, 0f, 1f);
         }
         for (int i = 0; i < remove.Count; i++)
@@ -601,6 +631,7 @@ public sealed class RadarSystem
             c.Progress = Math.Min(t.TrackSeconds * 0.5f, dt * kv.Value.Clarity);
             c.State = c.Progress >= t.TrackSeconds ? ContactState.Tracked : ContactState.BearingOnly;
             c.Detected = c.Progress >= t.DetectSeconds;
+            c.Illuminated = false; // lit by some own source, not necessarily by the best ship's lock geometry
             SyncContactTarget(c, target, observer.FactionId, hostile);
             observer.Contacts[key] = c;
         }
@@ -620,7 +651,7 @@ public sealed class RadarSystem
                 float headingDeg = RadarGeometry.NormalizeDegrees(best.HeadingRadians * (180f / MathF.PI));
                 float bearingOffset = RadarGeometry.AngleDiffDegrees(bearing, headingDeg);
                 crossed = !timeRewind && dt > 0f
-                    && SectorBeamCrossed(prevSweepTime, ctx.Time, bearingOffset, t, halfSweep);
+                    && SectorBeamCrossed(prevSweepTime, time, bearingOffset, t, halfSweep);
             }
             else
             {
@@ -628,7 +659,9 @@ public sealed class RadarSystem
             }
             // Contact appears only after DetectSeconds and once the sweep beam has passed its bearing;
             // the snapshot (bearing/range/speed and their errors) refreshes only on beam crossings (once per 6 s).
-            if (crossed && c.Progress >= t.DetectSeconds)
+            // 018 (F38): a passive best radar has no sweep: its beam must not reveal or refresh contacts
+            // (only other active own sources keep the contact progress alive).
+            if (crossed && c.Progress >= t.DetectSeconds && observer.BestActive)
             {
                 // Refresh the snapshot only while illuminated (or on the very first reveal); a decaying
                 // contact keeps its stale position instead of "rejuvenating" from the live target.
@@ -643,7 +676,7 @@ public sealed class RadarSystem
                         // with a second noisy sample at age 0 (SnapshotIndex would jump by 2 and the marker twitch).
                         if (!_snapshotThisStep.Contains(c.TargetKey))
                         {
-                            Snapshot(c, target, best.Position, clarity, t, ctx.Time, LockProgressFor(observer, c.TargetKey));
+                            Snapshot(c, target, best.Position, clarity, t, time, LockProgressFor(observer, c.TargetKey));
                         }
                     }
                     else if (float.IsFinite(target.Position.X) && float.IsFinite(target.Position.Y))
@@ -661,7 +694,7 @@ public sealed class RadarSystem
                 }
             }
         }
-        observer.LastStepTime = ctx.Time;
+        observer.LastStepTime = time;
 
         // Player locks (Core API; UI lock is stage 007b).
         UpdatePlayerLocks(observer, byKey, indexByKey, best, bestProfile, t, dt, nebula, bestInNebula);

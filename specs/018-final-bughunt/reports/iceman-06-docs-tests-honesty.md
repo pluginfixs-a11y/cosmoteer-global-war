@@ -1,0 +1,25 @@
+# 018 bughunt: docs/tests honesty (iceman-06)
+
+Scope: tests/GlobalWar.Tests/*, tests/GlobalWar.SimHarness/*, docs/*.md, specs/016-stage1-6-hardening/{audit,scorecard,game-evidence}.md, specs/017-radar-feel/{audit,requirements,plan}.md, AGENTS.md. Checked: git 51de376 clean; `dotnet test -c Release` = 442/442 pass (9s, 2 nullability warnings in tests/GlobalWarStateTests.cs:690,775; not logic); `SimHarness --quick --determinism` = DETERMINISM ok (hash1=a99bab9130122ebb); string scan ru/en = no U+00B7/U+2013/U+2014/emoji; ru/en keys = 222 assignments, 220 unique (DUP FactionNeutral, UnitKm) both files.
+
+[major] [README.md:33] — "xUnit-тесты (421)" stale after 017 (442) → при закрытии этапа 6 README занижает покрытие/вводит в заблуждение о текущем состоянии → поменять на `442` (или "442, см. AGENTS/Tech_Radar") → риск низкий, док → проверка: `dotnet test -c Release` (442 passed).
+
+[major] [docs/plans/roadmap.md:372] — "актуальные на 28.12.2026: 421/421 тестов..." → roadmap помечен как актуальный, но после 017 фактически 442/442; противоречит AGENTS.md:17 и specs/017-radar-feel/audit.md → обновить статусную строку: 442/442, дата 29.12.2026, ссылка на 017 → риск низкий → проверка: `dotnet test` + `AGENTS.md:17`.
+
+[major] [docs/Tech_Radar.md:132] — внутренняя/внешняя противоречивость: строка 132 говорит "На 28.12.2026: 421/421 тестов... 214 строк ключей в каждом (212 уникальных)" но строка 156 того же файла говорит "Тесты: 442/442" и реальные строки 222/220 → читатель не знает какое число верное при закрытии этапа 6 → привести строку 132 к факту (442/442, 222/220, 29.12.2026) или пометить как снимок 016 → риск низкий → проверка: `dotnet test` + подсчёт ключей (`mod/strings/ru.rules`, `mod/strings/en.rules`).
+
+[major] [docs/Tech_War.md:9] — "на 28.12.2026 (016) - 214 строк в каждом из ru/en (212 уникальных имён)" устарело после 017 (+8 ключей) → неверный факт о строках → обновить до 222/220 (29.12.2026, 017) → риск низкий → проверка: подсчёт ключей ru/en.
+
+[major] [docs/Tech_Base.md:132] [docs/Tech_World.md:166] [docs/Tech_Coop.md:34] [docs/Tech_Mode.md:136] [docs/Tech_Sim.md:172] — "421/421" помечено как 016/актуальное на 28.12.2026, но после 017 это уже не актуальное число; Tech_Sim/Mode/Base/World/Coop дают противоречивый сигнал рядом с AGENTS (442) → уточнить "на 28.12.2026 (016) 421/421; на 29.12.2026 (017) 442/442" → риск низкий → проверка: `dotnet test` (442).
+
+[minor] [AGENTS.md:33] — структура содержит `Radar* (283)` → устаревший счётчик тестов в источнике истины (факт 442 total, Radar017Tests добавлен) → заменить на актуальное описание (например `RadarTests/Radar017Tests (Core radar)`) без жёсткого числа или обновить число → риск низкий, но AGENTS ≤60 строк → проверка: `AGENTS.md:33`, `tests/GlobalWar.Tests/Radar*`.
+
+[minor] [docs/Tech_Sim.md:10] — "Тесты: ... StrategyTests.cs + GlobalWarStateTests.cs/WorldGeneratorTests.cs (191/191)..." историческое число выглядит как текущий факт → читатель думает, что сим покрыт 191 тестом всего → пометить "на 26.12.2026" или убрать число → риск низкий → проверка: `dotnet test --list-tests` / факт 442 total.
+
+[minor] [docs/Next_Prompt_Radar_2026-12-26.md:12] — ссылка `src/GlobalWar.Core/World/RadarModel.cs` не существует (файл отсутствует; радар заменён на `src/GlobalWar.Core/Radar/*` в 007a) → сломанная ссылка в историческом промпте может увести в несуществующий код → пометить "исторический путь, заменён 007a" или обновить путь → риск низкий → проверка: `Test-Path src/GlobalWar.Core/World/RadarModel.cs` = False.
+
+[minor] [docs/Owner_Feedback_2026-12-26.md:34] — упомянуты `iceman-rwr-dead-enemies.md` и `iceman-radar-gui-patch.md` в `specs/010-cleanup-007d/reports/`, но таких файлов нет (есть `iceman-radar-deferred.md`, `iceman-warmap.md` и др.) → сломанные имена отчётов → уточнить имена или пометить как устные/переименованные (primary-source doc, менять осторожно) → риск правки средний (первичный источник владельца) → проверка: `Get-ChildItem specs/010-cleanup-007d/reports`.
+
+[quickwin] [AGENTS.md:14] — строка 14 это один гигантский абзац (~20k+ символов истории) при лимите "Держать ≤60 строк" → источник истины тяжело читать/поддерживать, риск пропустить актуальный факт → вынести историю в `specs/*/audit.md` или `docs/plans/roadmap.md`, оставить в AGENTS только текущее состояние + ссылки → риск средний (можно потерять контекст) → проверка: `AGENTS.md` length 32742 chars / 60 lines.
+
+Проверено, находок нет (по факту): запрещённые символы `·`/`—`/эмодзи в `mod/strings/ru.rules` и `mod/strings/en.rules` не найдены; паритет ключей ru/en (222/220) и дубли только исторические `FactionNeutral`/`UnitKm`; markdown-ссылки `[...](...)` в docs/specs/README/AGENTS на битые пути не найдено; `dotnet test -c Release` 442/442; `SimHarness --quick --determinism` ok; статических мутабельных полей/`Thread.Sleep`/`DateTime.Now` в тестах не найдено; пустых `[Fact]` без Assert не найдено (эвристика + выборочная проверка). Не проверял: полный `build.ps1`, реальную игру, MP 2 ПК, содержательную корректность всех числовых формул в Tech_* (только счётчики/ссылки/противоречия).

@@ -972,7 +972,10 @@ public class RadarTests
     [Fact]
     public void Step_Migration_UpdatesIdentityAndLabelsBeforeClassification()
     {
-        var sys = new RadarSystem(new RadarTuning());
+        // 018 (F35): the 017 model is preserved through migration: an unclassified contact stays
+        // Unknown with no name/class/counters; labels appear only after ClassifySeconds.
+        var t = new RadarTuning { SphereClarity = 1f };
+        var sys = new RadarSystem(t);
         var obs = new RadarObserver { Key = "p", FactionId = 0, BestShipKey = "own" };
         var own = Ship("own", 0, 0f, 0f, 1, RadarMode.Sphere, 0f, 0.57f, own: true);
         var far = Ship("fleet:1", 1, 10_000f, 0f, 1, RadarMode.Sphere, 0f, 0.8f, kind: RadarTargetKind.Fleet, recordKey: "r1", name: "Old Fleet");
@@ -988,6 +991,12 @@ public class RadarTests
         Assert.False(obs.Contacts.ContainsKey("fleet:1"));
         Assert.True(obs.Contacts.TryGetValue("ship:77", out RadarContact? moved));
         Assert.Equal(RadarTargetKind.Ship, moved!.Kind);
+        Assert.False(moved.Classified);
+        Assert.Equal(RadarIdentity.Unknown, moved.Identity);
+        Assert.Equal("", moved.Name);
+        Assert.Equal("", moved.ClassLabel);
+        Run(sys, obs, entities, ref time, 0.5f, 13.0);
+        Assert.True(moved.Classified);
         Assert.Equal(RadarGeometry.IdentityFor(0, 2), moved.Identity);
         Assert.Equal("New Ship", moved.Name);
         Assert.True(obs.Contacts.ContainsKey("ship:77"));

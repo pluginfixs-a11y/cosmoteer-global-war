@@ -1,0 +1,15 @@
+# Goldfish plan review (EXECUTABILITY), 29.12.2026
+
+[major] plan.md:23 — тест `RadarHotkeyValidator` в `GlobalWarConfigTests` не может проверить сам `RadarHotkey.IsValid`/`TryCreate`: они `internal` в `CosmoteerGlobalWar` и зависят от `Cosmoteer.Input`/`Halfling.Input`, а `GlobalWar.Tests.csproj:15-22` линкует только Core и 4 файла без игровых DLL; подстановка ламбды в хук проверит лишь `ValidateAll`, оставив фикс F18/F23 непокрытым → вынести чистый синтаксис в game-free файл из `<Compile Include>` (например `BoostConfig.cs`) и вызвать его из `RadarHotkey` и теста.
+[minor] plan.md:38 — метода `ResolveObserver` в `RadarRuntime.cs` нет: выбор наблюдателя и сбор `_selectedShipKeys` встроены в `Step` (`:749-769`, `:920-966`) → указать `Step` или сначала выделить `ResolveObserver`.
+[minor] plan.md:51 — `double.IsFinite` на `--seed` (`ulong`) и `--records` (`int`) после неявного приведения всегда `true`, а `--bucket-minutes` (Program.cs:51) не упомянут → заменить на `TryParse` + проверку диапазона для всех числовых опций.
+[minor] plan.md:53 — в `Tech_Radar.md` нет ссылки `RadarRuntime.cs:700`: актуальна `RadarRuntime.cs:631` (строка 152), `:700` это целевая строка кода `e.IsObserverOwn = false` → сформулировать «заменить `RadarRuntime.cs:631` на `:700`».
+[minor] plan.md:53 — «строки ru/en 222/220» противоречит факту: оба файла имеют 222 ключа (`StringsParityTests` требует паритета), новых ключей план не добавляет → указать 222/222 или пересчитать после правок.
+[minor] plan.md:53 — раздел §14 в `docs/Tech_Mode.md` отсутствует (последний §13, строка 128) → «§5 live-настройки + обновить §13» либо явно создать §14.
+[minor] plan.md:31-36,43 — не заданы имена/настройки тестов для `c.Illuminated`/`not_lit`, микро-отката при Sphere, `SweepDegreesAt` и `StationCaptureHealth_HighThreshold_NoInstantRecapture` (нужно `state.Tuning.StationCaptureHealth = 0.8f` до `StrategySim.Tick`; старый `Step_Migration_UpdatesIdentityAndLabelsBeforeClassification` в `RadarTests.cs:973` проверяет identity до классификации) → дописать имена, файл и setup.
+[minor] plan.md:20 — «отклоняет PositiveInfinity/NaN в ключевых полях» не покрывает все double/float-поля `BoostTuning`/`RadarTuning`, из-за чего blocker F21/F22 может остаться частичным → проверять все числовые свойства перебором (рефлексия/список).
+[nit] plan.md:53 — `AGENTS.md` уже ровно 60 строк: добавление итога 018 потребует удалить/объединить существующую строку, иначе нарушится лимит ≤60.
+[nit] plan.md:57 — «хэш должен остаться 2741607726d7038b, если изменения не задели стратегию»: Ш6 меняет `WarState`/`StrategicAI`/`StrategySim`, т.е. стратегию задели → заранее допустить новый хэш с причиной и обновлением чисел в доках (как в `:69`).
+
+Не покрыто xUnit (план опирается на смоук): Ш2/Ш3/Ш5/Ш7/Ш8 (мод-GUI/PowerShell), в том числе `FillSelectedShipKeys`, `DrawWorldBoundaryArc`, очистка `$out`, валидация аргументов SimHarness.
+Проверено чтением всех файлов Ш1-Ш9, их вызовов и тестовых проектов; сборка/тесты не запускались (пишут bin/obj в рабочее дерево).

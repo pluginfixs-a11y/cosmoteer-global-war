@@ -22,6 +22,8 @@ if ($LASTEXITCODE -ne 0) { throw "Core build failed with exit code $LASTEXITCODE
 & dotnet build $harness -c Release --nologo
 if ($LASTEXITCODE -ne 0) { throw "SimHarness build failed with exit code $LASTEXITCODE" }
 
+# 018 (F26): rebuild the output folder from scratch so stale logs/configs/pdb/removed assets never leak in.
+if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
 & dotnet build $proj -c Release -o $out --nologo
 if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 

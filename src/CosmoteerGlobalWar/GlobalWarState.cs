@@ -229,6 +229,7 @@ public static class GlobalWarStateRules
             if (!FactionModel.IsKnown(station.FactionId)) errors.Add("strategy.stations[" + station.Id + "] unknown factionId " + station.FactionId);
             if (!Finite(station.Defense) || station.Defense <= 0f) errors.Add("strategy.stations[" + station.Id + "].defense invalid");
             if (station.DestroyedAtTick < 0) errors.Add("strategy.stations[" + station.Id + "] negative destroyedAtTick");
+            if (station.CaptureImmuneUntilTick < 0) errors.Add("strategy.stations[" + station.Id + "] negative captureImmuneUntilTick");
             if (station.DestroyedAtTick > 0 && station.Health > 0f) errors.Add("strategy.stations[" + station.Id + "] destroyed station has health");
             if (!ValidPosition(station.Position, maxR)) errors.Add("strategy.stations[" + station.Id + "] position outside 0.9R");
             if (station.Inventory == null) errors.Add("strategy.stations[" + station.Id + "].inventory is null");
@@ -498,7 +499,9 @@ public static class GlobalWarStateRules
         if (t.StationRebuildTicks < 0) errors.Add("strategy.tuning.stationRebuildTicks must be >= 0");
         if (!Finite(t.StationRebuildDefenseBonus) || t.StationRebuildDefenseBonus < 0f) errors.Add("strategy.tuning.stationRebuildDefenseBonus invalid");
         if (!Finite(t.MaxStationDefense) || t.MaxStationDefense <= 0f) errors.Add("strategy.tuning.maxStationDefense invalid");
-        if (!Finite(t.StationCaptureHealth) || t.StationCaptureHealth < 0f || t.StationCaptureHealth > 1f) errors.Add("strategy.tuning.stationCaptureHealth invalid");
+        // Review 018: > 0.85 leaves no room above the threshold after a capture (Health clamps to 1.0 and
+        // a single 0.1 siege tick would immediately re-capture); 0.85 keeps a full 0.15 safety margin.
+        if (!Finite(t.StationCaptureHealth) || t.StationCaptureHealth < 0f || t.StationCaptureHealth > 0.85f) errors.Add("strategy.tuning.stationCaptureHealth invalid");
         if (!Finite(t.StationSiegeDamagePerPower) || t.StationSiegeDamagePerPower <= 0f) errors.Add("strategy.tuning.stationSiegeDamagePerPower invalid");
         if (!Finite(t.BattleControlShift) || t.BattleControlShift < 0f || t.BattleControlShift > 100f) errors.Add("strategy.tuning.battleControlShift invalid");
         if (!Finite(t.PlayerBattleAidControlShift) || t.PlayerBattleAidControlShift < 0f || t.PlayerBattleAidControlShift > 100f) errors.Add("strategy.tuning.playerBattleAidControlShift invalid");
@@ -974,6 +977,12 @@ public static class GlobalWarStateCodec
             && (version < CurrentSchemaVersion || state.PlayMode == GlobalWarPlayMode.DevShow))
         {
             state.Profile.Money = 0;
+        }
+        // Review 018: older/manually edited saves may carry StationCaptureHealth in (0.85, 1]; clamp on
+        // load so the new safety cap (capture margin) does not reject a save that used to be valid.
+        if (state.Strategy?.Tuning != null && float.IsFinite(state.Strategy.Tuning.StationCaptureHealth) && state.Strategy.Tuning.StationCaptureHealth > 0.85f)
+        {
+            state.Strategy.Tuning.StationCaptureHealth = 0.85f;
         }
         var errors = GlobalWarStateRules.ValidateState(state);
         if (errors.Count > 0)

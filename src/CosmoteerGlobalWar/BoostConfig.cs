@@ -42,19 +42,75 @@ public sealed class BoostTuning
     public List<string> Validate()
     {
         var errors = new List<string>();
-        if (ChargeSeconds <= 0) errors.Add("Boost.ChargeSeconds must be > 0");
-        if (BaseMultiplier < 1.0) errors.Add("Boost.BaseMultiplier must be >= 1");
-        if (MaxMultiplier < BaseMultiplier) errors.Add("Boost.MaxMultiplier must be >= BaseMultiplier");
-        if (BonusPerSuperEngine < 0) errors.Add("Boost.BonusPerSuperEngine must be >= 0");
-        if (SmallShipMassTonnes <= 0) errors.Add("Boost.SmallShipMassTonnes must be > 0");
-        if (HugeShipMassTonnes <= SmallShipMassTonnes) errors.Add("Boost.HugeShipMassTonnes must be > SmallShipMassTonnes");
-        if (HugeShipSizeScale <= 0 || HugeShipSizeScale > 1) errors.Add("Boost.HugeShipSizeScale must be in (0, 1]");
-        if (ChargeMaxSpeedFactor <= 0 || ChargeMaxSpeedFactor > 1) errors.Add("Boost.ChargeMaxSpeedFactor must be in (0, 1]");
-        if (ActiveTurnRateFactor <= 0 || ActiveTurnRateFactor > 1) errors.Add("Boost.ActiveTurnRateFactor must be in (0, 1]");
-        if (RecoverySeconds <= 0) errors.Add("Boost.RecoverySeconds must be > 0");
-        if (RecoverySmallScale <= 0 || RecoveryHugeScale < RecoverySmallScale) errors.Add("Boost.Recovery*Scale invalid");
+        // 018 (F21): System.Text.Json turns 1e400 into +Infinity without an error and huge finite
+        // values (1e300) produce zero drag/loss factors. Reject non-finite and absurd values here.
+        if (!double.IsFinite(ChargeSeconds) || ChargeSeconds <= 0 || ChargeSeconds > 3600) errors.Add("Boost.ChargeSeconds must be in (0, 3600]");
+        if (!double.IsFinite(BaseMultiplier) || BaseMultiplier < 1.0 || BaseMultiplier > 1000) errors.Add("Boost.BaseMultiplier must be in [1, 1000]");
+        if (!double.IsFinite(MaxMultiplier) || MaxMultiplier < BaseMultiplier || MaxMultiplier > 1000) errors.Add("Boost.MaxMultiplier must be in [BaseMultiplier, 1000]");
+        if (!double.IsFinite(BonusPerSuperEngine) || BonusPerSuperEngine < 0 || BonusPerSuperEngine > 1000) errors.Add("Boost.BonusPerSuperEngine must be in [0, 1000]");
+        if (!double.IsFinite(SmallShipMassTonnes) || SmallShipMassTonnes <= 0 || SmallShipMassTonnes > 1e8) errors.Add("Boost.SmallShipMassTonnes must be in (0, 1e8]");
+        if (!double.IsFinite(HugeShipMassTonnes) || HugeShipMassTonnes <= SmallShipMassTonnes || HugeShipMassTonnes > 1e8) errors.Add("Boost.HugeShipMassTonnes must be in (SmallShipMassTonnes, 1e8]");
+        if (!double.IsFinite(HugeShipSizeScale) || HugeShipSizeScale <= 0 || HugeShipSizeScale > 1) errors.Add("Boost.HugeShipSizeScale must be in (0, 1]");
+        if (!double.IsFinite(ChargeMaxSpeedFactor) || ChargeMaxSpeedFactor <= 0 || ChargeMaxSpeedFactor > 1) errors.Add("Boost.ChargeMaxSpeedFactor must be in (0, 1]");
+        if (!double.IsFinite(ActiveTurnRateFactor) || ActiveTurnRateFactor <= 0 || ActiveTurnRateFactor > 1) errors.Add("Boost.ActiveTurnRateFactor must be in (0, 1]");
+        if (!double.IsFinite(RecoverySeconds) || RecoverySeconds <= 0 || RecoverySeconds > 3600) errors.Add("Boost.RecoverySeconds must be in (0, 3600]");
+        if (!double.IsFinite(RecoverySmallScale) || !double.IsFinite(RecoveryHugeScale) || RecoverySmallScale <= 0 || RecoverySmallScale > 100 || RecoveryHugeScale < RecoverySmallScale || RecoveryHugeScale > 100) errors.Add("Boost.Recovery*Scale invalid");
         if (string.IsNullOrWhiteSpace(Hotkey)) errors.Add("Boost.Hotkey must be a key name such as K");
         return errors;
+    }
+}
+
+/// <summary>
+/// 018 (F18/F23): game-free radar hotkey syntax ("Y", "Shift+O", "Ctrl+O", "Alt+O").
+/// Lives in BoostConfig.cs because that file is linked into the test project (no game DLLs there).
+/// </summary>
+public static class GlobalWarHotkeySyntax
+{
+    public static bool IsModifierName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        return name.Equals("Shift", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Control", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Alt", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Splits a radar hotkey without dropping empty parts: "Shift+", "+O", "O+" and "Shift++O" are
+    /// invalid, and a modifier cannot be the main key ("Shift+Shift", "Ctrl+Alt").
+    /// modifier is "" or "Shift"/"Control"/"Alt".
+    /// </summary>
+    public static bool TryParseRadarHotkey(string? text, out string modifier, out string keyName)
+    {
+        modifier = "";
+        keyName = "";
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string[] parts = text.Split('+', StringSplitOptions.TrimEntries);
+        if (parts.Length == 0 || parts.Length > 2) return false;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (parts[i].Length == 0) return false;
+        }
+        keyName = parts[parts.Length - 1];
+        if (IsModifierName(keyName)) return false;
+        if (parts.Length == 1) return true;
+        string mod = parts[0];
+        if (mod.Equals("Shift", StringComparison.OrdinalIgnoreCase))
+        {
+            modifier = "Shift";
+            return true;
+        }
+        if (mod.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) || mod.Equals("Control", StringComparison.OrdinalIgnoreCase))
+        {
+            modifier = "Control";
+            return true;
+        }
+        if (mod.Equals("Alt", StringComparison.OrdinalIgnoreCase))
+        {
+            modifier = "Alt";
+            return true;
+        }
+        return false;
     }
 }
 
@@ -159,8 +215,16 @@ public static class GlobalWarConfigIO
         {
             config = new GlobalWarConfig { ConfigVersion = CurrentConfigVersion };
             // i4: use the atomic tmp+move path for the first write as well.
-            Save(path, config);
-            log("CONFIG created defaults at " + path);
+            // 018 (F24): a read-only mod directory must not stop the mod from loading; keep defaults in memory.
+            try
+            {
+                Save(path, config);
+                log("CONFIG created defaults at " + path);
+            }
+            catch (Exception ex)
+            {
+                log("CONFIG create save failed: " + ex.GetType().Name + ": " + ex.Message);
+            }
         }
         return config;
     }

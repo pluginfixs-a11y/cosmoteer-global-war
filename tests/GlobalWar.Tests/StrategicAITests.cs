@@ -88,6 +88,62 @@ public class StrategicAITests
     }
 
     [Fact]
+    public void AI_Capitulation_ClearsExistingWinnerHunter()
+    {
+        StrategyState state = NewState();
+        state.War!.CoalitionACapitulated = true;
+        state.War.WinnerFactionId = FactionModel.CoalitionB;
+        state.War.CapitulatedTick = 10;
+        AddStation(state, 2, FactionModel.CoalitionB, new WorldVector2(0f, 0f));
+        FleetRecord hunter = AddFleet(state, 5, FactionModel.CoalitionB, FleetKind.Large, new WorldVector2(50_000f, 0f), 2);
+        hunter.HuntPlayer = true;
+        hunter.State = FleetState.Attack;
+        hunter.TargetPosition = new WorldVector2(300_000f, 200_000f);
+        state.Tick = 300; // next tick 301 -> AI decision tick
+
+        StrategySim.Tick(state, Context());
+
+        Assert.False(hunter.HuntPlayer);
+        Assert.Equal(FleetState.Patrol, hunter.State);
+        Assert.Null(hunter.TargetPosition);
+    }
+
+    [Fact]
+    public void AI_ReputationRestored_ClearsHuntPlayer()
+    {
+        StrategyState state = NewState();
+        // Player faction is CoalitionA (MinimalWorld), no capitulation: hostility only via reputation.
+        // A non-hostile reputation must clear an existing O-10 hunter of that coalition.
+        FleetRecord hunter = AddFleet(state, 1, FactionModel.CoalitionA, FleetKind.Large, new WorldVector2(50_000f, 0f), 0);
+        hunter.HuntPlayer = true;
+        hunter.State = FleetState.Attack;
+        hunter.TargetPosition = new WorldVector2(10_000f, 0f);
+        state.Tick = 300;
+        state.Factions!.Reputation[FactionModel.CoalitionA] = 0;
+
+        StrategySim.Tick(state, Context());
+
+        Assert.False(hunter.HuntPlayer);
+        Assert.Null(hunter.TargetPosition);
+    }
+
+    [Fact]
+    public void AI_StationUnderThreat_IgnoresRetreatingFleet()
+    {
+        StrategyState state = NewState();
+        AddStation(state, 1, FactionModel.CoalitionA, new WorldVector2(0f, 0f));
+        AddStation(state, 2, FactionModel.CoalitionB, new WorldVector2(200_000f, 0f));
+        FleetRecord defender = AddFleet(state, 1, FactionModel.CoalitionA, FleetKind.Large, new WorldVector2(60_000f, 0f), 1);
+        FleetRecord attacker = AddFleet(state, 2, FactionModel.CoalitionB, FleetKind.Medium, new WorldVector2(5_000f, 0f), 2, ships: 2, cls: ShipClass.Medium);
+        attacker.State = FleetState.Retreat;
+
+        StrategySim.Tick(state, Context());
+
+        Assert.NotEqual(FleetState.EnRoute, defender.State);
+        Assert.NotEqual(attacker.Position, defender.TargetPosition ?? defender.Position);
+    }
+
+    [Fact]
     public void AI_AssignsAttackOrders_AndFleetsMoveToEnemyStation()
     {
         StrategyState state = NewState();

@@ -320,6 +320,11 @@ public class Iteration015Tests
         Assert.True(StrategyRuntimeRules.FrameBudgetExceeded(8.0, 8.0, 1));
         Assert.True(StrategyRuntimeRules.IsProtectedFromPrune(true, false, false));
         Assert.False(StrategyRuntimeRules.IsProtectedFromPrune(false, false, false));
+        // 018 (F44): a mixed record in a pending real battle or an active job must not be dematerialized.
+        Assert.True(StrategyRuntimeRules.ShouldDematerializeMixed(isMixed: true, isPending: false, isBusy: false));
+        Assert.False(StrategyRuntimeRules.ShouldDematerializeMixed(isMixed: true, isPending: true, isBusy: false));
+        Assert.False(StrategyRuntimeRules.ShouldDematerializeMixed(isMixed: true, isPending: false, isBusy: true));
+        Assert.False(StrategyRuntimeRules.ShouldDematerializeMixed(isMixed: false, isPending: false, isBusy: false));
         Assert.Equal(1, StrategyRuntimeRules.DecideWinnerOnDoubleWipe(0, 1, 5f, 5f, 2, 1, "F1", "F2"));
         Assert.Equal(0, StrategyRuntimeRules.DecideWinnerOnDoubleWipe(0, 1, 5f, 5f, 1, 1, "F1", "F2"));
         Assert.Equal(1, StrategyRuntimeRules.DecideWinnerOnWipe(0, 1, true, false, 0f, 5f, 2, 0, "F1", "F2"));

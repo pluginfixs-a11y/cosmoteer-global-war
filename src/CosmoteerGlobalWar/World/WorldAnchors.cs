@@ -28,18 +28,18 @@ internal static class WorldAnchors
             foreach (Ship ship in game.Sim.Ships)
             {
                 if (ship == null || !ship.IsLocalPlayerShip) continue;
-                bool alive;
                 try
                 {
-                    alive = !ship.IsDisposed && ship.ExistsInSim(game.Sim);
+                    if (ship.IsDisposed || !ship.ExistsInSim(game.Sim)) continue;
+                    // 018 (F47): the position read can throw on a disposed/partially removed ship;
+                    // keep it in the same guard as the alive check.
+                    Vector2 c = ship.WorldCenter;
+                    result.Add(new WorldVector2(c.X, c.Y));
                 }
                 catch
                 {
-                    alive = false;
+                    // Skip a ship that cannot be read this frame.
                 }
-                if (!alive) continue;
-                Vector2 c = ship.WorldCenter;
-                result.Add(new WorldVector2(c.X, c.Y));
             }
         }
         if (result.Count == 0)
@@ -63,19 +63,17 @@ internal static class WorldAnchors
             foreach (Ship ship in game.Sim.Ships)
             {
                 if (ship == null || !ship.IsLocalPlayerShip) continue;
-                bool alive;
                 try
                 {
-                    alive = !ship.IsDisposed && ship.ExistsInSim(game.Sim);
+                    if (ship.IsDisposed || !ship.ExistsInSim(game.Sim)) continue;
+                    Vector2 c = ship.WorldCenter;
+                    anchors.Add(c);
+                    localShips.Add(c);
                 }
                 catch
                 {
-                    alive = false;
+                    // Skip a ship that cannot be read this frame.
                 }
-                if (!alive) continue;
-                Vector2 c = ship.WorldCenter;
-                anchors.Add(c);
-                localShips.Add(c);
             }
         }
         if (anchors.Count == 0)

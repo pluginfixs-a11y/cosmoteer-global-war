@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using GlobalWar;
 using Xunit;
 
@@ -334,6 +335,141 @@ public class GlobalWarConfigTests
         finally
         {
             Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BoostAndRadarValidate_RejectNonFiniteEveryNumericField()
+    {
+        // 018 (F21/F22): every double/float knob must reject NaN and Infinity, not just key fields.
+        var boost = new BoostTuning();
+        var boostChecked = 0;
+        foreach (PropertyInfo prop in typeof(BoostTuning).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!prop.CanWrite) continue;
+            if (prop.PropertyType != typeof(double) && prop.PropertyType != typeof(float)) continue;
+            object original = prop.GetValue(boost)!;
+            foreach (double bad in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            {
+                prop.SetValue(boost, prop.PropertyType == typeof(float) ? (object)(float)bad : bad);
+                Assert.NotEmpty(boost.Validate());
+            }
+            prop.SetValue(boost, original);
+            boostChecked++;
+        }
+        Assert.True(boostChecked >= 11, "boostChecked=" + boostChecked);
+        Assert.Empty(boost.Validate());
+
+        var radar = new GlobalWar.Core.Radar.RadarTuning();
+        var radarChecked = 0;
+        foreach (PropertyInfo prop in typeof(GlobalWar.Core.Radar.RadarTuning).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!prop.CanWrite || prop.PropertyType != typeof(float)) continue;
+            object original = prop.GetValue(radar)!;
+            foreach (float bad in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+            {
+                prop.SetValue(radar, bad);
+                Assert.NotEmpty(radar.Validate());
+            }
+            prop.SetValue(radar, original);
+            radarChecked++;
+        }
+        Assert.True(radarChecked >= 50, "radarChecked=" + radarChecked);
+        var intChecked = 0;
+        foreach (PropertyInfo prop in typeof(GlobalWar.Core.Radar.RadarTuning).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!prop.CanWrite || prop.PropertyType != typeof(int)) continue;
+            object original = prop.GetValue(radar)!;
+            foreach (int bad in new[] { int.MinValue, 0 })
+            {
+                prop.SetValue(radar, bad);
+                Assert.NotEmpty(radar.Validate());
+            }
+            prop.SetValue(radar, original);
+            intChecked++;
+        }
+        Assert.True(intChecked >= 2, "intChecked=" + intChecked);
+        Assert.Empty(radar.Validate());
+    }
+
+    [Fact]
+    public void Load_RejectsOneE400AndHugeFiniteValues()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string path = Path.Combine(dir, "globalwar.json");
+            // System.Text.Json parses 1e400 as +Infinity without error; validation must reject it.
+            File.WriteAllText(path, "{\"ConfigVersion\":2,\"Boost\":{\"ChargeSeconds\":1e400}}");
+            Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
+            File.WriteAllText(path, "{\"ConfigVersion\":2,\"Boost\":{\"Hotkey\":\"K\"},\"Radar\":{\"ConeRangeFactor\":1e400}}");
+            Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
+            // Huge finite multipliers previously produced zero drag/loss factors.
+            File.WriteAllText(path, "{\"ConfigVersion\":2,\"Boost\":{\"BaseMultiplier\":1e300,\"MaxMultiplier\":1e300}}");
+            Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
+            Assert.NotEmpty(GlobalWarConfigIO.ValidateAll(new GlobalWarConfig
+            {
+                Boost = new BoostTuning { ChargeSeconds = double.PositiveInfinity }
+            }));
+            // Review 018: huge finite radar values overflow downstream range math into Infinity.
+            File.WriteAllText(path, "{\"ConfigVersion\":2,\"Radar\":{\"ConeRangeFactor\":1e35}}");
+            Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
+            File.WriteAllText(path, "{\"ConfigVersion\":2,\"Radar\":{\"TickIntervalSeconds\":1e9}}");
+            Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
+            Assert.NotEmpty(GlobalWarConfigIO.ValidateAll(new GlobalWarConfig
+            {
+                Radar = new GlobalWar.Core.Radar.RadarTuning { ConeRangeFactor = 1e35f }
+            }));
+            Assert.NotEmpty(GlobalWarConfigIO.ValidateAll(new GlobalWarConfig
+            {
+                Radar = new GlobalWar.Core.Radar.RadarTuning { SignalSmall = 1e10f }
+            }));
+            Assert.NotEmpty(GlobalWarConfigIO.ValidateAll(new GlobalWarConfig
+            {
+                Radar = new GlobalWar.Core.Radar.RadarTuning { CabinClarity = 1e30f }
+            }));
+            Assert.Empty(new GlobalWar.Core.Radar.RadarTuning().Validate());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RadarHotkeySyntax_RejectsEmptyPartsAndModifierAsMain()
+    {
+        foreach (string bad in new[] { "Shift+", "+O", "O+", "Shift++O", "Shift+Shift", "Ctrl+Alt", "Shift", "Control", "Alt", "+", "alt+Y+Z" })
+        {
+            Assert.False(GlobalWarHotkeySyntax.TryParseRadarHotkey(bad, out _, out _), "should reject '" + bad + "'");
+        }
+        Assert.True(GlobalWarHotkeySyntax.TryParseRadarHotkey("Y", out string mod, out string key));
+        Assert.Equal("", mod);
+        Assert.Equal("Y", key);
+        Assert.True(GlobalWarHotkeySyntax.TryParseRadarHotkey("Shift+O", out mod, out key));
+        Assert.Equal("Shift", mod);
+        Assert.Equal("O", key);
+        Assert.True(GlobalWarHotkeySyntax.TryParseRadarHotkey("Ctrl+o", out mod, out key));
+        Assert.Equal("Control", mod);
+        Assert.Equal("o", key);
+        Assert.True(GlobalWarHotkeySyntax.TryParseRadarHotkey("Alt+F5", out mod, out key));
+        Assert.Equal("Alt", mod);
+        Assert.Equal("F5", key);
+    }
+
+    [Fact]
+    public void ValidateAll_ReportsInvalidRadarLockHotkey()
+    {
+        var badLock = new GlobalWarConfig();
+        badLock.Radar.LockHotkey = "NOTAKEY";
+        GlobalWarConfigIO.RadarHotkeyValidator = s => !string.Equals(s, "NOTAKEY", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            Assert.Contains(GlobalWarConfigIO.ValidateAll(badLock), e => e.Contains("Radar.LockHotkey"));
+        }
+        finally
+        {
+            GlobalWarConfigIO.RadarHotkeyValidator = null;
         }
     }
 }

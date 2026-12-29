@@ -224,6 +224,47 @@ public class TerritoryTests
     }
 
     [Fact]
+    public void StationCaptureHealth_HighThreshold_NoInstantRecapture()
+    {
+        StrategyState state = NewState();
+        state.Tuning!.StationCaptureHealth = 0.8f;
+        WorldModel world = MinimalWorld();
+        var targetPos = new WorldVector2(100_000f, 0f);
+        AddSector(state, targetPos, 1, 0f, 100f);
+        AddStation(state, 1, 0, new WorldVector2(0f, 0f));
+        StationRecord target = AddStation(state, 10, 1, targetPos);
+        AddStation(state, 2, 1, new WorldVector2(200_000f, 0f));
+        FleetRecord attacker = AddFleet(state, 1, 0, FleetKind.Large, targetPos, 1, ships: 5);
+        AddFleet(state, 5, 1, FleetKind.Large, new WorldVector2(0f, 300_000f), 10, ships: 1);
+
+        // 50 power * 0.002 / defense 1 = 0.1 per tick; with threshold 0.8 capture happens on tick 2.
+        for (int i = 0; i < 10 && target.FactionId == 1; i++)
+        {
+            StrategySim.Tick(state, Context());
+        }
+        Assert.Equal(0, target.FactionId);
+        // Recheck 018 (F42): capture restores full health and starts a capture-immunity window.
+        Assert.Equal(1f, target.Health);
+        Assert.True(target.CaptureImmuneUntilTick > state.Tick);
+        // A fresh full Large fleet (12 ships, ~0.25 damage per tick) adjacent to the captured station
+        // must not instantly re-capture it on the next tick while the immunity window is active.
+        state.Fleets.Remove(attacker);
+        FleetRecord reattacker = AddFleet(state, 6, 1, FleetKind.Large, targetPos, 2, ships: 12);
+        reattacker.State = FleetState.Attack;
+        reattacker.TargetStationId = target.Id;
+        StrategySim.Tick(state, Context());
+        Assert.Equal(0, target.FactionId);
+        Assert.True(target.Health > 0.7f, "health=" + target.Health);
+        // Once the immunity window expires the sieging fleet captures the undefended station.
+        target.CaptureImmuneUntilTick = state.Tick - 1;
+        target.Health = 0.1f;
+        StrategySim.Tick(state, Context());
+        Assert.Equal(1, target.FactionId);
+        Assert.NotNull(reattacker);
+        Assert.NotNull(attacker);
+    }
+
+    [Fact]
     public void Territory_StationSiege_CapturedByCoalition()
     {
         StrategyState state = NewState();
@@ -262,7 +303,9 @@ public class TerritoryTests
         StrategySim.Tick(state, Context());
         Assert.Equal(7, state.Tick);
         Assert.Equal(0, station10.FactionId);
-        Assert.Equal(0.5f, station10.Health, 3);
+        // Recheck 018 (F42): capture restores full health and starts a capture-immunity window.
+        Assert.Equal(1f, station10.Health, 3);
+        Assert.Equal(state.Tick + StrategySim.StationCaptureImmunityTicks, station10.CaptureImmuneUntilTick);
         Assert.Equal(0, station10.DestroyedAtTick);
         Assert.Contains(state.Events, e => e.Kind == StrategyEventKind.StationCaptured && e.FactionA == 0 && e.FactionB == 1);
         Assert.Contains(state.War.News, n => n.Kind == WarNewsKind.StationCaptured && n.FactionA == 0 && n.FactionB == 1);

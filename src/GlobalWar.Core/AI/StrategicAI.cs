@@ -42,6 +42,28 @@ public static class StrategicAI
         {
             return;
         }
+        // 018 (F05): hostility to the player is evaluated every decision tick, not only when a new hunt
+        // is dispatched: after capitulation (O-8) or a restored reputation existing hunters stand down.
+        WarState war = state.War ??= new WarState();
+        war.Stats ??= new WarStats();
+        bool hostileToPlayer = WarSystem.IsHostile(state, factionId, ctx.World.PlayerFactionId)
+            || (ctx.World.PlayerFactionId == factionId
+                && FactionModel.GetReputation(state.Factions ?? new FactionState(), factionId) <= FactionModel.HostileThreshold);
+        if (!hostileToPlayer)
+        {
+            for (int i = 0; i < state.Fleets.Count; i++)
+            {
+                FleetRecord fleet = state.Fleets[i];
+                if (fleet.FactionId == factionId && fleet.HuntPlayer)
+                {
+                    fleet.HuntPlayer = false;
+                    fleet.State = FleetState.Patrol;
+                    fleet.TargetPosition = null;
+                    fleet.TargetStationId = 0;
+                    fleet.LastOrderTick = 0;
+                }
+            }
+        }
         int enemyFaction = factionId == FactionModel.CoalitionA ? FactionModel.CoalitionB : FactionModel.CoalitionA;
         var ownStations = new List<StationRecord>();
         var enemyStations = new List<StationRecord>();
@@ -153,11 +175,6 @@ public static class StrategicAI
                     strongestIndex = i;
                 }
             }
-            WarState war = state.War ??= new WarState();
-            war.Stats ??= new WarStats();
-            bool hostileToPlayer = WarSystem.IsHostile(state, factionId, ctx.World.PlayerFactionId)
-                || (ctx.World.PlayerFactionId == factionId
-                    && FactionModel.GetReputation(state.Factions ?? new FactionState(), factionId) <= FactionModel.HostileThreshold);
             // Cooldown is shared between coalitions, but both coalitions may react in the same decision tick.
             bool cooldownReady = war.LastPlayerThreatTick == 0
                 || tick == war.LastPlayerThreatTick
@@ -191,7 +208,7 @@ public static class StrategicAI
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
-            if (fleet.Ships.Count == 0 || fleet.FactionId == factionId)
+            if (fleet.Ships.Count == 0 || fleet.FactionId == factionId || fleet.State == FleetState.Retreat)
             {
                 continue;
             }

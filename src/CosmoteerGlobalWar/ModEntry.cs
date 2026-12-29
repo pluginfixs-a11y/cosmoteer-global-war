@@ -77,10 +77,11 @@ public static class ModEntry
 
     internal static void LogOnce(string message)
     {
-        if (LoggedOnce.Add(message))
-        {
-            Log(message);
-        }
+        // 018 (F65): dynamic messages (ship ids, exception texts) must not grow the set without bound.
+        if (LoggedOnce.Contains(message)) return;
+        if (LoggedOnce.Count >= 4096) return;
+        LoggedOnce.Add(message);
+        Log(message);
     }
 
     internal static void ApplyLiveConfig(GlobalWarConfig config)

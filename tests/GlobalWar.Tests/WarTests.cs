@@ -150,7 +150,8 @@ public class WarTests
         StrategySim.Tick(state, Context());
 
         Assert.True(state.War.CoalitionACapitulated);
-        Assert.Equal(FactionModel.Pirates, stationA.FactionId);
+        // 018 (F41): station 1 is the home of the pinned fleet, it stays CoalitionA for resupply (O-8).
+        Assert.Equal(FactionModel.CoalitionA, stationA.FactionId);
         Assert.Equal(FactionModel.CoalitionA, pinned.FactionId);
         Assert.Equal(FactionModel.CoalitionA, pinned.Ships[0].FactionId);
         // War orders are dropped even for pinned loser fleets (no post-capitulation hunting/siege).
@@ -160,6 +161,52 @@ public class WarTests
         Assert.Null(pinned.TargetPosition);
         Assert.Equal(FactionModel.Pirates, unpinned.FactionId);
         Assert.Equal(FactionModel.Pirates, unpinned.Ships[0].FactionId);
+    }
+
+    [Fact]
+    public void War_Capitulation_PinnedFleet_HomeStationKept_OtherStationsConverted()
+    {
+        StrategyState state = NewState(2, 8);
+        state.Tuning.CapitulationHoldTicks = 1;
+        state.Tuning.MinCapitulationTick = 0;
+        StationRecord home = AddStation(state, 1, 0, new WorldVector2(0f, 0f));
+        AddStation(state, 2, 1, new WorldVector2(200_000f, 0f));
+        StationRecord otherA = AddStation(state, 3, 0, new WorldVector2(50_000f, 0f));
+        FleetRecord pinned = AddFleet(state, 1, 0, FleetKind.Large, new WorldVector2(1_000f, 0f), 1, pinned: true);
+        pinned.Ships[0].Supplies = 40f;
+
+        StrategySim.Tick(state, Context());
+
+        Assert.True(state.War.CoalitionACapitulated);
+        Assert.Equal(FactionModel.CoalitionA, home.FactionId);
+        Assert.Equal(FactionModel.Pirates, otherA.FactionId);
+        Assert.Equal(FactionModel.CoalitionA, pinned.FactionId);
+        // The pinned fleet still docks at its kept home station instead of draining supplies.
+        Assert.True(pinned.Ships[0].Supplies > 40f, "supplies=" + pinned.Ships[0].Supplies);
+    }
+
+    [Fact]
+    public void War_Capitulation_ClearsWinnerHunter()
+    {
+        StrategyState state = NewState(2, 8);
+        state.Tuning.CapitulationHoldTicks = 1;
+        state.Tuning.MinCapitulationTick = 0;
+        AddStation(state, 1, 0, new WorldVector2(0f, 0f));
+        AddStation(state, 2, 1, new WorldVector2(200_000f, 0f));
+        FleetRecord winnerHunter = AddFleet(state, 2, 1, FleetKind.Large, new WorldVector2(220_000f, 0f), 2);
+        winnerHunter.HuntPlayer = true;
+        winnerHunter.State = FleetState.Attack;
+        winnerHunter.TargetPosition = new WorldVector2(300_000f, 0f);
+
+        WarSystem.Tick(state, MinimalWorld(), 10);
+
+        Assert.True(state.War.CoalitionACapitulated);
+        Assert.Equal(1, state.War.WinnerFactionId);
+        Assert.False(winnerHunter.HuntPlayer);
+        Assert.Equal(FleetState.Patrol, winnerHunter.State);
+        Assert.Null(winnerHunter.TargetPosition);
+        Assert.Equal(0, winnerHunter.TargetStationId);
+        Assert.Equal(0, winnerHunter.LastOrderTick);
     }
 
     [Fact]

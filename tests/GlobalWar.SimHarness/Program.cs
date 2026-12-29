@@ -26,30 +26,69 @@ internal static class Program
         double bucketMinutes = 5.0;
         bool determinism = false;
         bool stage7Loop = false;
+        // 018 (F32): every value flag is bounds/format/finite checked; never throw IndexOutOfRange/FormatException.
+        static bool HasValue(string[] a, int index) => index + 1 < a.Length;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--hours":
-                    hours = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                    // Review 018: upper cap too: hours*3600 allocates a double[] of tick timings (1000 h ~ 29 MB).
+                    if (!HasValue(args, i) || !double.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedHours) || !double.IsFinite(parsedHours) || parsedHours <= 0 || parsedHours > 1000)
+                    {
+                        Console.Error.WriteLine("Invalid --hours value");
+                        return 2;
+                    }
+                    hours = parsedHours;
+                    i++;
                     break;
                 case "--quick":
                     hours = 0.5;
                     break;
                 case "--seed":
-                    seed = ulong.Parse(args[++i], CultureInfo.InvariantCulture);
+                    if (!HasValue(args, i) || !ulong.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedSeed))
+                    {
+                        Console.Error.WriteLine("Invalid --seed value");
+                        return 2;
+                    }
+                    seed = parsedSeed;
+                    i++;
                     break;
                 case "--radius":
-                    radius = float.Parse(args[++i], CultureInfo.InvariantCulture);
+                    if (!HasValue(args, i) || !float.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedRadius) || !float.IsFinite(parsedRadius) || parsedRadius <= 0f || parsedRadius > 10_000_000f)
+                    {
+                        Console.Error.WriteLine("Invalid --radius value");
+                        return 2;
+                    }
+                    radius = parsedRadius;
+                    i++;
                     break;
                 case "--report":
-                    reportPath = args[++i];
+                    if (!HasValue(args, i) || string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        Console.Error.WriteLine("Invalid --report value");
+                        return 2;
+                    }
+                    reportPath = args[i + 1];
+                    i++;
                     break;
                 case "--records":
-                    recordsLimit = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                    if (!HasValue(args, i) || !int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedRecords) || parsedRecords < 0 || parsedRecords > 10_000_000)
+                    {
+                        Console.Error.WriteLine("Invalid --records value");
+                        return 2;
+                    }
+                    recordsLimit = parsedRecords;
+                    i++;
                     break;
                 case "--bucket-minutes":
-                    bucketMinutes = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                    if (!HasValue(args, i) || !double.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedBucket) || !double.IsFinite(parsedBucket) || parsedBucket <= 0 || parsedBucket > 1_000_000)
+                    {
+                        Console.Error.WriteLine("Invalid --bucket-minutes value");
+                        return 2;
+                    }
+                    bucketMinutes = parsedBucket;
+                    i++;
                     break;
                 case "--determinism":
                     determinism = true;
@@ -62,9 +101,15 @@ internal static class Program
                     return 2;
             }
         }
-        if (hours <= 0 || recordsLimit < 0)
+        if (!double.IsFinite(hours) || hours <= 0)
         {
             Console.Error.WriteLine("Invalid --hours or --records");
+            return 2;
+        }
+        // Review/recheck 018: reject a duration that rounds to 0 ticks instead of running an empty sim.
+        if ((long)Math.Round(hours * 3600.0) <= 0)
+        {
+            Console.Error.WriteLine("Invalid --hours value (rounds to 0 ticks)");
             return 2;
         }
         if (stage7Loop)

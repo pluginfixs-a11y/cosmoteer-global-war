@@ -624,7 +624,10 @@ internal static class RadarGui
                 {
                     RadarContact c = contacts[i];
                     bool selected = runtime.SelectedContactKey == c.TargetKey;
-                    float baseAlpha = MathF.Max(0.75f, RadarView.ContactAlpha(c, tuning)) * fade;
+                    // 018 (F02): BearingOnly arcs must fade with ContactAlpha while a track degrades;
+                    // the 0.75 floor was inherited from dots and made decaying arcs brighter than fresh ones.
+                    float alphaFloor = RadarView.IsEdgeOnly(c) ? 0.12f : 0.75f;
+                    float baseAlpha = MathF.Max(alphaFloor, RadarView.ContactAlpha(c, tuning)) * fade;
                     Color color = ColorForContact(c, baseAlpha);
                     if (RadarView.IsEdgeOnly(c))
                     {
@@ -1218,7 +1221,17 @@ internal static class RadarGui
         {
             float a = (bearingDeg - halfSpanDeg + (2f * halfSpanDeg) * i / steps) * (MathF.PI / 180f);
             WorldVector2 world = new WorldVector2(center.X + MathF.Cos(a) * rangeMeters, center.Y + MathF.Sin(a) * rangeMeters);
-            if (!TryWorldToUi(game, world.X, world.Y, out Vector2 ui)) continue;
+            if (!TryWorldToUi(game, world.X, world.Y, out Vector2 ui))
+            {
+                hasPrev = false;
+                continue;
+            }
+            // 018 (F03): never connect a segment across a clipped point or draw outside the view rect.
+            if (ui.X < viewRect.Left || ui.X > viewRect.Right || ui.Y < viewRect.Top || ui.Y > viewRect.Bottom)
+            {
+                hasPrev = false;
+                continue;
+            }
             if (hasPrev)
             {
                 DrawLineImmediate(gfx, prev, ui, thickness, color);
@@ -1436,7 +1449,7 @@ internal static class RadarGui
         {
             // Tracked before the first snapshot: fall back to the polar values from own ship.
             float rad = contact.BearingDegrees * (MathF.PI / 180f);
-            float range = contact.RangeMeters > 1f && !float.IsNaN(contact.RangeMeters) ? contact.RangeMeters : RadarView.DisplayRangeMeters(observer, tuning);
+            float range = contact.RangeMeters > 1f && float.IsFinite(contact.RangeMeters) ? contact.RangeMeters : RadarView.DisplayRangeMeters(observer, tuning);
             wx = ownWorld.X + MathF.Cos(rad) * range;
             wy = ownWorld.Y + MathF.Sin(rad) * range;
         }

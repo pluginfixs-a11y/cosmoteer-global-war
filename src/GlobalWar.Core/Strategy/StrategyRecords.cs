@@ -110,6 +110,8 @@ public sealed class StationRecord
     public float Defense { get; set; } = StrategyTuning.DefaultStationDefense;
     /// <summary>Tick the station was destroyed (0 = alive); rebuilt after StrategyTuning.StationRebuildTicks.</summary>
     public long DestroyedAtTick { get; set; }
+    /// <summary>018 (recheck F42): a freshly captured station cannot be captured again before this tick.</summary>
+    public long CaptureImmuneUntilTick { get; set; }
 }
 
 public sealed class FleetRecord
@@ -296,7 +298,8 @@ public sealed class StrategyState
                     Inventory = s.Inventory == null ? new SortedDictionary<string, float>(System.StringComparer.Ordinal) : new SortedDictionary<string, float>(s.Inventory, System.StringComparer.Ordinal),
                     LastProductionTick = s.LastProductionTick,
                     Defense = s.Defense,
-                    DestroyedAtTick = s.DestroyedAtTick
+                    DestroyedAtTick = s.DestroyedAtTick,
+                    CaptureImmuneUntilTick = s.CaptureImmuneUntilTick
                 });
             }
         }

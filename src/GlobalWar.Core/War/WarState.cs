@@ -300,6 +300,20 @@ public static class WarSystem
         // O-8: the losing side stops fighting; its remnants become pirates (neutral/raider status),
         // the winner and the player's world remain as a sandbox, no new war starts.
         ConvertToPirates(state, loserFaction);
+        // 018 (F05): remove existing O-10 hunters of the winner: the war is over, they must not keep
+        // chasing the player until they happen to reach the stale target point.
+        for (int i = 0; i < state.Fleets.Count; i++)
+        {
+            FleetRecord hunter = state.Fleets[i];
+            if (hunter.FactionId == winnerFaction && hunter.HuntPlayer)
+            {
+                hunter.HuntPlayer = false;
+                hunter.State = FleetState.Patrol;
+                hunter.TargetPosition = null;
+                hunter.TargetStationId = 0;
+                hunter.LastOrderTick = 0;
+            }
+        }
         string summary = "capitulation loser=" + loserFaction + " winner=" + winnerFaction + " tick=" + tick;
         StrategySim.AddEventAt(state, tick, StrategyEventKind.Capitulation, loserFaction, winnerFaction, new WorldVector2(0f, 0f), summary);
         AddNewsAt(state, tick, WarNewsKind.Capitulation, loserFaction, winnerFaction, new WorldVector2(0f, 0f), summary);
@@ -307,11 +321,24 @@ public static class WarSystem
 
     private static void ConvertToPirates(StrategyState state, int loserFaction)
     {
+        // 018 (F41): pinned (materialized) fleets keep their faction under O-8 and still need their
+        // home station for resupply; converting that station to pirates made the home invalid and
+        // drained the pinned fleet (e.g. the player's adopted ships) to zero supplies.
+        var pinnedHomes = new HashSet<int>();
+        for (int i = 0; i < state.Fleets.Count; i++)
+        {
+            FleetRecord f = state.Fleets[i];
+            if (f.FactionId == loserFaction && f.HomeStationId != 0 && StrategySim.IsPinned(f.Ships))
+            {
+                pinnedHomes.Add(f.HomeStationId);
+            }
+        }
         for (int i = 0; i < state.Stations.Count; i++)
         {
-            if (state.Stations[i].FactionId == loserFaction)
+            StationRecord station = state.Stations[i];
+            if (station.FactionId == loserFaction && !pinnedHomes.Contains(station.Id))
             {
-                state.Stations[i].FactionId = FactionModel.Pirates;
+                station.FactionId = FactionModel.Pirates;
             }
         }
         for (int i = 0; i < state.Fleets.Count; i++)

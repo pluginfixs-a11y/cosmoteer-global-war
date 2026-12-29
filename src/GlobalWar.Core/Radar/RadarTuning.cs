@@ -128,44 +128,70 @@ public sealed class RadarTuning
     public List<string> Validate()
     {
         var errors = new List<string>();
-        if (ConeRangeFactor <= 0 || HemisphereRangeFactor <= 0 || SphereRangeFactor <= 0) errors.Add("Radar mode range factors must be > 0");
-        if (ConeClarity <= 0 || HemisphereClarity <= 0 || SphereClarity <= 0) errors.Add("Radar mode clarity factors must be > 0");
-        if (MinConeRangeMeters < 0) errors.Add("Radar.MinConeRangeMeters must be >= 0");
+        // 018 (F22): System.Text.Json parses 1e400 as +Infinity and in-memory NaN is possible too;
+        // every float field must be finite or the radar gets infinite range / NaN bearings / Clone crashes.
+        static bool Bad(float v) => !float.IsFinite(v);
+        if (Bad(ConeRangeFactor) || Bad(HemisphereRangeFactor) || Bad(SphereRangeFactor) || ConeRangeFactor <= 0 || HemisphereRangeFactor <= 0 || SphereRangeFactor <= 0) errors.Add("Radar mode range factors must be finite and > 0");
+        if (Bad(ConeClarity) || Bad(HemisphereClarity) || Bad(SphereClarity) || ConeClarity <= 0 || HemisphereClarity <= 0 || SphereClarity <= 0) errors.Add("Radar mode clarity factors must be finite and > 0");
+        if (Bad(MinConeRangeMeters) || MinConeRangeMeters < 0) errors.Add("Radar.MinConeRangeMeters must be finite and >= 0");
         if (StrongRadarBlocks < 1) errors.Add("Radar.StrongRadarBlocks must be >= 1");
-        if (CabinRangeMeters <= 0 || StationRangeMeters <= 0 || TowerRangeMeters <= 0) errors.Add("Radar platform ranges must be > 0");
-        if (NebulaRangeCapMeters <= 0 || StrongNebulaRangeCapMeters < NebulaRangeCapMeters) errors.Add("Radar nebula range caps invalid");
-        if (NebulaClarityFactor <= 0 || NebulaClarityFactor > 1) errors.Add("Radar.NebulaClarityFactor must be in (0, 1]");
-        if (SignalSmall <= 0 || SignalMedium <= 0 || SignalLarge <= 0 || SignalTransport <= 0 || SignalEscort <= 0 || SignalMiner <= 0 || SignalStation <= 0 || SignalTower <= 0) errors.Add("Radar signal strengths must be > 0");
-        if (RecordSignalBase <= 0 || RecordSignalPerPower < 0 || RecordPowerForMaxSignal <= 0) errors.Add("Radar record signal formula invalid");
-        if (MaxSignal < 1 || MaxSignal > 4) errors.Add("Radar.MaxSignal must be in [1, 4]");
-        if (DetectSeconds <= 0 || TrackSeconds <= DetectSeconds || ClassifySeconds <= 0 || DecaySeconds <= 0) errors.Add("Radar contact timings invalid");
-        if (SweepSecondsPer90 <= 0) errors.Add("Radar.SweepSecondsPer90 must be > 0");
-        if (BearingErrorDegrees < 0 || RangeErrorFraction < 0 || SpeedErrorFraction < 0) errors.Add("Radar error values must be >= 0");
-        if (!float.IsFinite(MaxSpeedErrorFraction) || MaxSpeedErrorFraction < 0) errors.Add("Radar.MaxSpeedErrorFraction must be >= 0");
-        if (!float.IsFinite(NoiseModeSlope) || NoiseModeSlope < 0) errors.Add("Radar.NoiseModeSlope must be >= 0");
-        if (!float.IsFinite(NoiseModeScaleMax) || NoiseModeScaleMax < 1f || NoiseModeScaleMax > 3f) errors.Add("Radar.NoiseModeScaleMax must be in [1, 3]");
-        if (!float.IsFinite(SnapshotFilterAlpha) || SnapshotFilterAlpha < 0f || SnapshotFilterAlpha > 1f) errors.Add("Radar.SnapshotFilterAlpha must be in [0, 1]");
-        if (!float.IsFinite(LockNoiseRelief) || LockNoiseRelief < 0f || LockNoiseRelief > 1f) errors.Add("Radar.LockNoiseRelief must be in [0, 1]");
-        if (!float.IsFinite(CloseRangeNoiseFreeMeters) || CloseRangeNoiseFreeMeters < 0) errors.Add("Radar.CloseRangeNoiseFreeMeters must be >= 0");
-        if (!float.IsFinite(FullNoiseRangeMeters) || FullNoiseRangeMeters <= CloseRangeNoiseFreeMeters) errors.Add("Radar.FullNoiseRangeMeters must be > CloseRangeNoiseFreeMeters");
-        if (!float.IsFinite(StationarySpeedThresholdMps) || StationarySpeedThresholdMps < 0) errors.Add("Radar.StationarySpeedThresholdMps must be >= 0");
-        if (SnapshotBlendSeconds < 0) errors.Add("Radar.SnapshotBlendSeconds must be >= 0");
-        if (DeadReckonMaxSeconds <= 0) errors.Add("Radar.DeadReckonMaxSeconds must be > 0");
-        if (LockSeconds <= 0 || LockDecaySeconds <= 0 || LockStartDelaySeconds < 0) errors.Add("Radar lock timings must be > 0");
-        if (PassiveSignalFactor <= 0 || PassiveSignalFactor > 1) errors.Add("Radar.PassiveSignalFactor must be in (0, 1]");
+        if (Bad(CabinRangeMeters) || Bad(CabinClarity) || Bad(StationRangeMeters) || Bad(TowerRangeMeters) || CabinRangeMeters <= 0 || CabinClarity <= 0 || StationRangeMeters <= 0 || TowerRangeMeters <= 0) errors.Add("Radar platform ranges/clarity must be finite and > 0");
+        if (Bad(NebulaRangeCapMeters) || Bad(StrongNebulaRangeCapMeters) || NebulaRangeCapMeters <= 0 || StrongNebulaRangeCapMeters < NebulaRangeCapMeters) errors.Add("Radar nebula range caps invalid");
+        if (Bad(NebulaClarityFactor) || NebulaClarityFactor <= 0 || NebulaClarityFactor > 1) errors.Add("Radar.NebulaClarityFactor must be in (0, 1]");
+        if (Bad(SignalSmall) || Bad(SignalMedium) || Bad(SignalLarge) || Bad(SignalTransport) || Bad(SignalEscort) || Bad(SignalMiner) || Bad(SignalStation) || Bad(SignalTower)
+            || SignalSmall <= 0 || SignalMedium <= 0 || SignalLarge <= 0 || SignalTransport <= 0 || SignalEscort <= 0 || SignalMiner <= 0 || SignalStation <= 0 || SignalTower <= 0) errors.Add("Radar signal strengths must be finite and > 0");
+        if (Bad(RecordSignalBase) || Bad(RecordSignalPerPower) || Bad(RecordPowerForMaxSignal) || RecordSignalBase <= 0 || RecordSignalPerPower < 0 || RecordPowerForMaxSignal <= 0) errors.Add("Radar record signal formula invalid");
+        if (Bad(MaxSignal) || MaxSignal < 1 || MaxSignal > 4) errors.Add("Radar.MaxSignal must be in [1, 4]");
+        if (Bad(DetectSeconds) || Bad(TrackSeconds) || Bad(ClassifySeconds) || Bad(DecaySeconds) || DetectSeconds <= 0 || TrackSeconds <= DetectSeconds || ClassifySeconds <= 0 || DecaySeconds <= 0) errors.Add("Radar contact timings invalid");
+        if (Bad(SweepSecondsPer90) || SweepSecondsPer90 <= 0) errors.Add("Radar.SweepSecondsPer90 must be finite and > 0");
+        if (Bad(BearingErrorDegrees) || Bad(RangeErrorFraction) || Bad(SpeedErrorFraction) || BearingErrorDegrees < 0 || RangeErrorFraction < 0 || SpeedErrorFraction < 0) errors.Add("Radar error values must be finite and >= 0");
+        if (Bad(MaxSpeedErrorFraction) || MaxSpeedErrorFraction < 0) errors.Add("Radar.MaxSpeedErrorFraction must be >= 0");
+        if (Bad(NoiseModeSlope) || NoiseModeSlope < 0) errors.Add("Radar.NoiseModeSlope must be >= 0");
+        if (Bad(NoiseModeScaleMax) || NoiseModeScaleMax < 1f || NoiseModeScaleMax > 3f) errors.Add("Radar.NoiseModeScaleMax must be in [1, 3]");
+        if (Bad(SnapshotFilterAlpha) || SnapshotFilterAlpha < 0f || SnapshotFilterAlpha > 1f) errors.Add("Radar.SnapshotFilterAlpha must be in [0, 1]");
+        if (Bad(LockNoiseRelief) || LockNoiseRelief < 0f || LockNoiseRelief > 1f) errors.Add("Radar.LockNoiseRelief must be in [0, 1]");
+        if (Bad(CloseRangeNoiseFreeMeters) || CloseRangeNoiseFreeMeters < 0) errors.Add("Radar.CloseRangeNoiseFreeMeters must be >= 0");
+        if (Bad(FullNoiseRangeMeters) || FullNoiseRangeMeters <= CloseRangeNoiseFreeMeters) errors.Add("Radar.FullNoiseRangeMeters must be > CloseRangeNoiseFreeMeters");
+        if (Bad(StationarySpeedThresholdMps) || StationarySpeedThresholdMps < 0) errors.Add("Radar.StationarySpeedThresholdMps must be >= 0");
+        if (Bad(SnapshotBlendSeconds) || SnapshotBlendSeconds < 0) errors.Add("Radar.SnapshotBlendSeconds must be finite and >= 0");
+        if (Bad(DeadReckonMaxSeconds) || DeadReckonMaxSeconds <= 0) errors.Add("Radar.DeadReckonMaxSeconds must be finite and > 0");
+        if (Bad(LockSeconds) || Bad(LockDecaySeconds) || Bad(LockStartDelaySeconds) || LockSeconds <= 0 || LockDecaySeconds <= 0 || LockStartDelaySeconds < 0) errors.Add("Radar lock timings must be finite and > 0");
+        if (Bad(PassiveSignalFactor) || PassiveSignalFactor <= 0 || PassiveSignalFactor > 1) errors.Add("Radar.PassiveSignalFactor must be in (0, 1]");
         if (MaxRwrBursts < 1) errors.Add("Radar.MaxRwrBursts must be >= 1");
-        if (RwrMergeDegrees < 0) errors.Add("Radar.RwrMergeDegrees must be >= 0");
-        if (OverlayAlpha < 0 || OverlayAlpha > 1 || BearingLineAlpha < 0 || BearingLineAlpha > 1) errors.Add("Radar line alphas must be in [0, 1]");
-        if (OverlayFadeStartViewMeters <= 0 || OverlayFadeEndViewMeters <= OverlayFadeStartViewMeters) errors.Add("Radar overlay fade view thresholds invalid");
-        if (OverlayPanStartWidths < 0 || OverlayPanStartWidths >= 1f || OverlayPanEndWidths <= OverlayPanStartWidths || OverlayPanEndWidths > 2f) errors.Add("Radar overlay pan thresholds invalid");
-        if (!float.IsFinite(RwrMinAlpha) || RwrMinAlpha < 0.2f || RwrMinAlpha > 1f) errors.Add("Radar.RwrMinAlpha must be in [0.2, 1]");
-        if (!float.IsFinite(RwrArcFullRangeMeters) || RwrArcFullRangeMeters <= 0f) errors.Add("Radar.RwrArcFullRangeMeters must be > 0");
-        if (!float.IsFinite(RwrMergeRangeMeters) || RwrMergeRangeMeters < 0f) errors.Add("Radar.RwrMergeRangeMeters must be >= 0");
-        if (!float.IsFinite(HideContactRangeMeters) || HideContactRangeMeters < 0f) errors.Add("Radar.HideContactRangeMeters must be >= 0");
-        if (!float.IsFinite(SpeedLabelMinMps) || SpeedLabelMinMps < 0f) errors.Add("Radar.SpeedLabelMinMps must be >= 0");
-        if (TickIntervalSeconds <= 0) errors.Add("Radar.TickIntervalSeconds must be > 0");
-        if (LabelViewFactor <= 0) errors.Add("Radar.LabelViewFactor must be > 0");
-        if (MaxViewWidthMeters <= 0) errors.Add("Radar.MaxViewWidthMeters must be > 0");
+        if (Bad(RwrMergeDegrees) || RwrMergeDegrees < 0) errors.Add("Radar.RwrMergeDegrees must be finite and >= 0");
+        if (Bad(OverlayAlpha) || Bad(BearingLineAlpha) || OverlayAlpha < 0 || OverlayAlpha > 1 || BearingLineAlpha < 0 || BearingLineAlpha > 1) errors.Add("Radar line alphas must be finite and in [0, 1]");
+        if (Bad(OverlayFadeStartViewMeters) || Bad(OverlayFadeEndViewMeters) || OverlayFadeStartViewMeters <= 0 || OverlayFadeEndViewMeters <= OverlayFadeStartViewMeters) errors.Add("Radar overlay fade view thresholds invalid");
+        if (Bad(OverlayPanStartWidths) || Bad(OverlayPanEndWidths) || OverlayPanStartWidths < 0 || OverlayPanStartWidths >= 1f || OverlayPanEndWidths <= OverlayPanStartWidths || OverlayPanEndWidths > 2f) errors.Add("Radar overlay pan thresholds invalid");
+        if (Bad(RwrMinAlpha) || RwrMinAlpha < 0.2f || RwrMinAlpha > 1f) errors.Add("Radar.RwrMinAlpha must be in [0.2, 1]");
+        if (Bad(RwrArcFullRangeMeters) || RwrArcFullRangeMeters <= 0f) errors.Add("Radar.RwrArcFullRangeMeters must be > 0");
+        if (Bad(RwrMergeRangeMeters) || RwrMergeRangeMeters < 0f) errors.Add("Radar.RwrMergeRangeMeters must be >= 0");
+        if (Bad(HideContactRangeMeters) || HideContactRangeMeters < 0f) errors.Add("Radar.HideContactRangeMeters must be >= 0");
+        if (Bad(SpeedLabelMinMps) || SpeedLabelMinMps < 0f) errors.Add("Radar.SpeedLabelMinMps must be >= 0");
+        if (Bad(FalseContactChance) || FalseContactChance < 0f || FalseContactChance > 1f) errors.Add("Radar.FalseContactChance must be finite and in [0, 1]");
+        if (Bad(TickIntervalSeconds) || TickIntervalSeconds <= 0) errors.Add("Radar.TickIntervalSeconds must be finite and > 0");
+        if (Bad(LabelViewFactor) || LabelViewFactor <= 0) errors.Add("Radar.LabelViewFactor must be finite and > 0");
+        if (Bad(MaxViewWidthMeters) || MaxViewWidthMeters <= 0) errors.Add("Radar.MaxViewWidthMeters must be finite and > 0");
+        // 018 review: huge finite values (e.g. 1e35) pass IsFinite but overflow downstream range/geometry
+        // math into Infinity (SpatialGrid.Query then returns empty and contacts silently disappear).
+        const float MaxFactor = 100f;
+        const float MaxRange = 1e7f;
+        const float MaxSeconds = 1e5f;
+        if (ConeRangeFactor > MaxFactor || HemisphereRangeFactor > MaxFactor || SphereRangeFactor > MaxFactor
+            || ConeClarity > MaxFactor || HemisphereClarity > MaxFactor || SphereClarity > MaxFactor) errors.Add("Radar mode factors must be <= 100");
+        if (MinConeRangeMeters > MaxRange || CabinRangeMeters > MaxRange || StationRangeMeters > MaxRange || TowerRangeMeters > MaxRange
+            || NebulaRangeCapMeters > MaxRange || StrongNebulaRangeCapMeters > MaxRange || CabinClarity > MaxFactor) errors.Add("Radar ranges/clarity must be <= limits");
+        if (SignalSmall > MaxFactor || SignalMedium > MaxFactor || SignalLarge > MaxFactor || SignalTransport > MaxFactor
+            || SignalEscort > MaxFactor || SignalMiner > MaxFactor || SignalStation > MaxFactor || SignalTower > MaxFactor
+            || RecordSignalBase > MaxFactor || RecordSignalPerPower > MaxFactor || RecordPowerForMaxSignal > MaxRange) errors.Add("Radar signals must be <= 100");
+        if (DetectSeconds > MaxSeconds || TrackSeconds > MaxSeconds || ClassifySeconds > MaxSeconds || DecaySeconds > MaxSeconds
+            || SweepSecondsPer90 > MaxSeconds || LockSeconds > MaxSeconds || LockDecaySeconds > MaxSeconds || LockStartDelaySeconds > MaxSeconds
+            || SnapshotBlendSeconds > MaxSeconds || DeadReckonMaxSeconds > MaxSeconds || TickIntervalSeconds > MaxSeconds) errors.Add("Radar timings must be <= 1e5 s");
+        if (BearingErrorDegrees > 360f || RangeErrorFraction > MaxFactor || SpeedErrorFraction > MaxFactor || MaxSpeedErrorFraction > MaxFactor
+            || NoiseModeSlope > MaxFactor || CloseRangeNoiseFreeMeters > MaxRange || FullNoiseRangeMeters > MaxRange
+            || StationarySpeedThresholdMps > MaxRange || RwrMergeDegrees > 360f) errors.Add("Radar error/spread values out of bounds");
+        if (OverlayFadeStartViewMeters > MaxRange || OverlayFadeEndViewMeters > MaxRange || RwrArcFullRangeMeters > MaxRange
+            || RwrMergeRangeMeters > MaxRange || HideContactRangeMeters > MaxRange || SpeedLabelMinMps > MaxRange
+            || LabelViewFactor > MaxFactor || MaxViewWidthMeters > MaxRange) errors.Add("Radar distance/view values out of bounds");
         if (string.IsNullOrWhiteSpace(ModeHotkey)) errors.Add("Radar.ModeHotkey must not be empty");
         if (string.IsNullOrWhiteSpace(PassiveHotkey)) errors.Add("Radar.PassiveHotkey must not be empty");
         if (string.IsNullOrWhiteSpace(LockHotkey)) errors.Add("Radar.LockHotkey must not be empty");

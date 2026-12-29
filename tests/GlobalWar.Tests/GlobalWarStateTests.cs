@@ -168,6 +168,17 @@ public class GlobalWarStateTests
         GlobalWarStateRules.ValidateStrategy(strategy, state.Seed, state.World!, errors);
         Assert.Contains(errors, e => e.Contains("health invalid"));
 
+        // Review 018: capture threshold above 0.85 leaves no margin after a capture (instant re-capture loop).
+        errors.Clear();
+        strategy.Stations[0].Health = 1f;
+        strategy.Tuning.StationCaptureHealth = 0.9f;
+        GlobalWarStateRules.ValidateStrategy(strategy, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("stationCaptureHealth"));
+        errors.Clear();
+        strategy.Tuning.StationCaptureHealth = 0.85f;
+        GlobalWarStateRules.ValidateStrategy(strategy, state.Seed, state.World!, errors);
+        Assert.DoesNotContain(errors, e => e.Contains("stationCaptureHealth"));
+
         JsonObject nullStrategy = ToNode(NewMain());
         nullStrategy["strategy"] = null;
         Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(nullStrategy.ToJsonString()));

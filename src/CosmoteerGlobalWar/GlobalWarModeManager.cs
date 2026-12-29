@@ -96,6 +96,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
                 throw;
             }
         }
+        // 018 (F16): validate/format Init BEFORE mutating global statics, WorldRadius or Active:
+        // a broken save dragged onto a running game must not poison the current session.
+        string initSummary = InitSummary();
         Limits.SetWorldRadius(State.WorldRadiusMeters, "load save");
         _cachedMoney = State.Profile.Money;
         _cachedReputation = State.Profile.Reputation;
@@ -108,7 +111,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             + " difficulty=" + State.Difficulty
             + " worldRadius=" + State.WorldRadiusMeters.ToString(CultureInfo.InvariantCulture)
             + " playMode=" + State.PlayMode
-            + " init={" + InitSummary() + "} profile=" + ProfileSummary());
+            + " init={" + initSummary + "} profile=" + ProfileSummary());
     }
 
     private string InitSummary()
@@ -350,12 +353,20 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     public override void Update()
     {
         base.Update();
-        SyncProfileFromGame();
-        WorldPerfProbe.Tick(Game);
-        UpdateWorldVisibility();
-        _asteroidLod.Tick(Game, State);
-        _strategy.Update(Game, State);
-        _radar.Update(Game, State);
+        try
+        {
+            SyncProfileFromGame();
+            WorldPerfProbe.Tick(Game);
+            UpdateWorldVisibility();
+            _asteroidLod.Tick(Game, State);
+            _strategy.Update(Game, State);
+            _radar.Update(Game, State);
+        }
+        catch (Exception ex)
+        {
+            // 018 (F64): one unexpected exception must not break the mode update loop forever.
+            ModEntry.LogOnce("MODE update error: " + ex.GetType().Name + ": " + ex.Message);
+        }
     }
 
     private readonly AsteroidFieldLod _asteroidLod = new AsteroidFieldLod();

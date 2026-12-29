@@ -129,4 +129,4 @@
 - T60: при `report.Failures > 0` `ModEntry` вызывает `harmony.UnpatchAll("globalwar.cosmoteer_mod")` перед исключением (откат частичных патчей).
 - T64: удалены мёртвые поля `_tickErrorsLogged/_tickErrorsSuppressed`, `Limit.ReplacedWallConstants`, `ShipBoostState.StoredMaxAngularVelocity`.
 - T73: `BoostGui` подписан на `Strings.LanguageLoaded` через `WeakEventHandler.SubscribeStatic` (синглтон-слушатель, без захвата GUI) -> `RefreshHotkey()`.
-- На 28.12.2026: 18 Harmony-целей (новых нет), `PATCHES applied=18 failed=0`, 421/421 тестов.
+- На 28.12.2026 (016): 18 Harmony-целей (новых нет), `PATCHES applied=18 failed=0`, 421/421 тестов; на 29.12.2026 (017/018): те же 18 целей, 458/458 тестов.

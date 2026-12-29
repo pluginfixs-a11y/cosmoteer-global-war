@@ -103,6 +103,16 @@ public static class StrategyRuntimeRules
         return DecideWinnerOnDoubleWipe(factionA, factionB, a, b, lostA, lostB, keyA, keyB);
     }
 
+    /// <summary>
+    /// 018 (F44): half-live (mixed) records are rolled back to snapshots, except when the record is in a
+    /// pending real-battle pair or an active materialization/dematerialization job: removing its live
+    /// ships there would desync the real battle tracker and the strategic records.
+    /// </summary>
+    public static bool ShouldDematerializeMixed(bool isMixed, bool isPending, bool isBusy)
+    {
+        return isMixed && !isPending && !isBusy;
+    }
+
     /// <summary>H2-M6: pinned log/command target key for a position (stable text for change detection).</summary>
     public static string TargetKey(World.WorldVector2 target)
     {

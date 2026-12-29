@@ -432,8 +432,28 @@ internal sealed class AsteroidFieldLod
         }
         // The candidate position was verified free of ships; snap to the exact layout point so the
         // rock matches the deterministic layout (layout itself guarantees rock-rock spacing).
-        ship.WorldCenter = candidate.Position;
-        sim.Ships.RefreshShipPosition(ship);
+        try
+        {
+            ship.WorldCenter = candidate.Position;
+            sim.Ships.RefreshShipPosition(ship);
+        }
+        catch (Exception ex)
+        {
+            // 018 (F48): never leave an orphan tagged rock in the sim without an active slot.
+            ModEntry.LogOnce("WORLD asteroids spawn error field=" + candidate.Field.Id + " rock=" + candidate.Spec.Index + ": " + ex.GetType().Name + ": " + ex.Message);
+            try
+            {
+                if (ship.ExistsInSim(sim))
+                {
+                    sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+                }
+            }
+            catch
+            {
+                // Cleanup is best-effort.
+            }
+            return false;
+        }
         _active[(candidate.Field.Id, candidate.Spec.Index)] = new ActiveRock(ship, candidate.SlotWeight);
         _activeSlots += candidate.SlotWeight;
         _spawnedSinceLog++;

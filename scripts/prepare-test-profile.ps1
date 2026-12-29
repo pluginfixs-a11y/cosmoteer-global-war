@@ -14,7 +14,13 @@ New-Item -ItemType Directory -Force -Path $save, $cache | Out-Null
 $modsDst = Join-Path $save 'Mods\globalwar'
 if (Test-Path -LiteralPath $modsDst) { Remove-Item -LiteralPath $modsDst -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $modsDst | Out-Null
-Copy-Item -Path (Join-Path $ModPath '*') -Destination $modsDst -Recurse -Force
+# 018 (F25): copy only the game-mod payload (same whitelist as install-mod.ps1); never carry
+# global-war.log/globalwar.json/pdb/deps from the build folder into a clean smoke profile.
+foreach ($name in @('mod.rules', 'GlobalWar.dll', 'A_GlobalWarCore.dll', 'ships', 'strings')) {
+    $src = Join-Path $ModPath $name
+    if (-not (Test-Path -LiteralPath $src)) { throw "Missing build file/folder: $src" }
+    Copy-Item -LiteralPath $src -Destination $modsDst -Recurse -Force
+}
 
 $dst = Join-Path $save 'settings.rules'
 if (-not (Test-Path -LiteralPath $OwnerSettings)) {

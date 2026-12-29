@@ -590,6 +590,13 @@ internal sealed class WarMapGui : DialogBase
                 hash = unchecked(hash * 16777619) ^ station.StrategicPointId.Value;
             }
         }
+        // 018 (F13): capitulation changes MapDescriptions.Relation (enemy -> neutral) even when the
+        // loser has no stations left, so the flags must invalidate the dynamic map/inspector cache.
+        if (strategy.War != null)
+        {
+            hash = unchecked(hash * 16777619) ^ (strategy.War.CoalitionACapitulated ? 1 : 0);
+            hash = unchecked(hash * 16777619) ^ (strategy.War.CoalitionBCapitulated ? 1 : 0);
+        }
         return hash;
     }
 
@@ -619,7 +626,12 @@ internal sealed class WarMapGui : DialogBase
             if (eventId != _lastSeenEventId)
             {
                 _lastSeenEventId = eventId;
-                _inspectorDirty = true;
+                // 018 (F14): with a selected object the events block is not shown; RefreshSelectionInfo
+                // already marks the inspector dirty when the selected object's data actually changes.
+                if (_selectionInfo == null)
+                {
+                    _inspectorDirty = true;
+                }
             }
             // Rebuild the stored selection info when sector/station ownership or control changes
             // (battles can shift control without a new event; the cached strategy hash covers both).
