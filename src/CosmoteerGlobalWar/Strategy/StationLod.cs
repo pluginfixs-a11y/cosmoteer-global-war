@@ -62,6 +62,43 @@ internal sealed class StationLodRuntime
     private StationDematJob? _dematJob;
     private readonly List<Task<Ship>> _abandonedLoads = new List<Task<Ship>>();
 
+    /// <summary>7.5 (iceman-05): invoked when a live sync actually mutates a station record (Health/Position).</summary>
+    public Action? OnRecordMutated;
+
+    public void AppendMaterializedKeys(List<string> keys)
+    {
+        foreach (KeyValuePair<int, LiveStationBinding> kv in _bindings)
+        {
+            Ship ship = kv.Value.Ship;
+            if (ship == null || ship.IsDisposed)
+            {
+                continue;
+            }
+            keys.Add(StrategyUnitKey.Text(StrategyRecordKind.Station, kv.Key));
+        }
+    }
+
+    public bool TryGetLiveShip(int stationId, out Ship? ship)
+    {
+        ship = null;
+        if (!_bindings.TryGetValue(stationId, out LiveStationBinding? binding))
+        {
+            return false;
+        }
+        Ship candidate = binding.Ship;
+        if (candidate == null || candidate.IsDisposed)
+        {
+            return false;
+        }
+        ship = candidate;
+        return true;
+    }
+
+    public bool IsMaterializedStation(int stationId)
+    {
+        return TryGetLiveShip(stationId, out _);
+    }
+
     public void Reset(GlobalWarSaveState? state)
     {
         AbandonMatJob();
@@ -137,7 +174,7 @@ internal sealed class StationLodRuntime
                 StationRecord? wreckRecord = FindStation(strategy, stationId);
                 if (wreckRecord != null && wreckRecord.DestroyedAtTick <= 0)
                 {
-                    MarkStationDestroyedSafe(strategy, world, wreckRecord, stationId, "adopt junk");
+                    MarkStationDestroyedSafe(strategy, world, wreckRecord, stationId, "adopt junk", ship);
                 }
                 StripStationTags(ship);
                 continue;
@@ -152,7 +189,7 @@ internal sealed class StationLodRuntime
             {
                 if (record != null && record.DestroyedAtTick <= 0 && record.Health <= 0f)
                 {
-                    MarkStationDestroyedSafe(strategy, world, record, stationId, "adopt dead");
+                    MarkStationDestroyedSafe(strategy, world, record, stationId, "adopt dead", ship);
                 }
                 cleanup.Add(ship);
                 continue;
@@ -178,6 +215,7 @@ internal sealed class StationLodRuntime
                 if (float.IsFinite(overHp) && overHp > 0f)
                 {
                     record!.Health = overHp;
+                    OnRecordMutated?.Invoke();
                 }
                 cleanup.Add(ship);
                 continue;
@@ -195,6 +233,8 @@ internal sealed class StationLodRuntime
             {
                 // Keep the saved position when the ship cannot be read.
             }
+            // Health/position/owner were copied from the live ship: bump LiveRevision/IntegrityHash.
+            OnRecordMutated?.Invoke();
             adopted++;
         }
         int stale = 0;
@@ -238,7 +278,7 @@ internal sealed class StationLodRuntime
             {
                 if (record.DestroyedAtTick <= 0)
                 {
-                    MarkStationDestroyedSafe(strategy, state.World, record, id, "despawn");
+                    MarkStationDestroyedSafe(strategy, state.World, record, id, "despawn", ship);
                 }
                 Unbind(id, removeShip: true, game.Sim);
                 ModEntry.LogOnce("STRAT station despawn record=S" + id.ToString(CultureInfo.InvariantCulture) + " reason=destroyed");
@@ -264,7 +304,7 @@ internal sealed class StationLodRuntime
                 }
                 // Mark before unbind: even if event/territory bookkeeping throws, the helper fail-closes the record
                 // (Health=0, DestroyedAtTick>=1) so the planner cannot spawn a duplicate station next to the wreck.
-                MarkStationDestroyedSafe(strategy, state.World, record, id, "destroyed");
+                MarkStationDestroyedSafe(strategy, state.World, record, id, "destroyed", ship);
                 Unbind(id, removeShip: false, game.Sim);
                 ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
                 continue;
@@ -273,7 +313,12 @@ internal sealed class StationLodRuntime
             {
                 StrategyAdapter.SyncStationOwner(ship, record);
                 Vector2 c = ship.WorldCenter;
-                record.Position = StrategyInitializer.ClampToDisk(new WorldVector2(c.X, c.Y), maxR);
+                WorldVector2 syncedPos = StrategyInitializer.ClampToDisk(new WorldVector2(c.X, c.Y), maxR);
+                if (record.Position.X != syncedPos.X || record.Position.Y != syncedPos.Y)
+                {
+                    record.Position = syncedPos;
+                    OnRecordMutated?.Invoke();
+                }
                 float shipHealth = StrategyAdapter.CaptureStationHealth(ship);
                 if (!float.IsFinite(record.Health))
                 {
@@ -291,12 +336,17 @@ internal sealed class StationLodRuntime
                 else if (float.IsFinite(shipHealth) && MathF.Abs(shipHealth - record.Health) > HealthSyncEpsilon)
                 {
                     // Live ship took damage or repaired: ship wins while materialized.
-                    record.Health = Math.Clamp(shipHealth, 0f, 1f);
+                    float clamped = Math.Clamp(shipHealth, 0f, 1f);
+                    if (record.Health != clamped)
+                    {
+                        record.Health = clamped;
+                        OnRecordMutated?.Invoke();
+                    }
                     binding.LastHealth = record.Health;
                 }
                 if (record.Health <= 0f)
                 {
-                    MarkStationDestroyedSafe(strategy, state.World, record, id, "zero health");
+                    MarkStationDestroyedSafe(strategy, state.World, record, id, "zero health", ship);
                     Unbind(id, removeShip: true, game.Sim);
                     ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
                 }
@@ -325,11 +375,20 @@ internal sealed class StationLodRuntime
                 float hp = StrategyAdapter.CaptureStationHealth(ship);
                 if (float.IsFinite(hp) && hp > 0f)
                 {
-                    binding.Record.Health = hp;
+                    if (binding.Record.Health != hp)
+                    {
+                        binding.Record.Health = hp;
+                        OnRecordMutated?.Invoke();
+                    }
                     binding.LastHealth = hp;
                 }
                 Vector2 c = ship.WorldCenter;
-                binding.Record.Position = StrategyInitializer.ClampToDisk(new WorldVector2(c.X, c.Y), maxR);
+                WorldVector2 summaryPos = StrategyInitializer.ClampToDisk(new WorldVector2(c.X, c.Y), maxR);
+                if (binding.Record.Position.X != summaryPos.X || binding.Record.Position.Y != summaryPos.Y)
+                {
+                    binding.Record.Position = summaryPos;
+                    OnRecordMutated?.Invoke();
+                }
             }
             catch (Exception ex)
             {
@@ -355,6 +414,10 @@ internal sealed class StationLodRuntime
             for (int i = 0; i < plan.ToDematerialize.Count; i++)
             {
                 StationRecord station = plan.ToDematerialize[i];
+                if (FleetCommandRules.IsUnitInPendingPair(strategy, StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id)))
+                {
+                    continue; // 7.5: never dematerialize a station while it is in a real pending battle
+                }
                 if (_failedDematerializations.TryGetValue(station.Id, out double retryAt) && now < retryAt)
                 {
                     continue;
@@ -685,9 +748,10 @@ internal sealed class StationLodRuntime
         try
         {
             float hp = StrategyAdapter.CaptureStationHealth(ship);
-            if (float.IsFinite(hp) && hp > 0f)
+            if (float.IsFinite(hp) && hp > 0f && record.Health != hp)
             {
                 record.Health = hp;
+                OnRecordMutated?.Invoke();
             }
             game.Sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
             Unbind(stationId, removeShip: false, game.Sim);
@@ -751,7 +815,7 @@ internal sealed class StationLodRuntime
         }
     }
 
-    private static void FinishStation(GameRoot game, StationRecord record, Ship ship, float maxR)
+    private void FinishStation(GameRoot game, StationRecord record, Ship ship, float maxR)
     {
         if (GameApp.Rules.ShipAIs == null || !GameApp.Rules.ShipAIs.TryGetValue(new ID<ShipAIRules>("DefensePlatform"), out ShipAIRules? aiRules))
         {
@@ -800,7 +864,13 @@ internal sealed class StationLodRuntime
         ship.Tags.Add(new ID<SimObjectSpawner>(StrategyAdapter.StationTagFor(record.Id)));
         game.Sim.Ships.Add(ship, giveDefaultCommand: false, reseedShipRand: false);
         game.Sim.Ships.RefreshShipPosition(ship);
-        record.Position = new WorldVector2(spawnPos.X, spawnPos.Y);
+        try { ship.Commands.RefreshCanExecuteCommands(); } catch (Exception ex) { ModEntry.LogOnce("STRAT station commands refresh error: " + ex.GetType().Name + ": " + ex.Message); }
+        WorldVector2 finalPos = new WorldVector2(spawnPos.X, spawnPos.Y);
+        if (record.Position.X != finalPos.X || record.Position.Y != finalPos.Y)
+        {
+            record.Position = finalPos;
+            OnRecordMutated?.Invoke();
+        }
     }
 
     internal static bool HasStationTag(Ship ship)
@@ -845,7 +915,7 @@ internal sealed class StationLodRuntime
         }
     }
 
-    private static void MarkStationDestroyedSafe(StrategyState strategy, WorldModel? world, StationRecord record, int stationId, string context)
+    private static void MarkStationDestroyedSafe(StrategyState strategy, WorldModel? world, StationRecord record, int stationId, string context, Ship? ship)
     {
         if (record == null || record.DestroyedAtTick > 0)
         {
@@ -855,7 +925,25 @@ internal sealed class StationLodRuntime
         {
             if (world != null)
             {
-                StrategySim.MarkStationDestroyedByShip(strategy, world, record, -1, strategy.Tick);
+                // 7.5: real damage attribution first (who actually dealt the last hit), pending-pair /
+                // explicit-attacker heuristic only as a fallback.
+                int byFaction = -1;
+                int sourcePlayer = DamageAttribution.LastSourcePlayer(ship);
+                if (sourcePlayer >= 0)
+                {
+                    int team = StrategyFactions.TeamForPlayerIndex(sourcePlayer);
+                    if (team >= 0 && team != record.FactionId
+                        && GlobalWar.Core.Factions.FactionModel.IsKnown(team)
+                        && GlobalWar.Core.Factions.FactionModel.BaseHostile(team, record.FactionId))
+                    {
+                        byFaction = team;
+                    }
+                }
+                if (byFaction < 0)
+                {
+                    byFaction = StrategySim.GetStationAttackerFaction(strategy, stationId);
+                }
+                StrategySim.MarkStationDestroyedByShip(strategy, world, record, byFaction, strategy.Tick);
                 return;
             }
         }
@@ -869,6 +957,7 @@ internal sealed class StationLodRuntime
             ModEntry.LogOnce("STRAT station " + context + " mark skipped: world missing record=S" + stationId.ToString(CultureInfo.InvariantCulture));
         }
         record.Health = 0f;
+        record.IsMaterialized = false;
         if (record.DestroyedAtTick <= 0)
         {
             record.DestroyedAtTick = strategy.Tick > 0 ? strategy.Tick : 1;

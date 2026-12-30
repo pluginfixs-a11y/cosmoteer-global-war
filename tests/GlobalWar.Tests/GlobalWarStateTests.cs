@@ -836,4 +836,42 @@ public class GlobalWarStateTests
         Assert.False(float.IsNaN(sector.ControlB));
         Assert.Equal(-1, sector.OwnerFactionId);
     }
+
+    [Fact]
+    public void Strategy_StationHealthAboveOne_Rejected_AndStationPendingPairValid()
+    {
+        GlobalWarSaveState state = NewMain();
+        StrategyState strategy = state.Strategy!;
+        StationRecord station = strategy.Stations[0];
+        FleetRecord fleet = strategy.Fleets[0];
+        station.Health = 1.5f;
+        Assert.Contains(GlobalWarStateRules.ValidateState(state), e => e.Contains("health invalid"));
+        station.Health = 1f;
+        Assert.Empty(GlobalWarStateRules.ValidateState(state));
+
+        // 7.5: S<id> is a valid pending-pair unit; canonical order keeps F before S.
+        string pair = "F" + fleet.Id.ToString() + ":S" + station.Id.ToString();
+        strategy.PendingPairs.Add(pair);
+        strategy.PendingPairs.Sort(StringComparer.Ordinal);
+        Assert.Empty(GlobalWarStateRules.ValidateState(state));
+        string json = GlobalWarStateCodec.Serialize(state);
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(json);
+        Assert.Contains(pair, loaded.Strategy!.PendingPairs);
+
+        // Unknown station reference is pruned at load; the known S pair stays.
+        strategy.PendingPairs.Add("F" + fleet.Id.ToString() + ":S999999");
+        strategy.PendingPairs.Sort(StringComparer.Ordinal);
+        Assert.Equal(1, GlobalWarStateRules.PruneUnknownPendingPairs(strategy));
+        Assert.Contains(pair, strategy.PendingPairs);
+        Assert.DoesNotContain(strategy.PendingPairs, p => p.Contains("S999999"));
+    }
+
+    [Fact]
+    public void Serialize_WrongSchemaVersion_ThrowsWithoutMutating()
+    {
+        GlobalWarSaveState state = NewMain();
+        state.SchemaVersion = 3;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Serialize(state));
+        Assert.Equal(3, state.SchemaVersion);
+    }
 }

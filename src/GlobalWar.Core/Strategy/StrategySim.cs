@@ -145,6 +145,7 @@ public static class StrategySim
 
         TickContacts(state, ctx, stations, tick, maxR);
         TickStationSieges(state, ctx, stations, tick);
+        PirateRespawnRules.Tick(state, world, tick);
         TerritoryState.Tick(state, world, tick);
         WarSystem.Tick(state, world, tick);
 
@@ -602,11 +603,15 @@ public static class StrategySim
     private sealed class UnitRef
     {
         public bool IsFleet;
+        public bool IsStation;
         public FleetRecord? Fleet;
         public ConvoyRecord? Convoy;
+        public StationRecord? Station;
         public int Id;
         public int Faction;
         public WorldVector2 Position;
+
+        public StrategyRecordKind Kind => IsStation ? StrategyRecordKind.Station : (IsFleet ? StrategyRecordKind.Fleet : StrategyRecordKind.Convoy);
     }
 
     private static void TickContacts(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, long tick, float maxR)
@@ -637,6 +642,7 @@ public static class StrategySim
         {
             var fleetIdSet = new HashSet<int>();
             var convoyIdSet = new HashSet<int>();
+            var stationIdSet = new HashSet<int>();
             for (int i = 0; i < units.Count; i++)
             {
                 if (units[i].IsFleet)
@@ -648,7 +654,15 @@ public static class StrategySim
                     convoyIdSet.Add(units[i].Id);
                 }
             }
-            state.PendingPairs.RemoveAll(pair => !PendingPairExists(pair, fleetIdSet, convoyIdSet));
+            for (int i = 0; i < state.Stations.Count; i++)
+            {
+                StationRecord station = state.Stations[i];
+                if (station.IsMaterialized && station.DestroyedAtTick <= 0 && station.Health > 0f)
+                {
+                    stationIdSet.Add(station.Id);
+                }
+            }
+            state.PendingPairs.RemoveAll(pair => !PendingPairExists(pair, fleetIdSet, convoyIdSet, stationIdSet));
         }
 
         const float cell = StrategyConstants.ContactMeters;
@@ -753,6 +767,46 @@ public static class StrategySim
             }
         }
 
+        // 7.5: materialized stations never enter the contact grid or abstract auto-battle. A station
+        // forms a pending real-battle pair only with a hostile fleet explicitly attacking it.
+        for (int s = 0; s < state.Stations.Count; s++)
+        {
+            StationRecord station = state.Stations[s];
+            if (!station.IsMaterialized || station.DestroyedAtTick > 0 || station.Health <= 0f)
+            {
+                continue;
+            }
+            for (int i = 0; i < units.Count; i++)
+            {
+                UnitRef fleetUnit = units[i];
+                if (!fleetUnit.IsFleet)
+                {
+                    continue;
+                }
+                FleetRecord fleet = fleetUnit.Fleet!;
+                if (fleet.State != FleetState.Attack || fleet.TargetStationId != station.Id || fleet.HuntPlayer)
+                {
+                    continue;
+                }
+                if (!WarSystem.IsHostile(state, station.FactionId, fleet.FactionId))
+                {
+                    continue;
+                }
+                if (station.Position.DistanceSquaredTo(fleet.Position) > contactSq)
+                {
+                    continue;
+                }
+                string pairKey = PairKeyFor(StrategyRecordKind.Station, station.Id, StrategyRecordKind.Fleet, fleet.Id);
+                nearPairs.Add(pairKey);
+                if (pending.Add(pairKey))
+                {
+                    WorldVector2 mid = new WorldVector2((station.Position.X + fleet.Position.X) * 0.5f, (station.Position.Y + fleet.Position.Y) * 0.5f);
+                    AddEvent(state, StrategyEventKind.BattlePendingReal, station.FactionId, fleet.FactionId, mid,
+                        string.Format(CultureInfo.InvariantCulture, "battle-pending tick={0} a={1} b={2} pair={3}", tick, station.Id, fleet.Id, pairKey));
+                }
+            }
+        }
+
         foreach ((UnitRef a, UnitRef b) in resolved)
         {
             List<ShipRecord> shipsA = a.IsFleet ? a.Fleet!.Ships : a.Convoy!.Ships;
@@ -798,7 +852,22 @@ public static class StrategySim
             var unitByKey = new Dictionary<string, UnitRef>(StringComparer.Ordinal);
             for (int i = 0; i < units.Count; i++)
             {
-                unitByKey[KeyText(units[i].IsFleet ? StrategyRecordKind.Fleet : StrategyRecordKind.Convoy, units[i].Id)] = units[i];
+                unitByKey[KeyText(units[i].Kind, units[i].Id)] = units[i];
+            }
+            for (int i = 0; i < state.Stations.Count; i++)
+            {
+                StationRecord station = state.Stations[i];
+                if (station.IsMaterialized && station.DestroyedAtTick <= 0 && station.Health > 0f)
+                {
+                    unitByKey[StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id)] = new UnitRef
+                    {
+                        IsStation = true,
+                        Station = station,
+                        Id = station.Id,
+                        Faction = station.FactionId,
+                        Position = station.Position
+                    };
+                }
             }
             float keepSq = StrategyConstants.PinnedPendingKeepMeters * StrategyConstants.PinnedPendingKeepMeters;
             foreach (string pair in pending)
@@ -816,12 +885,25 @@ public static class StrategySim
                 {
                     continue;
                 }
-                if (IsPinned(ShipsOf(ua)) && IsPinned(ShipsOf(ub))
-                    && WarSystem.IsHostile(state, ua.Faction, ub.Faction)
-                    && ua.Position.DistanceSquaredTo(ub.Position) <= keepSq)
+                if (!IsPinnedUnit(ua) || !IsPinnedUnit(ub))
                 {
-                    nearPairs.Add(pair);
+                    continue;
                 }
+                if (!WarSystem.IsHostile(state, ua.Faction, ub.Faction)
+                    || ua.Position.DistanceSquaredTo(ub.Position) > keepSq)
+                {
+                    continue;
+                }
+                // A station pair is kept only while the fleet still explicitly attacks this station.
+                if (ua.IsStation && !StationPairAttacking(ua.Station!, ub))
+                {
+                    continue;
+                }
+                if (ub.IsStation && !StationPairAttacking(ub.Station!, ua))
+                {
+                    continue;
+                }
+                nearPairs.Add(pair);
             }
         }
         // Pending pairs survive while the two records remain in contact range (or pinned within
@@ -835,9 +917,27 @@ public static class StrategySim
         return unit.IsFleet ? unit.Fleet!.Ships : unit.Convoy!.Ships;
     }
 
+    private static bool IsPinnedUnit(UnitRef unit)
+    {
+        if (unit.IsStation)
+        {
+            return unit.Station != null && unit.Station.IsMaterialized;
+        }
+        return IsPinned(ShipsOf(unit));
+    }
+
+    private static bool StationPairAttacking(StationRecord station, UnitRef other)
+    {
+        return other.IsFleet
+            && other.Fleet != null
+            && other.Fleet.State == FleetState.Attack
+            && other.Fleet.TargetStationId == station.Id
+            && !other.Fleet.HuntPlayer;
+    }
+
     private static string KeyText(StrategyRecordKind kind, int id)
     {
-        return (kind == StrategyRecordKind.Fleet ? "F" : "C") + id.ToString(CultureInfo.InvariantCulture);
+        return StrategyUnitKey.Text(kind, id);
     }
 
     private static void RetreatIfBroken(UnitRef unit, float ownRaw, float otherRaw, int winnerFaction, Dictionary<int, StationRecord> stations)
@@ -897,9 +997,47 @@ public static class StrategySim
                 ResetOrder(fleet);
                 continue;
             }
-            // 7.4: a materialized station is governed by its live ship (real siege is stage 7.5).
-            // The abstract siege/capture/destroy must not mutate the record under the live ship.
+            string fleetKey = StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id);
+            string stationKey = StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id);
+            bool fleetPending = FleetCommandRules.IsUnitInPendingPair(state, fleetKey);
+            bool stationPair = fleetPending && FleetCommandRules.HasPendingPair(state, stationKey, fleetKey);
             if (station.IsMaterialized)
+            {
+                // 7.5: a materialized station is governed by its live ship: no abstract damage or pirate
+                // destruction. A coalition fleet captures it only through a real pending pair with it.
+                if (station.DestroyedAtTick > 0
+                    || station.FactionId == fleet.FactionId
+                    || !WarSystem.IsHostile(state, fleet.FactionId, station.FactionId))
+                {
+                    if (!stationPair)
+                    {
+                        ResetOrder(fleet);
+                    }
+                    continue;
+                }
+                if (!stationPair)
+                {
+                    // Fleet is busy in another real battle (iceman-03) or not yet in contact with the station.
+                    continue;
+                }
+                if (fleet.Position.DistanceSquaredTo(station.Position) > siegeRangeSq)
+                {
+                    continue;
+                }
+                if (StationDefended(state, fleet, station, defendRangeSq))
+                {
+                    continue;
+                }
+                if ((fleet.FactionId == FactionModel.CoalitionA || fleet.FactionId == FactionModel.CoalitionB)
+                    && station.Health <= tuning.StationCaptureHealth
+                    && tick >= station.CaptureImmuneUntilTick)
+                {
+                    CaptureStationByShip(state, ctx.World, station, fleet, tick);
+                }
+                continue;
+            }
+            // Non-materialized station: no abstract siege while the fleet is in any pending real battle.
+            if (fleetPending)
             {
                 continue;
             }
@@ -915,25 +1053,7 @@ public static class StrategySim
                 continue;
             }
             // A defending fleet within contact range prevents the siege this tick (fleets fight in TickContacts).
-            bool defended = false;
-            for (int d = 0; d < state.Fleets.Count; d++)
-            {
-                FleetRecord other = state.Fleets[d];
-                if (other.Id == fleet.Id || other.Ships.Count == 0 || other.FactionId == fleet.FactionId)
-                {
-                    continue;
-                }
-                if (!WarSystem.IsHostile(state, fleet.FactionId, other.FactionId))
-                {
-                    continue;
-                }
-                if (other.FactionId == station.FactionId && other.Position.DistanceSquaredTo(station.Position) <= defendRangeSq)
-                {
-                    defended = true;
-                    break;
-                }
-            }
-            if (defended)
+            if (StationDefended(state, fleet, station, defendRangeSq))
             {
                 continue;
             }
@@ -965,6 +1085,67 @@ public static class StrategySim
         }
     }
 
+    private static bool StationDefended(StrategyState state, FleetRecord fleet, StationRecord station, float defendRangeSq)
+    {
+        for (int d = 0; d < state.Fleets.Count; d++)
+        {
+            FleetRecord other = state.Fleets[d];
+            if (other.Id == fleet.Id || other.Ships.Count == 0 || other.FactionId == fleet.FactionId)
+            {
+                continue;
+            }
+            if (!WarSystem.IsHostile(state, fleet.FactionId, other.FactionId))
+            {
+                continue;
+            }
+            if (other.FactionId == station.FactionId && other.Position.DistanceSquaredTo(station.Position) <= defendRangeSq)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 7.5: real siege capture - a coalition fleet captures a materialized station through its pending
+    /// pair S&lt;id&gt;:F&lt;fleetId&gt;. Same transition as the abstract path (event, news, stats, territory,
+    /// retarget, health=1, immunity) plus pending-pair cleanup and order reset.
+    /// </summary>
+    public static bool CaptureStationByShip(StrategyState state, WorldModel world, StationRecord station, FleetRecord fleet, long tick)
+    {
+        if (state == null) throw new ArgumentNullException(nameof(state));
+        if (world == null) throw new ArgumentNullException(nameof(world));
+        if (station == null) throw new ArgumentNullException(nameof(station));
+        if (fleet == null) throw new ArgumentNullException(nameof(fleet));
+        if (station.DestroyedAtTick > 0 || station.FactionId == fleet.FactionId)
+        {
+            return false;
+        }
+        if (fleet.FactionId != FactionModel.CoalitionA && fleet.FactionId != FactionModel.CoalitionB)
+        {
+            return false;
+        }
+        if (!WarSystem.IsHostile(state, fleet.FactionId, station.FactionId))
+        {
+            return false;
+        }
+        StrategyTuning tuning = state.Tuning ?? new StrategyTuning();
+        if (station.Health > tuning.StationCaptureHealth || tick < station.CaptureImmuneUntilTick)
+        {
+            return false;
+        }
+        string stationKey = StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id);
+        string fleetKey = StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id);
+        if (!FleetCommandRules.HasPendingPair(state, stationKey, fleetKey))
+        {
+            return false;
+        }
+        CaptureStation(state, world, station, fleet, tick);
+        RemovePendingForUnit(state, stationKey);
+        ResetOrder(fleet);
+        return true;
+    }
+
     /// <summary>Recheck 018 (F42): capture immunity window (1 min at 1 tick/s).</summary>
     public const long StationCaptureImmunityTicks = 60;
 
@@ -987,6 +1168,7 @@ public static class StrategySim
         war.Stats.StationsCaptured++;
         TerritoryState.OnStationCaptured(state, world, station, oldOwner, fleet.FactionId, tick);
         RetargetStationReferences(state, station, oldOwner);
+        RemovePendingForUnit(state, StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id));
         fleet.HomeStationId = station.Id;
         fleet.PatrolCenter = station.Position;
     }
@@ -1021,6 +1203,7 @@ public static class StrategySim
                 if (nextHome != null)
                 {
                     fleet.HomeStationId = nextHome.Id;
+                    fleet.PatrolCenter = nextHome.Position;
                     if (fleet.State == FleetState.Retreat)
                     {
                         fleet.TargetPosition = nextHome.Position;
@@ -1076,6 +1259,7 @@ public static class StrategySim
         station.Health = 0f;
         // DestroyedAtTick == 0 means alive (rebuild/radar/planner checks use > 0): never let tick 0 look alive.
         station.DestroyedAtTick = tick > 0 ? tick : 1;
+        station.IsMaterialized = false;
         string summary = "station-destroyed station=" + station.Id + " owner=" + owner + " by=" + byFaction + " tick=" + tick;
         AddEventAt(state, tick, StrategyEventKind.StationDestroyed, owner, byFaction, station.Position, summary);
         WarSystem.AddNewsAt(state, tick, WarNewsKind.StationDestroyed, owner, byFaction, station.Position, summary);
@@ -1083,9 +1267,135 @@ public static class StrategySim
         war.Stats ??= new WarStats();
         war.Stats.StationsDestroyed++;
         TerritoryState.OnStationDestroyed(state, world, station, byFaction, tick);
+        RemovePendingForUnit(state, StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id));
 
         // Keep fleet home / convoy endpoint references valid: retarget to the nearest living station of the same faction.
         RetargetStationReferences(state, station, owner);
+    }
+
+    /// <summary>
+    /// 7.5: attacker faction for a destroyed station (fallback for the game-side damage attribution):
+    /// the hostile unit in a pending S&lt;id&gt; pair, else the lowest-id fleet explicitly attacking the
+    /// station within contact range. -1 when unknown.
+    /// </summary>
+    public static int GetStationAttackerFaction(StrategyState state, int stationId)
+    {
+        if (state == null || stationId <= 0)
+        {
+            return -1;
+        }
+        int stationFaction = -1;
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            if (state.Stations[i].Id == stationId)
+            {
+                stationFaction = state.Stations[i].FactionId;
+                break;
+            }
+        }
+        if (stationFaction < 0)
+        {
+            return -1;
+        }
+        string stationKey = StrategyUnitKey.Text(StrategyRecordKind.Station, stationId);
+        string? bestKey = null;
+        int bestFaction = -1;
+        for (int i = 0; i < state.PendingPairs.Count; i++)
+        {
+            string pair = state.PendingPairs[i] ?? "";
+            int colon = pair.IndexOf(':');
+            if (colon <= 1 || colon >= pair.Length - 1)
+            {
+                continue;
+            }
+            string left = pair.Substring(0, colon);
+            string right = pair.Substring(colon + 1);
+            string other;
+            if (string.Equals(left, stationKey, StringComparison.Ordinal)) other = right;
+            else if (string.Equals(right, stationKey, StringComparison.Ordinal)) other = left;
+            else continue;
+            int otherFaction = TryGetUnitFaction(state, other);
+            if (otherFaction < 0 || otherFaction == stationFaction || !FactionModel.BaseHostile(otherFaction, stationFaction))
+            {
+                continue;
+            }
+            if (bestKey == null || string.CompareOrdinal(other, bestKey) < 0)
+            {
+                bestKey = other;
+                bestFaction = otherFaction;
+            }
+        }
+        if (bestFaction >= 0)
+        {
+            return bestFaction;
+        }
+        float rangeSq = StrategyConstants.ContactMeters * StrategyConstants.ContactMeters;
+        StationRecord? station = null;
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            if (state.Stations[i].Id == stationId)
+            {
+                station = state.Stations[i];
+                break;
+            }
+        }
+        if (station == null)
+        {
+            return -1;
+        }
+        int bestId = int.MaxValue;
+        for (int i = 0; i < state.Fleets.Count; i++)
+        {
+            FleetRecord fleet = state.Fleets[i];
+            if (fleet.Ships.Count == 0 || fleet.State != FleetState.Attack || fleet.TargetStationId != stationId || fleet.HuntPlayer)
+            {
+                continue;
+            }
+            if (fleet.FactionId == stationFaction || !FactionModel.BaseHostile(fleet.FactionId, stationFaction))
+            {
+                continue;
+            }
+            if (fleet.Position.DistanceSquaredTo(station.Position) > rangeSq)
+            {
+                continue;
+            }
+            if (fleet.Id < bestId)
+            {
+                bestId = fleet.Id;
+                bestFaction = fleet.FactionId;
+            }
+        }
+        return bestFaction;
+    }
+
+    /// <summary>7.5: faction of any unit key (F/C/S), -1 when unknown.</summary>
+    public static int TryGetUnitFaction(StrategyState state, string? unitKey)
+    {
+        if (state == null || !StrategyUnitKey.TryParse(unitKey, out StrategyRecordKind kind, out int id))
+        {
+            return -1;
+        }
+        if (kind == StrategyRecordKind.Fleet)
+        {
+            for (int i = 0; i < state.Fleets.Count; i++)
+            {
+                if (state.Fleets[i].Id == id) return state.Fleets[i].FactionId;
+            }
+            return -1;
+        }
+        if (kind == StrategyRecordKind.Convoy)
+        {
+            for (int i = 0; i < state.Convoys.Count; i++)
+            {
+                if (state.Convoys[i].Id == id) return state.Convoys[i].FactionId;
+            }
+            return -1;
+        }
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            if (state.Stations[i].Id == id) return state.Stations[i].FactionId;
+        }
+        return -1;
     }
 
     private static StationRecord? NearestLiving(List<StationRecord> living, WorldVector2 pos, int excludeId)
@@ -1161,38 +1471,12 @@ public static class StrategySim
 
     private static string UnitKey(StrategyRecordKind kind, int id)
     {
-        if (kind != StrategyRecordKind.Fleet && kind != StrategyRecordKind.Convoy)
-        {
-            throw new ArgumentOutOfRangeException(nameof(kind), "Unsupported strategy record kind: " + kind);
-        }
-        if (id <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(id), "Record id must be positive");
-        }
-        return (kind == StrategyRecordKind.Fleet ? "F" : "C") + id.ToString(CultureInfo.InvariantCulture);
+        return StrategyUnitKey.Text(kind, id);
     }
 
     private static bool TryParseUnitKey(string key, out StrategyRecordKind kind, out int id)
     {
-        kind = StrategyRecordKind.Fleet;
-        id = 0;
-        if (key.Length < 2)
-        {
-            return false;
-        }
-        if (key[0] == 'F')
-        {
-            kind = StrategyRecordKind.Fleet;
-        }
-        else if (key[0] == 'C')
-        {
-            kind = StrategyRecordKind.Convoy;
-        }
-        else
-        {
-            return false;
-        }
-        return int.TryParse(key.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0;
+        return StrategyUnitKey.TryParse(key, out kind, out id);
     }
 
     /// <summary>
@@ -1212,6 +1496,28 @@ public static class StrategySim
         int lostA,
         int lostB)
     {
+        return ResolveRealBattle(state, world, kindA, idA, kindB, idB, winnerFaction, tick, lostA, lostB, factionA: -1, factionB: -1);
+    }
+
+    /// <summary>
+    /// 7.5: overload with the factions recorded when the real battle opened. A station captured or
+    /// destroyed during the fight changes its current faction, so the resolution must use the
+    /// original sides for event/territory/war accounting.
+    /// </summary>
+    public static bool ResolveRealBattle(
+        StrategyState state,
+        WorldModel world,
+        StrategyRecordKind kindA,
+        int idA,
+        StrategyRecordKind kindB,
+        int idB,
+        int winnerFaction,
+        long tick,
+        int lostA,
+        int lostB,
+        int factionA,
+        int factionB)
+    {
         if (state == null || world == null)
         {
             return false;
@@ -1224,15 +1530,19 @@ public static class StrategySim
         {
             return false;
         }
-        if (a == null || b == null || a.Id == b.Id && a.IsFleet == b.IsFleet)
+        if (a == null || b == null || (a.Id == b.Id && a.Kind == b.Kind))
         {
             return false;
         }
-        if (a.Faction == b.Faction || !WarSystem.IsHostile(state, a.Faction, b.Faction))
+        int sideA = factionA >= 0 ? factionA : a.Faction;
+        int sideB = factionB >= 0 ? factionB : b.Faction;
+        // 7.5: base hostility, not the live IsHostile, so a real battle already in progress between A and B
+        // still closes (event/territory/war/cooldown) when capitulation flips IsHostile to false.
+        if (sideA == sideB || !FactionModel.BaseHostile(sideA, sideB))
         {
             return false;
         }
-        if (winnerFaction != a.Faction && winnerFaction != b.Faction)
+        if (winnerFaction != sideA && winnerFaction != sideB)
         {
             return false;
         }
@@ -1245,19 +1555,21 @@ public static class StrategySim
         {
             return false;
         }
-        List<ShipRecord> shipsA = a.IsFleet ? a.Fleet!.Ships : a.Convoy!.Ships;
-        List<ShipRecord> shipsB = b.IsFleet ? b.Fleet!.Ships : b.Convoy!.Ships;
+        List<ShipRecord>? shipsA = a.IsStation ? null : (a.IsFleet ? a.Fleet!.Ships : a.Convoy!.Ships);
+        List<ShipRecord>? shipsB = b.IsStation ? null : (b.IsFleet ? b.Fleet!.Ships : b.Convoy!.Ships);
         long nextBattle = tick + StrategyConstants.RealBattleCooldownTicks;
-        if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle; else a.Convoy!.NextBattleTick = nextBattle;
-        if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle; else b.Convoy!.NextBattleTick = nextBattle;
+        if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle;
+        else if (!a.IsStation) a.Convoy!.NextBattleTick = nextBattle;
+        if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle;
+        else if (!b.IsStation) b.Convoy!.NextBattleTick = nextBattle;
         state.PendingPairs.RemoveAll(p => string.Equals(p, pairKey, StringComparison.Ordinal));
         state.PendingPairs.Sort(StringComparer.Ordinal);
 
-        int loserFaction = winnerFaction == a.Faction ? b.Faction : a.Faction;
+        int loserFaction = winnerFaction == sideA ? sideB : sideA;
         WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
         string summary = string.Format(CultureInfo.InvariantCulture,
             "real-battle tick={0} winner={1} lostA={2} lostB={3}", tick, winnerFaction, lostA, lostB);
-        AddEventAt(state, tick, StrategyEventKind.RealBattleResolved, a.Faction, b.Faction, mid, summary);
+        AddEventAt(state, tick, StrategyEventKind.RealBattleResolved, sideA, sideB, mid, summary);
         TerritoryState.OnBattle(state, world, mid, tick, winnerFaction, loserFaction);
         WarSystem.RecordBattle(state, tick, winnerFaction, loserFaction, mid, summary);
         var stations = new Dictionary<int, StationRecord>();
@@ -1268,8 +1580,12 @@ public static class StrategySim
                 stations[state.Stations[i].Id] = state.Stations[i];
             }
         }
-        float rawA = AutoBattle.RawStrength(shipsA);
-        float rawB = AutoBattle.RawStrength(shipsB);
+        float rawA = a.IsStation
+            ? StrategyRuntimeRules.StationBattleStrength(a.Station!.Health, a.Station.DestroyedAtTick)
+            : AutoBattle.RawStrength(shipsA!);
+        float rawB = b.IsStation
+            ? StrategyRuntimeRules.StationBattleStrength(b.Station!.Health, b.Station.DestroyedAtTick)
+            : AutoBattle.RawStrength(shipsB!);
         RetreatIfBroken(a, rawA, rawB, winnerFaction, stations);
         RetreatIfBroken(b, rawB, rawA, winnerFaction, stations);
         return true;
@@ -1303,6 +1619,19 @@ public static class StrategySim
                 if (convoy.Id == id)
                 {
                     unit = new UnitRef { IsFleet = false, Convoy = convoy, Id = convoy.Id, Faction = convoy.FactionId, Position = convoy.Position };
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (kind == StrategyRecordKind.Station)
+        {
+            for (int i = 0; i < state.Stations.Count; i++)
+            {
+                StationRecord station = state.Stations[i];
+                if (station.Id == id)
+                {
+                    unit = new UnitRef { IsStation = true, Station = station, Id = station.Id, Faction = station.FactionId, Position = station.Position };
                     return true;
                 }
             }
@@ -1551,30 +1880,31 @@ public static class StrategySim
         }
     }
 
-    private static bool PendingPairExists(string pair, HashSet<int> fleetIds, HashSet<int> convoyIds)
+    private static bool PendingPairExists(string pair, HashSet<int> fleetIds, HashSet<int> convoyIds, HashSet<int> stationIds)
     {
         int colon = pair.IndexOf(':');
         if (colon <= 1 || colon >= pair.Length - 1)
         {
             return false;
         }
-        return PendingUnitExists(pair.Substring(0, colon), fleetIds, convoyIds)
-            && PendingUnitExists(pair.Substring(colon + 1), fleetIds, convoyIds);
+        return PendingUnitExists(pair.Substring(0, colon), fleetIds, convoyIds, stationIds)
+            && PendingUnitExists(pair.Substring(colon + 1), fleetIds, convoyIds, stationIds);
     }
 
-    private static bool PendingUnitExists(string key, HashSet<int> fleetIds, HashSet<int> convoyIds)
+    private static bool PendingUnitExists(string key, HashSet<int> fleetIds, HashSet<int> convoyIds, HashSet<int> stationIds)
     {
         if (!TryParseUnitKey(key, out StrategyRecordKind kind, out int id))
         {
             return false;
         }
-        return kind == StrategyRecordKind.Fleet ? fleetIds.Contains(id) : convoyIds.Contains(id);
+        if (kind == StrategyRecordKind.Fleet) return fleetIds.Contains(id);
+        if (kind == StrategyRecordKind.Convoy) return convoyIds.Contains(id);
+        return stationIds.Contains(id);
     }
 
     private static string PairKey(UnitRef a, UnitRef b)
     {
-        return PairKeyFor(a.IsFleet ? StrategyRecordKind.Fleet : StrategyRecordKind.Convoy, a.Id,
-            b.IsFleet ? StrategyRecordKind.Fleet : StrategyRecordKind.Convoy, b.Id);
+        return PairKeyFor(a.Kind, a.Id, b.Kind, b.Id);
     }
 
     private static long CellKey(WorldVector2 pos, float cell)

@@ -124,4 +124,16 @@ public static class StrategyRuntimeRules
         return ((int)MathF.Round(target.X)).ToString(System.Globalization.CultureInfo.InvariantCulture)
             + "," + ((int)MathF.Round(target.Y)).ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
+
+    /// <summary>7.5: station strength for real-battle resolution (0 when destroyed/dead).</summary>
+    public const float StationBattleStrengthPerHealth = 10f;
+
+    public static float StationBattleStrength(float health, long destroyedAtTick)
+    {
+        if (destroyedAtTick != 0 || !float.IsFinite(health) || health <= 0f)
+        {
+            return 0f;
+        }
+        return health * StationBattleStrengthPerHealth;
+    }
 }

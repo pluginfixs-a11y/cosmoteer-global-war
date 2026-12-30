@@ -190,8 +190,10 @@ public class StrategicAITests
         StrategyState state = NewState();
         AddStation(state, 1, 0, new WorldVector2(0f, 0f));
         AddStation(state, 2, 1, new WorldVector2(100_000f, 0f));
-        // Pinned fleet A is a materialized record: it does not move/attack and does not threaten coalition B's station.
-        FleetRecord fleetA = AddFleet(state, 1, 0, FleetKind.Large, new WorldVector2(5_000f, 0f), 1, pinned: true);
+        // Pinned fleet A (Medium, odd id) is a materialized record: the AI does not pick it as a station
+        // attacker, so it keeps its order and does not threaten coalition B's station (7.5: pinned fleets
+        // do get orders, only fleets in a pending real battle are skipped).
+        FleetRecord fleetA = AddFleet(state, 1, 0, FleetKind.Medium, new WorldVector2(5_000f, 0f), 1, pinned: true);
         FleetRecord fleetB = AddFleet(state, 2, 1, FleetKind.Large, new WorldVector2(60_000f, 0f), 2);
         var playerPos = new WorldVector2(300_000f, 200_000f);
 

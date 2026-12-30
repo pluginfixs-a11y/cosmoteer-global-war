@@ -395,7 +395,7 @@ public static class StrategyInitializer
         return inventory;
     }
 
-    private static ShipRecord NewShip(ref int shipId, ulong seed, SplitMix64 rng, int factionId, ShipRole role, ShipClass shipClass, WorldVector2 pos)
+    internal static ShipRecord NewShip(ref int shipId, ulong seed, SplitMix64 rng, int factionId, ShipRole role, ShipClass shipClass, WorldVector2 pos)
     {
         string blueprintFaction = StrategyFactions.BlueprintFactionFor(factionId);
         string blueprint = role == ShipRole.Escort
@@ -403,13 +403,12 @@ public static class StrategyInitializer
             : role is ShipRole.Transport or ShipRole.Miner
                 ? BlueprintCatalog.Pick(blueprintFaction, ShipClass.Civilian, rng.NextUInt64())
                 : BlueprintCatalog.Pick(blueprintFaction, shipClass, rng.NextUInt64());
-        int crew = shipClass switch
-        {
-            ShipClass.Small => 6,
-            ShipClass.Medium => 20,
-            ShipClass.Large => 60,
-            _ => 8
-        };
+        // 7.5: strategic records are blueprint-only summaries (no real ship yet): Crew = -1 (unknown)
+        // so the first blueprint materialization keeps the full crew spawned by LoadFullShip. An abstract
+        // 6/20/60 value trimmed real ships (260-298 crew for a Large) below their command points, leaving
+        // materialized fleets unable to execute Move/Attack commands. Real crew counts are captured into
+        // the record on the first live summary refresh / dematerialization.
+        const int crew = -1;
         int id = shipId++;
         return new ShipRecord
         {
@@ -526,16 +525,43 @@ public static class StrategyInitializer
     private static WorldVector2 EnsurePirateFleetPosition(WorldVector2 preferred, AsteroidFieldRecord field, float minDist, float maxDist, WorldModel world, float maxR)
     {
         if (IsPirateFleetPosition(preferred, field, minDist, maxDist, world, maxR)) return preferred;
-        float[] radii = { minDist, (minDist + maxDist) * 0.5f, maxDist };
+        if (TryFindPirateFleetPosition(field, world, maxR, out WorldVector2 pos)) return pos;
+        throw new InvalidOperationException("StrategyInitializer: no pirate fleet position clear of the giant slot for field " + field.Id);
+    }
+
+    /// <summary>
+    /// 7.5: deterministic ring search around a field for a pirate fleet slot (sun-safe, clear of the
+    /// giant slot, other fields and celestial bodies). Used by the initializer and PirateRespawnRules.
+    /// </summary>
+    public static bool TryFindPirateFleetPosition(AsteroidFieldRecord field, WorldModel world, float maxR, out WorldVector2 pos, int stepOffset = 0)
+    {
+        pos = default;
+        if (field == null || world == null) return false;
+        float minDist = MathF.Max(2000f, AsteroidFieldLayout.GiantMaxOffset(field) + AsteroidFieldLayout.GiantSpawnRadiusMeters + 1600f);
+        float maxDist = MathF.Max(minDist + 500f, 4000f);
+        float[] radii =
+        {
+            minDist,
+            (minDist + maxDist) * 0.5f,
+            maxDist,
+            (minDist * 3f + maxDist) * 0.25f,
+            (minDist + maxDist * 3f) * 0.25f
+        };
+        int shift = ((stepOffset % 72) + 72) % 72;
         for (int ri = 0; ri < radii.Length; ri++)
         {
             for (int step = 0; step < 72; step++)
             {
-                WorldVector2 candidate = ClampToDisk(field.Position + WorldVector2.FromPolar(MathF.PI * 2f * step / 72f, radii[ri]), maxR);
-                if (IsPirateFleetPosition(candidate, field, minDist, maxDist, world, maxR)) return candidate;
+                int stepIndex = (step + shift) % 72;
+                WorldVector2 candidate = ClampToDisk(field.Position + WorldVector2.FromPolar(MathF.PI * 2f * stepIndex / 72f, radii[ri]), maxR);
+                if (IsPirateFleetPosition(candidate, field, minDist, maxDist, world, maxR))
+                {
+                    pos = candidate;
+                    return true;
+                }
             }
         }
-        throw new InvalidOperationException("StrategyInitializer: no pirate fleet position clear of the giant slot for field " + field.Id);
+        return false;
     }
 
     private static bool TrySampleBasePosition(SplitMix64 rng, AsteroidFieldRecord field, float maxR, List<StationRecord> existing, WorldModel world, out WorldVector2 result)

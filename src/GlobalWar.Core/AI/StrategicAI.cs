@@ -127,7 +127,7 @@ public static class StrategicAI
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
-            if (fleet.FactionId != factionId || fleet.Ships.Count == 0 || StrategySim.IsPinned(fleet.Ships))
+            if (fleet.FactionId != factionId || fleet.Ships.Count == 0 || InPendingPair(state, fleet))
             {
                 continue;
             }
@@ -140,7 +140,9 @@ public static class StrategicAI
                 || (fleet.Kind == FleetKind.Small && fleet.Id % 4 == 0);
             if (!attacker || enemyStations.Count == 0)
             {
-                if (fleet.State == FleetState.Attack && fleet.TargetStationId != 0)
+                // 7.5: a materialized (pinned) fleet keeps its current order when the AI does not pick it
+                // as a station attacker (e.g. an ongoing real siege); unpinned non-attackers drop old sieges.
+                if (fleet.State == FleetState.Attack && fleet.TargetStationId != 0 && !StrategySim.IsPinned(fleet.Ships))
                 {
                     fleet.State = FleetState.Patrol;
                     fleet.TargetPosition = null;
@@ -241,7 +243,7 @@ public static class StrategicAI
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
-            if (fleet.FactionId != factionId || fleet.Ships.Count == 0 || StrategySim.IsPinned(fleet.Ships))
+            if (fleet.FactionId != factionId || fleet.Ships.Count == 0 || InPendingPair(state, fleet))
             {
                 continue;
             }
@@ -273,6 +275,12 @@ public static class StrategicAI
             }
         }
         return best ?? bestSiege;
+    }
+
+    /// <summary>7.5: materialized (pinned) fleets get orders too; only a fleet already in a real pending battle is left alone.</summary>
+    private static bool InPendingPair(StrategyState state, FleetRecord fleet)
+    {
+        return FleetCommandRules.IsUnitInPendingPair(state, StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id));
     }
 
     private static StationRecord NearestStation(List<StationRecord> stations, WorldVector2 pos)
@@ -314,7 +322,7 @@ public static class StrategicAI
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
-            if (fleet.FactionId != FactionModel.Pirates || fleet.Ships.Count == 0 || StrategySim.IsPinned(fleet.Ships))
+            if (fleet.FactionId != FactionModel.Pirates || fleet.Ships.Count == 0 || InPendingPair(state, fleet))
             {
                 continue;
             }

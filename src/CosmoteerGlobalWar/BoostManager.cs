@@ -682,15 +682,15 @@ internal static class BoostManager
     /// H6-1 (Q113): AI may start boost only outside combat and only with a MoveCommand.Location.
     /// Gated by Boost.AiBoostEnabled, requires an eligible ship in Idle phase.
     /// </summary>
-    public static bool TryStartAiBoost(Ship ship, bool inCombat, double now)
+    public static bool TryStartAiBoost(Ship ship, bool inCombat, double now, bool modeAllowsBoost = true)
     {
-        if (ship == null)
+        if (ship == null || ship.IsHumanPlayerShip)
         {
             return false;
         }
         BoostPhase phase = TryGetState(ship, out ShipBoostState existing) ? existing.Timers.Phase : BoostPhase.Idle;
         bool hasMoveLocation = ship.Commands != null && ship.Commands.CurConfirmedCommand is MoveCommand move && move.Location.HasValue;
-        if (!BoostAiPolicy.CanStart(Cfg.AiBoostEnabled, inCombat, phase, hasMoveLocation))
+        if (!BoostAiPolicy.CanStart(Cfg.AiBoostEnabled, inCombat, phase, hasMoveLocation, modeAllowsBoost))
         {
             return false;
         }
@@ -719,7 +719,7 @@ internal static class BoostManager
     /// <summary>H6-1: combat contact cancels an AI boost immediately (same restore order as snapshot cancel).</summary>
     public static bool NotifyAiCombat(Ship ship, double now)
     {
-        if (ship == null || !TryGetState(ship, out ShipBoostState state))
+        if (ship == null || !TryGetState(ship, out ShipBoostState state) || !state.AiStarted)
         {
             return false;
         }
@@ -733,7 +733,7 @@ internal static class BoostManager
     /// <summary>H6-1: explicit AI cancel of the current boost (Idle shutdown, controls and shields restored).</summary>
     public static bool CancelAiBoost(Ship ship, double now)
     {
-        if (ship == null || !TryGetState(ship, out ShipBoostState state))
+        if (ship == null || !TryGetState(ship, out ShipBoostState state) || !state.AiStarted)
         {
             return false;
         }

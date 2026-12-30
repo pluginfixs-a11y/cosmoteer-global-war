@@ -1146,6 +1146,7 @@ internal sealed class WarMapGui : DialogBase
             _selectionInfo = null;
             _selectedTitle = "";
             _inspectorDirty = true;
+            _inspectorUrgent = true;
             ModEntry.Log("WORLD map select kind=None reason=visibility");
             return;
         }

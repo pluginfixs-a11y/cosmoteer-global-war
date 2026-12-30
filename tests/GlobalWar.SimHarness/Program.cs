@@ -506,7 +506,7 @@ internal static class Program
                     Id = f.Id,
                     Position = f.Position,
                     ShipCount = f.Ships.Count,
-                    IsCritical = f.FactionId == FactionModel.CoalitionA,
+                    IsCritical = StrategyRules.IsCritical(f.FactionId),
                     IsPendingPair = pendingKeys.Contains(fk)
                 });
                 if (StrategySim.IsPinned(f.Ships)) pinnedKeys.Add(fk);

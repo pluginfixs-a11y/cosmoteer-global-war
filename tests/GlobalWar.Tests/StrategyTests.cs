@@ -330,7 +330,7 @@ public class StrategyTests
     {
         Assert.True(ship.HealthFraction >= 0f && ship.HealthFraction <= 1f && !float.IsNaN(ship.HealthFraction));
         Assert.True(ship.Supplies >= 0f && ship.Ammo >= 0f && ship.Fuel >= 0f && ship.Energy >= 0f);
-        Assert.True(ship.Crew >= 0);
+        Assert.True(ship.Crew >= -1); // 7.5: initializer records are blueprint-only (Crew = -1 unknown)
         foreach (float v in ship.Cargo.Values) Assert.True(v >= 0f && !float.IsNaN(v));
     }
 

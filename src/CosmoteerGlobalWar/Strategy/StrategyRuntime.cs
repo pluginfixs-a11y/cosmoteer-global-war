@@ -172,6 +172,8 @@ internal sealed class StrategyRuntime
     public void OnGameStarting(GameRoot game, GlobalWarSaveState state, bool loaded)
     {
         _gameRef = game;
+        // iceman-05: live station health/position sync mutates saved strategy state; bump the hash-cache key.
+        _stationLod.OnRecordMutated = () => _liveRevision++;
         ResetRuntimeState(state);
         // Events already present in a loaded state were logged before the save; only log new ones.
         if (state.Strategy != null)
@@ -220,6 +222,8 @@ internal sealed class StrategyRuntime
             ModEntry.Log("STRAT station blueprints ok=" + stationOk.ToString(CultureInfo.InvariantCulture)
                 + " missing=" + stationMissing.ToString(CultureInfo.InvariantCulture)
                 + " ai=" + (stationAiOk ? "1/1" : "0/1"));
+            bool fleetAiOk = StrategyAdapter.VerifyFleetAi();
+            ModEntry.Log("STRAT fleet ai " + (fleetAiOk ? "ok=Normal" : "missing=Normal"));
         }
         // Adopt tagged ships whenever they are already present in the sim (load, world re-entry,
         // or runtime recreation without the loaded flag); AdoptExisting is idempotent via tags.
@@ -900,7 +904,8 @@ internal sealed class StrategyRuntime
             }
             long key = MaterializationPlanner.Key(StrategyRecordKind.Fleet, fleet.Id);
             bool inCombat = pendingKeys.Contains(key);
-            IssueMoveForPinnedUnit(game, fleet.Ships, key, RecordIdText(StrategyRecordKind.Fleet, fleet.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: true);
+            int preferredStationId = fleet.State == FleetState.Attack ? fleet.TargetStationId : 0;
+            IssueMoveForPinnedUnit(game, strategy, fleet.Ships, key, RecordIdText(StrategyRecordKind.Fleet, fleet.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: true, preferredStationId);
         }
         for (int i = 0; i < strategy.Convoys.Count; i++)
         {
@@ -947,7 +952,7 @@ internal sealed class StrategyRuntime
             }
             long key = MaterializationPlanner.Key(StrategyRecordKind.Convoy, convoy.Id);
             bool inCombat = pendingKeys.Contains(key);
-            IssueMoveForPinnedUnit(game, convoy.Ships, key, RecordIdText(StrategyRecordKind.Convoy, convoy.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: false);
+            IssueMoveForPinnedUnit(game, strategy, convoy.Ships, key, RecordIdText(StrategyRecordKind.Convoy, convoy.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: false, preferredStationId: 0);
         }
         _commandTargets.Clear();
         foreach (KeyValuePair<long, string> kv in nextTargets)
@@ -984,6 +989,7 @@ internal sealed class StrategyRuntime
 
     private void IssueMoveForPinnedUnit(
         GameRoot game,
+        StrategyState strategy,
         List<ShipRecord> records,
         long unitKey,
         string recordLabel,
@@ -993,12 +999,25 @@ internal sealed class StrategyRuntime
         Dictionary<long, string> nextTargets,
         bool inCombat,
         double now,
-        bool allowAiBoost)
+        bool allowAiBoost,
+        int preferredStationId)
     {
-        string targetKey = mode + ":" + StrategyRuntimeRules.TargetKey(target);
-        nextTargets[unitKey] = targetKey;
-        bool targetSame = _commandTargets.TryGetValue(unitKey, out string? previous) && string.Equals(previous, targetKey, StringComparison.Ordinal);
-        int issued = 0;
+        // 7.5: a pending real battle turns the move into Attack on the live hostile ship (including a
+        // materialized station); otherwise Move to the strategic destination.
+        string? targetUnitKey = FleetCommandRules.FindHostileTargetUnitKey(strategy, recordLabel, preferredStationId);
+        Ship? targetShip = null;
+        string targetLiveKey = "";
+        bool hasTarget = false;
+        if (targetUnitKey != null && TryGetLiveShipForUnit(game, strategy, targetUnitKey, out targetShip, out targetLiveKey))
+        {
+            hasTarget = true;
+        }
+        string cacheKey = FleetCommandRules.BuildCacheKey(mode, target, targetUnitKey, targetLiveKey, hasTarget);
+        nextTargets[unitKey] = cacheKey;
+        bool cacheChanged = !(_commandTargets.TryGetValue(unitKey, out string? previous) && string.Equals(previous, cacheKey, StringComparison.Ordinal));
+        int issuedAttack = 0;
+        int issuedMove = 0;
+        bool modeAllowsBoost = allowAiBoost && (mode == "retreat" || mode == "move");
         for (int i = 0; i < records.Count; i++)
         {
             int recordId = records[i].Id;
@@ -1010,33 +1029,83 @@ internal sealed class StrategyRuntime
             {
                 continue;
             }
-            if (!targetSame)
+            bool attackValid = hasTarget && targetShip != null && CanAttackTarget(ship, targetShip);
+            bool wantAttack = FleetCommandRules.PreferAttack(hasTarget, attackValid);
+            // A real-battle target that is not attackable yet (out of radar) still pulls the ship toward
+            // the live target, never to the strategic destination (patrol/home) away from the fight.
+            WorldVector2 moveTarget = target;
+            if (hasTarget && targetShip != null)
             {
                 try
                 {
-                    Vector2 fp = StrategyAdapter.FormationPosition(target, i, maxR);
-                    CommandID cmdId = ship.Commands.AllocGlobalCommandID();
-                    var move = new MoveCommand(ship, cmdId, new Vector2(fp.X, fp.Y), null, CollisionAvoidanceFlags.None, isTentative: false);
-                    ship.Commands.EnqueueCommand(move, append: false, confirmed: true);
-                    issued++;
+                    Vector2 tc = targetShip.WorldCenter;
+                    if (float.IsFinite(tc.X) && float.IsFinite(tc.Y))
+                    {
+                        moveTarget = new WorldVector2(tc.X, tc.Y);
+                    }
+                }
+                catch
+                {
+                    // disposed target: keep strategic destination
+                }
+            }
+            var current = ship.Commands != null ? ship.Commands.CurConfirmedCommand : null;
+            bool currentMatches;
+            if (wantAttack)
+            {
+                currentMatches = current is AttackCommand attack && ReferenceEquals(attack.Target, targetShip) && attack.IsValid();
+            }
+            else
+            {
+                currentMatches = current is MoveCommand move && move.IsValid();
+            }
+            if (FleetCommandRules.NeedsCommand(cacheChanged, currentMatches))
+            {
+                try
+                {
+                    if (wantAttack && targetShip != null)
+                    {
+                        CommandID cmdId = ship.Commands.AllocGlobalCommandID();
+                        var attack = new AttackCommand(ship, cmdId, targetShip, CollisionAvoidanceFlags.All, isTentative: false, isConfirmed: true);
+                        if (attack.IsValid())
+                        {
+                            ship.Commands.EnqueueCommand(attack, append: false, confirmed: true);
+                            issuedAttack++;
+                        }
+                        else
+                        {
+                            IssueMoveCommand(ship, moveTarget, i, maxR);
+                            issuedMove++;
+                        }
+                    }
+                    else
+                    {
+                        IssueMoveCommand(ship, moveTarget, i, maxR);
+                        issuedMove++;
+                    }
                 }
                 catch (Exception ex)
                 {
                     ModEntry.LogOnce("STRAT cmd error record=" + recordLabel + ": " + ex.GetType().Name + ": " + ex.Message);
                 }
             }
-            // H6-1/Q113: evaluated every pass, not only on target change: an AI boost cancelled by
-            // combat, a snapshot cancel or an earlier Recovery must be retried once conditions allow.
+            // Q113 C: AI boost only for retreat/move, never in combat or with a hostile nearby; leaving
+            // an eligible mode cancels an active AI boost. Manual (non-AI) boosts are never touched.
             try
             {
-                if (inCombat)
+                // Only move/retreat modes can start a boost; skip the O(n) scan for other modes/convoys/combat.
+                bool hostileNearby = modeAllowsBoost && !inCombat && HasHostileNearby(game, ship, 30000f);
+                if (inCombat || hostileNearby)
                 {
                     BoostManager.NotifyAiCombat(ship, now);
                 }
-                else if (allowAiBoost)
+                else if (!modeAllowsBoost)
                 {
-                    // Only military fleets use AI boost; civilian convoys keep normal travel.
-                    BoostManager.TryStartAiBoost(ship, inCombat: false, now);
+                    BoostManager.CancelAiBoost(ship, now);
+                }
+                else
+                {
+                    BoostManager.TryStartAiBoost(ship, inCombat: false, now, modeAllowsBoost: true);
                 }
             }
             catch (Exception ex)
@@ -1044,12 +1113,116 @@ internal sealed class StrategyRuntime
                 ModEntry.LogOnce("STRAT boost cmd error record=" + recordLabel + ": " + ex.GetType().Name + ": " + ex.Message);
             }
         }
-        if (issued > 0)
+        if (issuedAttack > 0 || issuedMove > 0)
         {
             ModEntry.Log("STRAT cmd record=" + recordLabel + " mode=" + mode
+                + " cmd=" + (issuedAttack > 0 ? "Attack" : "Move")
                 + " target=" + StrategyRuntimeRules.TargetKey(target)
-                + " ships=" + issued.ToString(CultureInfo.InvariantCulture));
+                + " targetId=" + (hasTarget ? targetLiveKey + ":" + targetUnitKey : "-")
+                + " ships=" + (issuedAttack + issuedMove).ToString(CultureInfo.InvariantCulture));
         }
+    }
+
+    private static void IssueMoveCommand(Ship ship, WorldVector2 target, int index, float maxR)
+    {
+        Vector2 fp = StrategyAdapter.FormationPosition(target, index, maxR);
+        CommandID cmdId = ship.Commands.AllocGlobalCommandID();
+        var move = new MoveCommand(ship, cmdId, new Vector2(fp.X, fp.Y), null, CollisionAvoidanceFlags.None, isTentative: false);
+        ship.Commands.EnqueueCommand(move, append: false, confirmed: true);
+    }
+
+    private static bool CanAttackTarget(Ship ship, Ship target)
+    {
+        try
+        {
+            if (ship == null || target == null || target.IsDisposed) return false;
+            if (ship.Sim == null || !target.ExistsInSim(ship.Sim)) return false;
+            if (target.IsJunk) return false;
+            if (!ship.IsEnemiesWith(target)) return false;
+            if (!target.CanBeAttackedBy(ship)) return false;
+            // AttackCommand.IsValid() also requires the target to be within radar of the ship's team.
+            return target.IsWithinRadarOfTeam(ship.Metadata.Team);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool TryGetLiveShipForUnit(GameRoot game, StrategyState strategy, string unitKeyText, out Ship? ship, out string liveKey)
+    {
+        ship = null;
+        liveKey = "";
+        if (!StrategyUnitKey.TryParse(unitKeyText, out StrategyRecordKind kind, out int id)) return false;
+        if (kind == StrategyRecordKind.Station)
+        {
+            if (_stationLod.TryGetLiveShip(id, out Ship? stationShip) && stationShip != null && !stationShip.IsDisposed)
+            {
+                ship = stationShip;
+                liveKey = unitKeyText;
+                return true;
+            }
+            return false;
+        }
+        List<ShipRecord>? ships = null;
+        if (kind == StrategyRecordKind.Fleet)
+        {
+            for (int i = 0; i < strategy.Fleets.Count; i++) if (strategy.Fleets[i].Id == id) { ships = strategy.Fleets[i].Ships; break; }
+        }
+        else
+        {
+            for (int i = 0; i < strategy.Convoys.Count; i++) if (strategy.Convoys[i].Id == id) { ships = strategy.Convoys[i].Ships; break; }
+        }
+        if (ships == null) return false;
+        for (int i = 0; i < ships.Count; i++)
+        {
+            if (!_shipsByRecordId.TryGetValue(ships[i].Id, out Ship? candidate) || candidate == null) continue;
+            try
+            {
+                if (candidate.IsDisposed || !candidate.ExistsInSim(game.Sim) || IsJunkShip(candidate)) continue;
+                ship = candidate;
+                liveKey = ships[i].Id.ToString(CultureInfo.InvariantCulture);
+                return true;
+            }
+            catch
+            {
+                // disposed ship
+            }
+        }
+        return false;
+    }
+
+    private static bool HasHostileNearby(GameRoot game, Ship ship, float meters)
+    {
+        if (game.Sim == null || ship == null) return false;
+        float sq = meters * meters;
+        try
+        {
+            Vector2 own = ship.WorldCenter;
+            foreach (Ship other in game.Sim.Ships)
+            {
+                if (other == null || ReferenceEquals(other, ship) || other.IsDisposed) continue;
+                if (IsJunkShip(other)) continue;
+                try
+                {
+                    if (!other.ExistsInSim(game.Sim)) continue;
+                    if (!ship.IsEnemiesWith(other)) continue;
+                    Vector2 oc = other.WorldCenter;
+                    float dx = oc.X - own.X;
+                    float dy = oc.Y - own.Y;
+                    if (dx * dx + dy * dy <= sq) return true;
+                }
+                catch
+                {
+                    // disposed ship
+                }
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        return false;
     }
 
     private HashSet<long> CollectPendingKeys(StrategyState strategy)
@@ -1116,7 +1289,7 @@ internal sealed class StrategyRuntime
             Id = id,
             Position = position,
             ShipCount = ships.Count,
-            IsCritical = factionId == StrategyFactions.CoalitionA,
+            IsCritical = StrategyRules.IsCritical(factionId),
             IsPendingPair = inPending
         });
         if (pinnedNow)
@@ -1376,7 +1549,7 @@ internal sealed class StrategyRuntime
             {
                 Vector2 pos = StrategyAdapter.FormationPosition(job.BasePos, index, job.MaxR);
                 float oldHealth = shipRecord.HealthFraction;
-                int oldCrew = shipRecord.Crew;
+                int oldCrew = shipRecord.CrewFromShip ? shipRecord.Crew : -1;
                 bool hadBytes = !string.IsNullOrEmpty(shipRecord.StateBytes);
                 Ship? ship = StrategyAdapter.CreateShip(game, shipRecord, pos, out string error, out bool wasRestored, job.MaxR);
                 if (ship == null)
@@ -1570,6 +1743,7 @@ internal sealed class StrategyRuntime
             bound++;
         }
         _failedMaterializations.Remove(MaterializationPlanner.Key(job.Kind, job.Id));
+        _commandTargets.Remove(MaterializationPlanner.Key(job.Kind, job.Id));
         double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - job.StartedTs) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         string firstPlayer = firstBound != null ? firstBound.Metadata.PlayerIndex.ToString(CultureInfo.InvariantCulture) : "?";
         bool blueprintFallback = false;
@@ -1814,6 +1988,7 @@ internal sealed class StrategyRuntime
                 // H6-3: boost is not serialized; a forced snapshot cancel restores shields first.
                 double dematNow = game.Sim != null ? game.Sim.LogicalTime.Seconds : job.Now;
                 BoostManager.PrepareForSnapshot(ship, dematNow);
+                StrategyAdapter.ClearAttackTargetForSnapshot(ship);
                 string encodedBytes = StrategyAdapter.EncodeShipState(ship, out int rawBytes);
                 job.Encoded.Add((record, ship, encodedBytes, rawBytes));
                 frameProcessed++;
@@ -1875,6 +2050,7 @@ internal sealed class StrategyRuntime
         ClearNonLivePins(job.Ships);
         _failedMaterializations.Remove(dematKey);
         _failedDematerializations.Remove(dematKey);
+        _commandTargets.Remove(dematKey);
         if (unitPosition.HasValue)
         {
             if (job.Kind == StrategyRecordKind.Fleet)
@@ -2250,6 +2426,8 @@ internal sealed class StrategyRuntime
                 string? unitKey = kv.Value.MaterializedUnitKey;
                 if (unitKey != null) _materializedKeys.Add(unitKey);
             }
+            // 7.5: materialized stations participate in real battles under S<id>.
+            _stationLod.AppendMaterializedKeys(_materializedKeys);
             resolutions = _battles.Sync(strategy, _materializedKeys, strengthOf, factionOf);
         }
         else
@@ -2418,6 +2596,7 @@ internal sealed class StrategyRuntime
             if (deadOwnerKeys.TryGetValue(shipRecordId, out long ownerKey))
             {
                 _failedMaterializations.Remove(ownerKey);
+                _commandTargets.Remove(ownerKey);
             }
             if (lostFleet != null || lostConvoy != null)
             {
@@ -2435,7 +2614,7 @@ internal sealed class StrategyRuntime
         for (int i = 0; i < resolutions.Count; i++)
         {
             RealBattleResolution r = resolutions[i];
-            if (StrategySim.ResolveRealBattle(strategy, world, r.KindA, r.IdA, r.KindB, r.IdB, r.WinnerFaction, strategy.Tick, r.LostA, r.LostB))
+            if (StrategySim.ResolveRealBattle(strategy, world, r.KindA, r.IdA, r.KindB, r.IdB, r.WinnerFaction, strategy.Tick, r.LostA, r.LostB, r.FactionA, r.FactionB))
             {
                 ModEntry.Log("STRAT realbattle pair=" + r.PairKey
                     + " winner=" + r.WinnerFaction.ToString(CultureInfo.InvariantCulture)
@@ -2475,20 +2654,27 @@ internal sealed class StrategyRuntime
 
     private static float UnitStrength(StrategyState strategy, string unitKey)
     {
-        if (string.IsNullOrEmpty(unitKey) || unitKey.Length < 2) return 0f;
-        if (!int.TryParse(unitKey.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return 0f;
-        if (unitKey[0] == 'F')
+        if (!StrategyUnitKey.TryParse(unitKey, out StrategyRecordKind kind, out int id)) return 0f;
+        if (kind == StrategyRecordKind.Fleet)
         {
             for (int i = 0; i < strategy.Fleets.Count; i++)
             {
                 if (strategy.Fleets[i].Id == id) return AutoBattle.RawStrength(strategy.Fleets[i].Ships);
             }
         }
-        else if (unitKey[0] == 'C')
+        else if (kind == StrategyRecordKind.Convoy)
         {
             for (int i = 0; i < strategy.Convoys.Count; i++)
             {
                 if (strategy.Convoys[i].Id == id) return AutoBattle.RawStrength(strategy.Convoys[i].Ships);
+            }
+        }
+        else if (kind == StrategyRecordKind.Station)
+        {
+            for (int i = 0; i < strategy.Stations.Count; i++)
+            {
+                StationRecord station = strategy.Stations[i];
+                if (station.Id == id) return StrategyRuntimeRules.StationBattleStrength(station.Health, station.DestroyedAtTick);
             }
         }
         return 0f;
@@ -2496,41 +2682,31 @@ internal sealed class StrategyRuntime
 
     private static int UnitFaction(StrategyState strategy, string unitKey)
     {
-        if (string.IsNullOrEmpty(unitKey) || unitKey.Length < 2) return -1;
-        if (!int.TryParse(unitKey.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return -1;
-        if (unitKey[0] == 'F')
-        {
-            for (int i = 0; i < strategy.Fleets.Count; i++)
-            {
-                if (strategy.Fleets[i].Id == id) return strategy.Fleets[i].FactionId;
-            }
-        }
-        else if (unitKey[0] == 'C')
-        {
-            for (int i = 0; i < strategy.Convoys.Count; i++)
-            {
-                if (strategy.Convoys[i].Id == id) return strategy.Convoys[i].FactionId;
-            }
-        }
-        return -1;
+        return StrategySim.TryGetUnitFaction(strategy, unitKey);
     }
 
     private static int UnitShipCount(StrategyState strategy, string unitKey)
     {
-        if (string.IsNullOrEmpty(unitKey) || unitKey.Length < 2) return 0;
-        if (!int.TryParse(unitKey.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return 0;
-        if (unitKey[0] == 'F')
+        if (!StrategyUnitKey.TryParse(unitKey, out StrategyRecordKind kind, out int id)) return 0;
+        if (kind == StrategyRecordKind.Fleet)
         {
             for (int i = 0; i < strategy.Fleets.Count; i++)
             {
                 if (strategy.Fleets[i].Id == id) return strategy.Fleets[i].Ships.Count;
             }
         }
-        else if (unitKey[0] == 'C')
+        else if (kind == StrategyRecordKind.Convoy)
         {
             for (int i = 0; i < strategy.Convoys.Count; i++)
             {
                 if (strategy.Convoys[i].Id == id) return strategy.Convoys[i].Ships.Count;
+            }
+        }
+        else if (kind == StrategyRecordKind.Station)
+        {
+            for (int i = 0; i < strategy.Stations.Count; i++)
+            {
+                if (strategy.Stations[i].Id == id) return 1;
             }
         }
         return 0;
@@ -2643,7 +2819,7 @@ internal sealed class StrategyRuntime
         {
             FleetRecord fleet = strategy.Fleets[i];
             long key = MaterializationPlanner.Key(StrategyRecordKind.Fleet, fleet.Id);
-            bool priority = fleet.FactionId == StrategyFactions.CoalitionA;
+            bool priority = StrategyRules.IsCritical(fleet.FactionId);
             bool protectedRecord = StrategyRuntimeRules.IsProtectedFromPrune(StrategySim.IsPinned(fleet.Ships), pending.Contains(MaterializationPlanner.Key(fleet)), priority);
             AddShipsBytes(fleet.Ships, key, fleet.Id, fleet.Position, protectedRecord, priority, ref total, candidates);
         }
@@ -2651,7 +2827,7 @@ internal sealed class StrategyRuntime
         {
             ConvoyRecord convoy = strategy.Convoys[i];
             long key = MaterializationPlanner.Key(StrategyRecordKind.Convoy, convoy.Id);
-            bool priority = convoy.FactionId == StrategyFactions.CoalitionA;
+            bool priority = StrategyRules.IsCritical(convoy.FactionId);
             bool protectedRecord = StrategyRuntimeRules.IsProtectedFromPrune(StrategySim.IsPinned(convoy.Ships), pending.Contains(MaterializationPlanner.Key(convoy)), priority);
             AddShipsBytes(convoy.Ships, key, convoy.Id, convoy.Position, protectedRecord, priority, ref total, candidates);
         }
@@ -2677,6 +2853,24 @@ internal sealed class StrategyRuntime
 
     private void NotifyAiCombatForUnit(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int id, double now)
     {
+        if (kind == StrategyRecordKind.Station)
+        {
+            if (_stationLod.TryGetLiveShip(id, out Ship? stationShip) && stationShip != null)
+            {
+                try
+                {
+                    if (!stationShip.IsDisposed && stationShip.ExistsInSim(game.Sim) && !IsJunkShip(stationShip))
+                    {
+                        BoostManager.NotifyAiCombat(stationShip, now);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ModEntry.LogOnce("STRAT boost combat error station=" + id.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+                }
+            }
+            return;
+        }
         List<ShipRecord>? ships = null;
         if (kind == StrategyRecordKind.Fleet)
         {
@@ -2730,6 +2924,7 @@ internal sealed class StrategyRuntime
         StrategyRecordKind kind;
         if (text[0] == 'F') kind = StrategyRecordKind.Fleet;
         else if (text[0] == 'C') kind = StrategyRecordKind.Convoy;
+        else if (text[0] == 'S') kind = StrategyRecordKind.Station;
         else return false;
         if (!int.TryParse(text.Slice(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id <= 0) return false;
         key = MaterializationPlanner.Key(kind, id);

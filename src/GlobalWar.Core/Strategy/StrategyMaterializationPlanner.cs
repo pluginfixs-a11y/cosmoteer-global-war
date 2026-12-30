@@ -19,7 +19,7 @@ public sealed class PlannerRecord
     public int Id { get; set; }
     public WorldVector2 Position { get; set; }
     public int ShipCount { get; set; }
-    /// <summary>High-priority eviction protection (CoalitionA): not evicted by the ship budget.</summary>
+    /// <summary>High-priority eviction protection (CoalitionA/CoalitionB, StrategyRules.IsCritical): evicted only after all non-critical records.</summary>
     public bool IsCritical { get; set; }
     /// <summary>Unit is part of an active pending real-battle pair: never dematerialized, materialized out-of-radius/over-budget.</summary>
     public bool IsPendingPair { get; set; }
@@ -78,6 +78,12 @@ public static class MaterializationPlanner
         if (shipBudget < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(shipBudget));
+        }
+        if (!float.IsFinite(materializeRadiusMeters) || !float.IsFinite(dematerializeRadiusMeters)
+            || materializeRadiusMeters < 0f || dematerializeRadiusMeters < 0f
+            || materializeRadiusMeters > dematerializeRadiusMeters)
+        {
+            throw new ArgumentOutOfRangeException(nameof(materializeRadiusMeters), "Materialization radii must be finite, non-negative and materialize <= dematerialize");
         }
         var plan = new MaterializationPlan();
         var pinned = new HashSet<long>(pinnedKeys);
@@ -167,7 +173,9 @@ public static class MaterializationPlanner
             }
         }
 
-        // 2. Evict farthest non-critical pinned records until the ship budget fits.
+        // 2. Evict farthest pinned records until the ship budget fits: non-critical first, then
+        // critical (CoalitionA/CoalitionB) only if the budget still overflows. Pending pairs and
+        // busy jobs are never evicted.
         int pinnedShips = 0;
         for (int i = 0; i < keptPinned.Count; i++)
         {
@@ -189,21 +197,29 @@ public static class MaterializationPlanner
                 return ka.CompareTo(kb);
             });
             var evictSet = new HashSet<long>();
-            foreach (PlannerRecord r in evictOrder)
+            for (int phase = 0; phase < 2 && pinnedShips > shipBudget; phase++)
             {
-                if (pinnedShips <= shipBudget)
+                bool criticalPhase = phase == 1;
+                foreach (PlannerRecord r in evictOrder)
                 {
-                    break;
+                    if (pinnedShips <= shipBudget)
+                    {
+                        break;
+                    }
+                    if (r.IsCritical != criticalPhase)
+                    {
+                        continue;
+                    }
+                    long key = Key(r.Kind, r.Id);
+                    if (r.IsPendingPair || busy.Contains(key) || evictSet.Contains(key))
+                    {
+                        continue;
+                    }
+                    evictSet.Add(key);
+                    dematKeys.Add(key);
+                    pinnedShips -= r.ShipCount;
+                    plan.ToDematerialize.Add(r);
                 }
-                long key = Key(r.Kind, r.Id);
-                if (r.IsCritical || r.IsPendingPair || busy.Contains(key))
-                {
-                    continue;
-                }
-                evictSet.Add(key);
-                dematKeys.Add(key);
-                pinnedShips -= r.ShipCount;
-                plan.ToDematerialize.Add(r);
             }
             keptPinned.RemoveAll(r => evictSet.Contains(Key(r.Kind, r.Id)));
         }
@@ -213,8 +229,8 @@ public static class MaterializationPlanner
         // Pending-pair records are prioritized and may be materialized outside the enter radius and
         // over budget up to StrategyConstants.CriticalOverBudgetShips, so the other side of a
         // pinned-vs-unpinned contact always gets real ships (no permanent pending deadlock).
-        // IsCritical (CoalitionA) does NOT bypass the enter radius or the budget here: it only
-        // protects already-pinned CoalitionA records from eviction in step 2.
+        // IsCritical (CoalitionA/CoalitionB) does NOT bypass the enter radius or the budget here: it only
+        // makes already-pinned critical records evicted after all non-critical records in step 2.
         var candidates = new List<PlannerRecord>();
         foreach (PlannerRecord r in recordsSorted)
         {

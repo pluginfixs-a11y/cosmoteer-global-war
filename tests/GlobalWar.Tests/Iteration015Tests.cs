@@ -365,12 +365,18 @@ public class Iteration015Tests
     }
 
     [Fact]
-    public void RecordKind_Station_KeyStable_NotAcceptedInPendingPair()
+    public void RecordKind_Station_KeyStable_AcceptedInPendingPair()
     {
         long key = MaterializationPlanner.Key(StrategyRecordKind.Station, 7);
         Assert.Equal(StrategyRecordKind.Station, (StrategyRecordKind)(int)(key >> 32));
         Assert.Equal(7, (int)(uint)key);
-        Assert.Throws<ArgumentOutOfRangeException>(() => StrategySim.PairKeyFor(StrategyRecordKind.Station, 7, StrategyRecordKind.Fleet, 1));
+        // 7.5: stations join pending pairs; the pair key is canonical (ordinal: "F1" < "S7").
+        Assert.Equal("F1:S7", StrategySim.PairKeyFor(StrategyRecordKind.Station, 7, StrategyRecordKind.Fleet, 1));
+        Assert.True(StrategySim.TryParsePairKey("F1:S7", out StrategyRecordKind kindA, out int idA, out StrategyRecordKind kindB, out int idB));
+        Assert.Equal(StrategyRecordKind.Fleet, kindA);
+        Assert.Equal(1, idA);
+        Assert.Equal(StrategyRecordKind.Station, kindB);
+        Assert.Equal(7, idB);
         Assert.False(StrategySim.TryParsePairKey("S7:F1", out _, out _, out _, out _));
     }
 

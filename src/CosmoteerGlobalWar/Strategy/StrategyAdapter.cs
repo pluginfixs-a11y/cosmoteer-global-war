@@ -10,6 +10,7 @@ using Cosmoteer.Resources;
 using Cosmoteer.Ships.Parts;
 using Cosmoteer.Ships;
 using Cosmoteer.Ships.AI;
+using Cosmoteer.Ships.Commands;
 using Cosmoteer.Simulation;
 using GlobalWar.Core.Combat;
 using GlobalWar.Core.Strategy;
@@ -82,6 +83,76 @@ internal static class StrategyAdapter
                 + " ids=" + string.Join(",", missingList) + " ai=" + (aiOk ? "ok" : "missing:DefensePlatform"));
         }
         return (ok, missing, aiOk);
+    }
+
+    /// <summary>7.5: preflight for fleet/convoy ShipAI rules ("Normal").</summary>
+    public static bool VerifyFleetAi()
+    {
+        return GameApp.Rules.ShipAIs != null
+            && GameApp.Rules.ShipAIs.ContainsKey(new ID<ShipAIRules>("Normal"));
+    }
+
+    /// <summary>
+    /// 7.5: assigns a fresh "Normal" ShipAI to a materialized fleet/convoy ship with all strategy
+    /// modules removed (they would overwrite confirmed Attack/Move commands). Tactics/targeting/comms
+    /// modules stay, so weapons aim and fire at the confirmed AttackCommand target. Origin is reset
+    /// to the spawn position (stale patrol origin from a previous materialization is discarded).
+    /// </summary>
+    public static bool AttachFleetAi(Ship ship, Vector2 spawnPos)
+    {
+        if (ship == null)
+        {
+            return false;
+        }
+        if (GameApp.Rules.ShipAIs == null || !GameApp.Rules.ShipAIs.TryGetValue(new ID<ShipAIRules>("Normal"), out ShipAIRules? aiRules))
+        {
+            return false;
+        }
+        var ai = new ShipAI(aiRules);
+        var strategyModules = new List<AIStrategyModule>(ai.StrategyModules);
+        for (int i = 0; i < strategyModules.Count; i++)
+        {
+            ai.RemoveModule(strategyModules[i]);
+        }
+        ai.Origin = spawnPos;
+        ShipAI? oldAi = ship.AI;
+        if (oldAi != null)
+        {
+            // Ship.AI setter only detaches (Node = null); dispose the old AI explicitly so its modules
+            // do not leak across repeated materialize/dematerialize cycles.
+            ship.AI = null;
+            try
+            {
+                oldAi.Dispose();
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT fleet ai dispose error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+        ship.AI = ai;
+        return true;
+    }
+
+    /// <summary>
+    /// 7.5: AttackCommand serializes its target Ship (and through it the target's whole command/AI
+    /// graph) into StateBytes. Before the dematerialization snapshot replace a confirmed AttackCommand
+    /// with a plain MoveCommand to the current position; the runtime reissues Attack/Move after remat.
+    /// </summary>
+    public static void ClearAttackTargetForSnapshot(Ship ship)
+    {
+        if (ship == null || ship.Commands == null)
+        {
+            return;
+        }
+        if (!(ship.Commands.CurConfirmedCommand is AttackCommand))
+        {
+            return;
+        }
+        Vector2 center = ship.WorldCenter;
+        CommandID cmdId = ship.Commands.AllocGlobalCommandID();
+        var move = new MoveCommand(ship, cmdId, new Vector2(center.X, center.Y), null, CollisionAvoidanceFlags.None, isTentative: false);
+        ship.Commands.EnqueueCommand(move, append: false, confirmed: true);
     }
 
     /// <summary>7.4: station health fraction (sum part health / sum max health, same scale as CaptureSummary).</summary>
@@ -280,6 +351,7 @@ internal static class StrategyAdapter
                 record.HealthFraction = Math.Clamp(health / maxHealth, 0f, 1f);
             }
             record.Crew = ship.Crew.Assigned.Count;
+            record.CrewFromShip = true;
             record.Position = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y);
 
             // Summary fields are in strategic 0..100 units (same scale as the initial records).
@@ -346,6 +418,11 @@ internal static class StrategyAdapter
         Ship? ship = null;
         try
         {
+            if (!VerifyFleetAi())
+            {
+                error = "ai missing: Normal";
+                return null;
+            }
             if (!string.IsNullOrEmpty(record.StateBytes))
             {
                 try
@@ -431,11 +508,21 @@ internal static class StrategyAdapter
                     spawnPos = finalHeat;
                 }
             }
+            if (!AttachFleetAi(ship, spawnPos))
+            {
+                error = "ai missing: Normal";
+                try { ship.Dispose(); } catch { }
+                return null;
+            }
             ship.WorldCenter = spawnPos;
             ship.Tags ??= new HashSet<ID<SimObjectSpawner>>();
             ship.Tags.Add(new ID<SimObjectSpawner>(TagFor(record.Id)));
             game.Sim.Ships.Add(ship, giveDefaultCommand: false, reseedShipRand: false);
             game.Sim.Ships.RefreshShipPosition(ship);
+            // Blueprint-loaded ships can keep CanExecuteCommands=false (command providers became operational
+            // before the command manager was active); refresh once the ship is in the sim so ShipAI and
+            // confirmed Attack/Move commands actually run.
+            try { ship.Commands.RefreshCanExecuteCommands(); } catch (Exception ex) { ModEntry.LogOnce("STRAT fleet commands refresh error: " + ex.GetType().Name + ": " + ex.Message); }
             return ship;
         }
         catch (Exception ex)
@@ -481,7 +568,10 @@ internal static class StrategyAdapter
                 part.Health = StrategyRuntimeRules.ScalePartHealth(max, fraction);
             }
         }
-        if (record.Crew >= 0)
+        // 7.5: only a real crew summary (captured from a live ship) may trim the blueprint crew.
+        // Blueprint-only records (initializer, old v4 saves) keep the full crew so command providers
+        // and weapons stay operational (CanExecuteCommands) after the first materialization.
+        if (record.Crew >= 0 && record.CrewFromShip)
         {
             try
             {

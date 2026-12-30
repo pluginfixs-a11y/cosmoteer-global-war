@@ -47,11 +47,7 @@ public sealed class RealBattleTracker
 
     public static string UnitKey(StrategyRecordKind kind, int id)
     {
-        if (kind != StrategyRecordKind.Fleet && kind != StrategyRecordKind.Convoy)
-        {
-            throw new ArgumentOutOfRangeException(nameof(kind), "Only fleet/convoy units can be in a real battle");
-        }
-        return (kind == StrategyRecordKind.Fleet ? "F" : "C") + id.ToString(CultureInfo.InvariantCulture);
+        return StrategyUnitKey.Text(kind, id);
     }
 
     public void Reset()
@@ -114,15 +110,33 @@ public sealed class RealBattleTracker
             string keyB = UnitKey(b.KindB, b.IdB);
             float sA = strengthOf(keyA);
             float sB = strengthOf(keyB);
-            bool damaged = sA < b.StartStrengthA - StrategyRuntimeRules.PendingPairDamageEpsilon
+            int factionNowA = factionOf(keyA);
+            int factionNowB = factionOf(keyB);
+            // 7.5: a materialized station captured through the real siege changes owner and resets health
+            // to 1 before Sync runs; the owner change is the battle outcome (the capturing fleet won).
+            bool stationCaptured = (b.KindA == StrategyRecordKind.Station && factionNowA != b.FactionA)
+                || (b.KindB == StrategyRecordKind.Station && factionNowB != b.FactionB);
+            bool damaged = stationCaptured
+                || sA < b.StartStrengthA - StrategyRuntimeRules.PendingPairDamageEpsilon
                 || sB < b.StartStrengthB - StrategyRuntimeRules.PendingPairDamageEpsilon;
             if (b.LostA == 0 && b.LostB == 0 && !damaged)
             {
                 continue; // clean separation: not a battle
             }
-            int winner = StrategyRuntimeRules.DecideWinnerOnWipe(
-                b.FactionA, b.FactionB, wipedA: false, wipedB: false, sA, sB, b.LostA, b.LostB, keyA, keyB);
-            result.Add(MakeResolution(b, winner, "separated"));
+            int winner;
+            string reason;
+            if (stationCaptured)
+            {
+                winner = b.KindA == StrategyRecordKind.Station && factionNowA != b.FactionA ? factionNowA : factionNowB;
+                reason = "captured";
+            }
+            else
+            {
+                winner = StrategyRuntimeRules.DecideWinnerOnWipe(
+                    b.FactionA, b.FactionB, wipedA: false, wipedB: false, sA, sB, b.LostA, b.LostB, keyA, keyB);
+                reason = "separated";
+            }
+            result.Add(MakeResolution(b, winner, reason));
         }
 
         // Open new battles for pending pairs with both sides materialized.
@@ -134,10 +148,6 @@ public sealed class RealBattleTracker
                 continue;
             }
             if (!StrategySim.TryParsePairKey(pairKey, out StrategyRecordKind kindA, out int idA, out StrategyRecordKind kindB, out int idB))
-            {
-                continue;
-            }
-            if (kindA == StrategyRecordKind.Station || kindB == StrategyRecordKind.Station)
             {
                 continue;
             }

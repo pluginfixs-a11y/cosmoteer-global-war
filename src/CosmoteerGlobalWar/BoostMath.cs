@@ -302,9 +302,9 @@ public static class BoostAiPolicy
     /// AI boost may start only when enabled, outside combat, from Idle, with a real
     /// MoveCommand destination (a manual boost without a destination stays a player-only feature).
     /// </summary>
-    public static bool CanStart(bool aiBoostEnabled, bool inCombat, BoostPhase phase, bool hasMoveLocation)
+    public static bool CanStart(bool aiBoostEnabled, bool inCombat, BoostPhase phase, bool hasMoveLocation, bool modeAllowsBoost = true)
     {
-        return aiBoostEnabled && !inCombat && phase == BoostPhase.Idle && hasMoveLocation;
+        return aiBoostEnabled && !inCombat && phase == BoostPhase.Idle && hasMoveLocation && modeAllowsBoost;
     }
 
     /// <summary>An AI boost in any non-Idle phase is cancelled as soon as combat starts.</summary>

@@ -341,6 +341,22 @@ public static class WarSystem
                 station.FactionId = FactionModel.Pirates;
             }
         }
+        // 7.5 (prewave iceman-01/02): non-pinned loser fleets/convoys converted to pirates must not keep
+        // home/endpoint references to a pinnedHome station that stayed with the loser faction: those
+        // references would freeze convoys and break fleet resupply. Retarget to the nearest living
+        // pirate station; when none exists the reference stays (valid, ignored until a station exists).
+        var stationById = new Dictionary<int, StationRecord>();
+        var pirateStations = new List<StationRecord>();
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            StationRecord station = state.Stations[i];
+            stationById[station.Id] = station;
+            if (station.FactionId == FactionModel.Pirates && station.DestroyedAtTick == 0 && station.Health > 0f)
+            {
+                pirateStations.Add(station);
+            }
+        }
+        pirateStations.Sort((a, b) => a.Id.CompareTo(b.Id));
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             FleetRecord fleet = state.Fleets[i];
@@ -370,6 +386,14 @@ public static class WarSystem
                 fleet.TargetStationId = 0;
                 fleet.HuntPlayer = false;
                 fleet.LastOrderTick = 0;
+                if (stationById.TryGetValue(fleet.HomeStationId, out StationRecord? home) && home.FactionId != fleet.FactionId)
+                {
+                    StationRecord? nextHome = NearestLivingStation(pirateStations, fleet.Position, excludeId: 0);
+                    if (nextHome != null)
+                    {
+                        fleet.HomeStationId = nextHome.Id;
+                    }
+                }
             }
             for (int s = 0; s < fleet.Ships.Count; s++)
             {
@@ -397,6 +421,25 @@ public static class WarSystem
             {
                 convoy.FactionId = FactionModel.Pirates;
             }
+            bool fromValid = stationById.TryGetValue(convoy.FromStationId, out StationRecord? fromStation) && fromStation.FactionId == convoy.FactionId;
+            bool toValid = stationById.TryGetValue(convoy.ToStationId, out StationRecord? toStation) && toStation.FactionId == convoy.FactionId;
+            if (!fromValid)
+            {
+                StationRecord? nextFrom = NearestLivingStation(pirateStations, convoy.Position, excludeId: toValid ? convoy.ToStationId : 0);
+                if (nextFrom != null)
+                {
+                    convoy.FromStationId = nextFrom.Id;
+                    fromValid = true;
+                }
+            }
+            if (!toValid)
+            {
+                StationRecord? nextTo = NearestLivingStation(pirateStations, convoy.Position, excludeId: fromValid ? convoy.FromStationId : 0);
+                if (nextTo != null)
+                {
+                    convoy.ToStationId = nextTo.Id;
+                }
+            }
             for (int s = 0; s < convoy.Ships.Count; s++)
             {
                 if (convoy.Ships[s].FactionId == loserFaction)
@@ -405,5 +448,23 @@ public static class WarSystem
                 }
             }
         }
+    }
+
+    private static StationRecord? NearestLivingStation(List<StationRecord> living, WorldVector2 pos, int excludeId)
+    {
+        StationRecord? best = null;
+        float bestDist = float.MaxValue;
+        for (int i = 0; i < living.Count; i++)
+        {
+            StationRecord s = living[i];
+            if (s.Id == excludeId) continue;
+            float dist = s.Position.DistanceSquaredTo(pos);
+            if (best == null || dist < bestDist || (dist == bestDist && s.Id < best.Id))
+            {
+                best = s;
+                bestDist = dist;
+            }
+        }
+        return best;
     }
 }

@@ -264,6 +264,10 @@ public class BoostMathTests
         Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Charging, hasMoveLocation: true));
         Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Active, hasMoveLocation: true));
         Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Recovery, hasMoveLocation: true));
+        // 7.5 (Q113 C): AI boost only for retreat/move modes.
+        Assert.True(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: true));
+        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: false));
+        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: true, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: true));
 
         // Combat cancels any non-Idle AI boost phase.
         Assert.True(BoostAiPolicy.ShouldCancelOnCombat(inCombat: true, BoostPhase.Charging));

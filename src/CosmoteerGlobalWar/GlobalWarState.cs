@@ -225,7 +225,7 @@ public static class GlobalWarStateRules
             if (!Enum.IsDefined(typeof(StrategicPointKind), station.Kind)) errors.Add("strategy.stations[" + station.Id + "] invalid kind " + (int)station.Kind);
             if (!Finite(station.RadiusMeters) || station.RadiusMeters <= 0f) errors.Add("strategy.stations[" + station.Id + "].radiusMeters invalid");
             if (station.LastProductionTick < 0) errors.Add("strategy.stations[" + station.Id + "] negative lastProductionTick");
-            if (!FiniteNonNegative(station.Health)) errors.Add("strategy.stations[" + station.Id + "].health invalid");
+            if (!FiniteNonNegative(station.Health) || station.Health > 1f) errors.Add("strategy.stations[" + station.Id + "].health invalid");
             if (!FactionModel.IsKnown(station.FactionId)) errors.Add("strategy.stations[" + station.Id + "] unknown factionId " + station.FactionId);
             if (!Finite(station.Defense) || station.Defense <= 0f) errors.Add("strategy.stations[" + station.Id + "].defense invalid");
             if (station.DestroyedAtTick < 0) errors.Add("strategy.stations[" + station.Id + "] negative destroyedAtTick");
@@ -303,8 +303,8 @@ public static class GlobalWarStateRules
             string left = pair.Substring(0, colon);
             string right = pair.Substring(colon + 1);
             if (string.CompareOrdinal(left, right) >= 0) errors.Add("strategy.pendingPairs[" + i + "] units not ordered " + pair);
-            if (!ValidPendingUnit(left, fleetIds, convoyIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + left);
-            if (!ValidPendingUnit(right, fleetIds, convoyIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + right);
+            if (!ValidPendingUnit(left, fleetIds, convoyIds, stationIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + left);
+            if (!ValidPendingUnit(right, fleetIds, convoyIds, stationIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + right);
         }
         long prevEventId = long.MinValue;
         for (int i = 0; i < strategy.Events.Count; i++)
@@ -409,16 +409,12 @@ public static class GlobalWarStateRules
         }
     }
 
-    private static bool ValidPendingUnit(string key, HashSet<int> fleetIds, HashSet<int> convoyIds)
+    private static bool ValidPendingUnit(string key, HashSet<int> fleetIds, HashSet<int> convoyIds, HashSet<int> stationIds)
     {
-        if (key.Length < 2 || key.Length > 12) return false;
-        if (key[0] != 'F' && key[0] != 'C') return false;
-        for (int i = 1; i < key.Length; i++)
-        {
-            if (key[i] < '0' || key[i] > '9') return false;
-        }
-        if (!int.TryParse(key.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id)) return false;
-        return key[0] == 'F' ? fleetIds.Contains(id) : convoyIds.Contains(id);
+        if (!StrategyUnitKey.TryParse(key, out StrategyRecordKind kind, out int id)) return false;
+        if (kind == StrategyRecordKind.Fleet) return fleetIds.Contains(id);
+        if (kind == StrategyRecordKind.Convoy) return convoyIds.Contains(id);
+        return stationIds.Contains(id);
     }
 
     /// <summary>
@@ -445,6 +441,14 @@ public static class GlobalWarStateRules
                 if (strategy.Convoys[i] != null) convoyIds.Add(strategy.Convoys[i].Id);
             }
         }
+        var stationIds = new HashSet<int>();
+        if (strategy.Stations != null)
+        {
+            for (int i = 0; i < strategy.Stations.Count; i++)
+            {
+                if (strategy.Stations[i] != null) stationIds.Add(strategy.Stations[i].Id);
+            }
+        }
         return strategy.PendingPairs.RemoveAll(pair =>
         {
             if (string.IsNullOrEmpty(pair)) return false;
@@ -452,7 +456,7 @@ public static class GlobalWarStateRules
             if (colon <= 1 || colon >= pair.Length - 1) return false;
             string left = pair.Substring(0, colon);
             string right = pair.Substring(colon + 1);
-            return !ValidPendingUnit(left, fleetIds, convoyIds) || !ValidPendingUnit(right, fleetIds, convoyIds);
+            return !ValidPendingUnit(left, fleetIds, convoyIds, stationIds) || !ValidPendingUnit(right, fleetIds, convoyIds, stationIds);
         });
     }
 
@@ -894,7 +898,11 @@ public static class GlobalWarStateCodec
     public static string Serialize(GlobalWarSaveState state)
     {
         if (state == null) throw new ArgumentNullException(nameof(state));
-        state.SchemaVersion = CurrentSchemaVersion;
+        // Do not mutate the caller's object: a wrong schema version is a caller bug, not something to stamp over.
+        if (state.SchemaVersion != CurrentSchemaVersion)
+        {
+            throw new InvalidDataException("Invalid state: schemaVersion must be " + CurrentSchemaVersion + ", got " + state.SchemaVersion);
+        }
         var errors = GlobalWarStateRules.ValidateState(state);
         if (errors.Count > 0)
         {

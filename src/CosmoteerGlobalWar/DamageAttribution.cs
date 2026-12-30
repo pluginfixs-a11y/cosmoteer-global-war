@@ -46,6 +46,16 @@ internal static class DamageAttribution
         }
     }
 
+    /// <summary>7.5: vanilla player index of the last damage source on this ship, -1 when unknown/none.</summary>
+    public static int LastSourcePlayer(Ship? ship)
+    {
+        if (ship == null)
+        {
+            return -1;
+        }
+        return States.TryGetValue(ship, out State? state) && state != null ? state.SourcePlayerIndex : -1;
+    }
+
     public static bool WasLastDamagedBy(Ship? ship, int playerIndex)
     {
         if (ship == null || playerIndex < 0)

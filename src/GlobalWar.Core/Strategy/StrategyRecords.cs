@@ -85,6 +85,11 @@ public sealed class ShipRecord
     // -1: blueprint-only record without a combat summary keeps the spawned ship crew
     // (ApplySummaryFallback skips negative values; explicit 0 still removes all crew).
     public int Crew { get; set; } = -1;
+    // 7.5: true only after CaptureSummary read the crew of a real ship. Blueprint-only records
+    // (initializer, old v4 saves) keep the full crew spawned by LoadFullShip so the ship can operate.
+    // Default false is safe for old saves; false is not written to JSON (schema stays v4).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CrewFromShip { get; set; }
     public float Supplies { get; set; }
     public float Ammo { get; set; }
     public float Fuel { get; set; }
@@ -369,6 +374,7 @@ public sealed class StrategyState
                 RotationRadians = s.RotationRadians,
                 HealthFraction = s.HealthFraction,
                 Crew = s.Crew,
+                CrewFromShip = s.CrewFromShip,
                 Supplies = s.Supplies,
                 Ammo = s.Ammo,
                 Fuel = s.Fuel,

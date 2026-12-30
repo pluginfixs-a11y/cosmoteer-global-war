@@ -331,7 +331,8 @@ internal static class RadarGui
                 }
                 if (cardRect.Contains(mouse))
                 {
-                    return false;
+                    // Click on the card body is consumed: it must not fall through to the world as a move/select order.
+                    return true;
                 }
             }
 
