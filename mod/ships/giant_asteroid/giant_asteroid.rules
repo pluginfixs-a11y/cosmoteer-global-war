@@ -1,0 +1,9 @@
+// 7.3 giant ore asteroid ship rules: 14x scaled asteroid (world extent 500+ tiles at 1600..3200 parts).
+// Inherits cosmoteer.asteroid: IsAsteroid/ImmuneToEnvDamage/JunkBlocksWeaponLOS/render layers and the whole
+// Parts list (rocks, wedges, hard variants and all 8 deposit_<ore>_{1x,2x,3x} deposit parts).
+GiantAsteroid : <./Data/ships/asteroid/asteroid.rules>/Asteroid
+{
+	ID = globalwar.giant_asteroid
+	OtherIDs = []
+	ShipScale = 14.0
+}

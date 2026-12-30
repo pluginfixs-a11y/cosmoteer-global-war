@@ -14,8 +14,8 @@ public enum AsteroidRockKind
 
 /// <summary>
 /// One deterministic asteroid rock of a field layout. Offsets are relative to the field center
-/// in world meters. Specs are data only: the game spawns them on demand (LOD), Giant slots are
-/// reserved for stages 7.6/8.1 and are not materialized in plan 005.
+/// in world meters. Specs are data only: the game spawns them on demand (LOD); the giant ore
+/// asteroid (stage 7.3) is spawned/adopted like other rocks, mining is stage 8.
 /// </summary>
 public sealed class AsteroidRockSpec
 {
@@ -52,14 +52,34 @@ public static class AsteroidFieldLayout
     public const float OreQuotaShare = 0.5f;
     public const float ExtraOreChance = 0.6f;
     public const int GiantMin = 1;
-    public const int GiantMax = 2;
+    public const int GiantMax = 1;
 
     public const string TagPrefix = "globalwar.rock.";
+    // 7.3 layout version tag: present on every rock spawned by the 7.3 layout. Rocks without it
+    // (old 7.1/7.2 saves) are stale on adopt regardless of position tolerance (re-LOD once).
+    public const string LayoutVersionTagPrefix = "globalwar.rockv.";
+    public const string LayoutVersionTag = "globalwar.rockv.3";
 
     public const float SmallSpawnRadiusMeters = 15f;
     public const float MediumSpawnRadiusMeters = 20f;
     public const float LargeSpawnRadiusMeters = 29f;
-    public const float GiantSpawnRadiusMeters = 160f;
+
+    // 7.3 giant ore asteroids: exactly one per field in the center. ShipRules.ShipScale=14 with
+    // AsteroidStage 1600..3200 parts gives a blueprint blob of 46..81 cells -> 644..1134 world
+    // tiles of extent (500+ guaranteed); vanilla formula SpawnRadius = sqrt(MaxParts)*ShipScale
+    // = sqrt(3200)*14 = 792 m covers the actual bounding radius (measured <= ~743 m).
+    public const float GiantSpawnRadiusMeters = 792f;
+    public const float GiantMaxOffsetFraction = 0.08f;
+    public const float GiantFitMarginMeters = 100f;
+    public const string GiantRulePrefix = "globalwar.giant_";
+    public const string GiantShipRulesId = "globalwar.giant_asteroid";
+    public const string RegularShipRulesId = "cosmoteer.asteroid";
+
+    /// <summary>Ore names in the same set/order as WorldGenerator's asteroid field depositHints.</summary>
+    public static readonly string[] Ores = { "iron", "copper", "carbon", "gold", "tritanium", "sulfur", "uranium", "hyperium" };
+
+    /// <summary>All 8 giant ore doodad rule IDs (preflight/validation order).</summary>
+    public static readonly string[] GiantRuleIds = BuildGiantRuleIds();
 
     private const ulong LayoutSalt = 0xD6E8FEB86659FD93UL;
     private const ulong FieldIndexSalt = 0x9E3779B97F4A7C15UL;
@@ -107,46 +127,36 @@ public static class AsteroidFieldLayout
         var specs = new List<AsteroidRockSpec>(count + GiantMax);
         var accepted = new List<AsteroidRockSpec>(count + GiantMax);
 
-        // Giant slots are placed first (inner 0.05..0.20 R) and take part in overlap checks, so
-        // regular rocks never spawn inside a giant megaroid (radius 160 m, vanilla doodad_megaroid_l).
+        // 7.3 giant ore asteroid: always placed first near the field center (no silent skip when
+        // the field can host it). 100% ore via the field's DepositsHint; plain/unknown hint falls
+        // back to iron so legacy saves with empty hints still get an ore giant.
+        string giantOre = IsKnownOre(ore) ? ore : Ores[0];
         int giantCount = rng.NextInt(GiantMin, GiantMax + 1);
-        for (int g = 0; g < giantCount; g++)
+        if (GiantFitsField(field))
         {
-            bool placedGiant = false;
-            for (int attempt = 0; attempt < MaxPlacementAttempts; attempt++)
+            for (int g = 0; g < giantCount; g++)
             {
+                float maxOffset = GiantMaxOffset(field);
                 float giantAngle = rng.NextAngle();
-                float giantNorm = rng.NextFloat(0.05f, 0.2f);
-                float distance = radius * giantNorm;
-                float ox = MathF.Cos(giantAngle) * distance;
-                float oy = MathF.Sin(giantAngle) * distance;
-                if (OverlapsAny(accepted, ox, oy, GiantSpawnRadiusMeters))
-                {
-                    continue;
-                }
+                float giantDistance = maxOffset > 0f ? rng.NextFloat(0f, maxOffset) : 0f;
+                float ox = MathF.Cos(giantAngle) * giantDistance;
+                float oy = MathF.Sin(giantAngle) * giantDistance;
                 float giantRotation = rng.NextAngle();
-                bool giantOre = rng.Chance(ExtraOreChance);
                 var giantSpec = new AsteroidRockSpec
                 {
-                    Index = specs.Count,
+                    Index = accepted.Count,
                     OffsetX = ox,
                     OffsetY = oy,
                     RotationRadians = giantRotation,
                     Kind = AsteroidRockKind.Giant,
-                    IsOre = giantOre,
-                    OreName = giantOre ? ore : "",
-                    RuleId = "cosmoteer.megaroid_l",
+                    IsOre = true,
+                    OreName = giantOre,
+                    RuleId = GiantRuleIdFor(giantOre),
                     SpawnRadiusMeters = GiantSpawnRadiusMeters,
                     IsGiant = true
                 };
                 accepted.Add(giantSpec);
                 specs.Add(giantSpec);
-                placedGiant = true;
-                break;
-            }
-            if (!placedGiant)
-            {
-                continue;
             }
         }
 
@@ -247,7 +257,7 @@ public static class AsteroidFieldLayout
     {
         if (kind == AsteroidRockKind.Giant)
         {
-            return "cosmoteer.megaroid_l";
+            return GiantRuleIdFor(oreName);
         }
         string size;
         switch (kind)
@@ -260,6 +270,76 @@ public static class AsteroidFieldLayout
         return string.IsNullOrEmpty(oreName)
             ? "cosmoteer.asteroid_" + size
             : "cosmoteer.asteroid_" + oreName + "_" + size;
+    }
+
+    private static string[] BuildGiantRuleIds()
+    {
+        var ids = new string[Ores.Length];
+        for (int i = 0; i < Ores.Length; i++)
+        {
+            ids[i] = GiantRulePrefix + Ores[i];
+        }
+        return ids;
+    }
+
+    public static bool IsKnownOre(string? ore)
+    {
+        if (string.IsNullOrEmpty(ore)) return false;
+        for (int i = 0; i < Ores.Length; i++)
+        {
+            if (string.Equals(Ores[i], ore, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    public static string GiantRuleIdFor(string? ore)
+    {
+        return GiantRulePrefix + (IsKnownOre(ore) ? ore : Ores[0]);
+    }
+
+    /// <summary>Largest radial offset of the giant center from the field center while its SpawnRadius body plus the fit margin stays inside field.RadiusMeters.</summary>
+    public static float GiantMaxOffset(AsteroidFieldRecord field)
+    {
+        if (field == null) throw new ArgumentNullException(nameof(field));
+        float fit = field.RadiusMeters - GiantSpawnRadiusMeters - GiantFitMarginMeters;
+        float fraction = GiantMaxOffsetFraction * field.RadiusMeters;
+        float max = fit < fraction ? fit : fraction;
+        return max > 0f ? max : 0f;
+    }
+
+    /// <summary>True when the field can host the 7.3 giant (its 792 m body stays inside field.RadiusMeters).</summary>
+    public static bool GiantFitsField(AsteroidFieldRecord field)
+    {
+        if (field == null) throw new ArgumentNullException(nameof(field));
+        if (field.RadiusMeters < GiantSpawnRadiusMeters + GiantFitMarginMeters) return false;
+        return GiantMaxOffset(field) + GiantSpawnRadiusMeters <= field.RadiusMeters + 1e-3f;
+    }
+
+    /// <summary>ShipRules.ID expected on the spawned Ship for this layout rock (giants use custom 14x asteroid rules).</summary>
+    public static string ShipRulesIdFor(AsteroidRockSpec? spec)
+    {
+        return spec != null && spec.IsGiant ? GiantShipRulesId : RegularShipRulesId;
+    }
+
+    /// <summary>
+    /// 7.3 adoption check: a saved tagged rock is adopted only when its ShipRules.ID matches the
+    /// layout rock kind (old cosmoteer.megaroid giants are stale) and it sits within tolerance of
+    /// the current layout position (layout 7.3 shifted rocks, so old saves re-LOD once).
+    /// </summary>
+    public static bool MatchesSavedRock(AsteroidRockSpec spec, string? shipRulesId, WorldVector2 position, WorldVector2 layoutPos, float toleranceMeters)
+    {
+        if (spec == null) throw new ArgumentNullException(nameof(spec));
+        if (float.IsNaN(toleranceMeters) || float.IsInfinity(toleranceMeters) || toleranceMeters < 0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(toleranceMeters), "Tolerance must be finite and non-negative.");
+        }
+        if (!string.Equals(shipRulesId, ShipRulesIdFor(spec), StringComparison.Ordinal))
+        {
+            return false;
+        }
+        float dx = layoutPos.X - position.X;
+        float dy = layoutPos.Y - position.Y;
+        return dx * dx + dy * dy <= toleranceMeters * toleranceMeters;
     }
 
     private static bool OverlapsAny(List<AsteroidRockSpec> accepted, float ox, float oy, float spawnRadius)
@@ -422,14 +502,14 @@ public static class AsteroidFieldLayout
 
 /// <summary>
 /// Pure LOD/spawn rules shared by the runtime LOD, the multiplayer fallback spawner and tests.
-/// Rocks are budgeted in slots: a regular rock takes 1 slot, a giant megaroid takes 4, and a
-/// giant is deferred to a later pass when the remaining slots cannot fit it.
+/// Rocks are budgeted in slots: a regular rock takes 1 slot, the 7.3 giant ore asteroid takes 8
+/// slots, and a giant is deferred to a later pass when the remaining slots cannot fit it.
 /// </summary>
 public static class AsteroidLodRules
 {
     public const int ActiveRockSlots = 80;
     public const int RegularSlotWeight = 1;
-    public const int GiantSlotWeight = 4;
+    public const int GiantSlotWeight = 8;
     public const float FastSpeedThresholdMetersPerSecond = 300f;
     public const float VeryFastSpeedThresholdMetersPerSecond = 600f;
     public const float LeadSeconds = 0.5f;

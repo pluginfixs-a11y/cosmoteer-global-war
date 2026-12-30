@@ -896,6 +896,13 @@ public static class WorldGenerator
                         errors.Add("asteroid field " + f.Id + " overlaps tunnel " + tunnel.Id);
                     }
                 }
+                // 7.3: new big fields must host a giant ore asteroid (792 m body inside field.RadiusMeters).
+                // For R >= 100 km 0.010R = 1000 m > 892 m threshold, so generated worlds always pass;
+                // this guards the invariant for future/manual models.
+                if (!AsteroidFieldLayout.GiantFitsField(f))
+                {
+                    errors.Add("asteroid field " + f.Id + " cannot host giant");
+                }
             }
         }
 

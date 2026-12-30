@@ -18,7 +18,7 @@ namespace GlobalWar;
 /// <summary>
 /// Single-player LOD for asteroid fields (plan 005): rocks exist as physical Ships only near
 /// the player (or the camera in Observer/DevShow); everywhere else they are pure layout data
-/// from AsteroidFieldLayout. Giant megaroid slots take four slots of the active budget.
+/// from AsteroidFieldLayout. The 7.3 giant ore asteroid takes eight slots of the active budget.
 /// Disabled in multiplayer until stage 13 (WorldSpawner keeps the layout-based 3-rocks-per-field
 /// fallback there).
 /// </summary>
@@ -30,12 +30,20 @@ internal sealed class AsteroidFieldLod
     public const int MaxActiveRocks = ActiveRockSlots;
     public const int SpawnBatchPerTick = 4;
     public const double TickIntervalSeconds = 0.25;
-    public const float AdoptToleranceMeters = 500f;
+    // 7.3 layout shifted rock positions/rules (giant ore body 792 m). Old-layout rocks are rejected
+    // by the missing LayoutVersionTag (cleanup stale); current-version rocks may be snapped back
+    // from collision displacement up to 100 m.
+    public const float AdoptToleranceMeters = 100f;
     public const float ShipSafetyMarginMeters = 300f;
 
     private readonly Dictionary<(int FieldId, int RockIndex), ActiveRock> _active = new Dictionary<(int, int), ActiveRock>();
     private readonly Dictionary<(ulong Seed, int FieldId), List<AsteroidRockSpec>> _layouts = new Dictionary<(ulong, int), List<AsteroidRockSpec>>();
     private readonly Dictionary<string, GeneratedShipDoodadRules> _rules = new Dictionary<string, GeneratedShipDoodadRules>(StringComparer.Ordinal);
+    private readonly HashSet<string> _missingRules = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<Vector2> _blockerCenters = new List<Vector2>(64);
+    private readonly List<float> _blockerRadii = new List<float>(64);
+    private bool _preflightDone;
+    private bool _preflightOk;
     private readonly List<Vector2> _anchors = new List<Vector2>(4);
     private readonly List<Vector2> _humanShips = new List<Vector2>(4);
     private readonly List<Vector2> _rawAnchors = new List<Vector2>(4);
@@ -75,6 +83,11 @@ internal sealed class AsteroidFieldLod
         _toRemove.Clear();
         _prevAnchors.Clear();
         _rawAnchors.Clear();
+        _blockerCenters.Clear();
+        _blockerRadii.Clear();
+        _missingRules.Clear();
+        _preflightDone = false;
+        _preflightOk = false;
         _hasObserverAnchor = false;
         _insideFieldId = 0;
         _worldBound = false;
@@ -141,6 +154,11 @@ internal sealed class AsteroidFieldLod
             _destroyedRocks.Clear();
             _layouts.Clear();
             _rules.Clear();
+            _missingRules.Clear();
+            _blockerCenters.Clear();
+            _blockerRadii.Clear();
+            _preflightDone = false;
+            _preflightOk = false;
             _candidates.Clear();
             _toRemove.Clear();
             _prevAnchors.Clear();
@@ -154,6 +172,30 @@ internal sealed class AsteroidFieldLod
             _lastLogSeconds = -1000.0;
             _spawnedSinceLog = 0;
             _removedSinceLog = 0;
+        }
+        // 7.3 fail-closed preflight BEFORE adoption/spawning: a broken rules pack (missing giant
+        // ore doodads/ship rules) disables the whole LOD explicitly instead of silently spawning
+        // regular rocks without giants.
+        if (!_preflightDone)
+        {
+            try
+            {
+                _preflightOk = PreflightGiantRules();
+            }
+            catch (Exception ex)
+            {
+                _preflightOk = false;
+                ModEntry.Log("WORLD asteroids disabled reason=giant_rules error=exception " + ex.GetType().Name + ": " + ex.Message);
+            }
+            _preflightDone = true;
+            if (!_preflightOk)
+            {
+                return;
+            }
+        }
+        if (!_preflightOk)
+        {
+            return;
         }
         if (!_initialized)
         {
@@ -233,6 +275,7 @@ internal sealed class AsteroidFieldLod
         }
 
         float leadRadius = AsteroidLodRules.LeadRadiusMeters(speed, ActiveRadiusMeters);
+        BuildBlockers(sim);
 
         // Additional perf probes (H3-m6): traversal at speed, entering a field, combat at a field.
         if (speed > AsteroidLodRules.FastSpeedThresholdMetersPerSecond
@@ -269,7 +312,7 @@ internal sealed class AsteroidFieldLod
                     toRemove.Add(pair.Key);
                     continue;
                 }
-                if (MinDistance(ship.WorldCenter, anchors) > leadRadius + HysteresisMeters)
+                if (MinDistance(ship.WorldCenter, anchors) > leadRadius + HysteresisMeters + pair.Value.SpawnRadiusMeters)
                 {
                     toRemove.Add(pair.Key);
                 }
@@ -294,6 +337,50 @@ internal sealed class AsteroidFieldLod
             }
         }
 
+        // 7.3 giant reservation: a spawnable giant candidate needs 8 slots. If regular rocks filled
+        // the budget above 72, evict the farthest regular rocks so the giant can appear as soon as
+        // its 792 m body is within the lead radius (never starved by closer regular rocks).
+        bool giantPending = HasPendingGiantCandidate(world, state.Seed, anchors, leadRadius);
+        if (giantPending && _activeSlots > ActiveRockSlots - AsteroidLodRules.GiantSlotWeight)
+        {
+            int need = _activeSlots - (ActiveRockSlots - AsteroidLodRules.GiantSlotWeight);
+            while (need > 0)
+            {
+                (int FieldId, int RockIndex) farKey = default;
+                float farDist = -1f;
+                bool found = false;
+                foreach (KeyValuePair<(int FieldId, int RockIndex), ActiveRock> pair in _active)
+                {
+                    if (pair.Value.Weight >= AsteroidLodRules.GiantSlotWeight)
+                    {
+                        continue;
+                    }
+                    float d = MinDistance(pair.Value.Ship.WorldCenter, anchors);
+                    if (!found || d > farDist || (d == farDist && CompareRockKey(pair.Key, farKey) > 0))
+                    {
+                        found = true;
+                        farDist = d;
+                        farKey = pair.Key;
+                    }
+                }
+                if (!found)
+                {
+                    break;
+                }
+                ActiveRock active = _active[farKey];
+                _active.Remove(farKey);
+                _activeSlots -= active.Weight;
+                if (_activeSlots < 0) _activeSlots = 0;
+                if (active.Ship.ExistsInSim(sim))
+                {
+                    sim.Ships.Remove(active.Ship, dispose: true, handleLostShip: false);
+                }
+                _removedSinceLog++;
+                _totalRemoved++;
+                need -= active.Weight;
+            }
+        }
+
         // Materialize the nearest missing rocks, in small slot-budgeted batches.
         int roomSlots = AsteroidLodRules.RemainingSlots(_activeSlots);
         if (roomSlots > 0)
@@ -303,7 +390,7 @@ internal sealed class AsteroidFieldLod
             for (int i = 0; i < world.AsteroidFields.Count; i++)
             {
                 AsteroidFieldRecord field = world.AsteroidFields[i];
-                if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) > field.RadiusMeters + leadRadius)
+                if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) > field.RadiusMeters + leadRadius + AsteroidFieldLayout.GiantSpawnRadiusMeters)
                 {
                     continue;
                 }
@@ -317,11 +404,11 @@ internal sealed class AsteroidFieldLod
                     }
                     var pos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
                     float dist = MinDistance(pos, anchors);
-                    if (dist > leadRadius)
+                    if (dist > leadRadius + spec.SpawnRadiusMeters)
                     {
                         continue;
                     }
-                    if (IsBlockedByShip(sim, pos, spec.SpawnRadiusMeters))
+                    if (IsBlockedByCached(pos, spec.SpawnRadiusMeters))
                     {
                         continue;
                     }
@@ -344,13 +431,18 @@ internal sealed class AsteroidFieldLod
                 for (int i = 0; i < candidates.Count && batchSlots > 0; i++)
                 {
                     Candidate candidate = candidates[i];
-                    bool isGiant = candidate.SlotWeight > 1;
+                    bool isGiant = candidate.Spec.IsGiant;
                     if (isGiant != giantPass)
                     {
                         continue;
                     }
                     if (!AsteroidLodRules.CanFit(_activeSlots, candidate.Spec))
                     {
+                        continue;
+                    }
+                    if (!giantPass && giantPending && _activeSlots >= ActiveRockSlots - AsteroidLodRules.GiantSlotWeight)
+                    {
+                        // Keep the 8-slot reserve for the pending giant if its spawn failed this tick.
                         continue;
                     }
                     if (SpawnRock(sim, state.Seed, candidate))
@@ -408,6 +500,8 @@ internal sealed class AsteroidFieldLod
         }
         var ourTag = new ID<SimObjectSpawner>(AsteroidFieldLayout.TagFor(candidate.Field.Id, candidate.Spec.Index));
         tags.Add(ourTag);
+        var versionTag = new ID<SimObjectSpawner>(AsteroidFieldLayout.LayoutVersionTag);
+        tags.Add(versionTag);
         // Dedicated deterministic RNG per rock: shape does not depend on and does not consume the
         // game's sim.Rand stream from the LOD side (seed = world seed, field id, rock index).
         ulong rockSeed = AsteroidLodRules.RockSeed(worldSeed, candidate.Field.Id, candidate.Spec.Index);
@@ -419,11 +513,33 @@ internal sealed class AsteroidFieldLod
             ModEntry.LogOnce("WORLD asteroids spawn error rule=" + candidate.Spec.RuleId + " field=" + candidate.Field.Id);
             return false;
         }
-        if (ship.Tags == null || !ship.Tags.Contains(ourTag))
+        if (ship.Tags == null || !ship.Tags.Contains(ourTag) || !ship.Tags.Contains(versionTag))
         {
-            // Without our tag the rock would not be adopted after QuickLoad and would duplicate;
+            // Without our tag/version the rock would not be adopted after QuickLoad and would duplicate;
             // remove it instead of registering an untracked ship.
             ModEntry.LogOnce("WORLD asteroids spawn error missing tag field=" + candidate.Field.Id + " rock=" + candidate.Spec.Index);
+            if (ship.ExistsInSim(sim))
+            {
+                sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+            }
+            return false;
+        }
+        string expectedShipRules = AsteroidFieldLayout.ShipRulesIdFor(candidate.Spec);
+        if (!string.Equals(ship.Rules.ID.ToString(), expectedShipRules, StringComparison.Ordinal))
+        {
+            ModEntry.LogOnce("WORLD asteroids spawn error rule mismatch field=" + candidate.Field.Id + " rock=" + candidate.Spec.Index
+                + " expected=" + expectedShipRules + " got=" + ship.Rules.ID);
+            if (ship.ExistsInSim(sim))
+            {
+                sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+            }
+            return false;
+        }
+        float realRadius = (float)ship.WorldBoundingRadius;
+        if (IsBlockedByShipExcept(sim, candidate.Position, realRadius, ship))
+        {
+            // 7.3: rule.SpawnAt uses ship.WorldBoundingRadius to push nearby ships; re-check the
+            // real radius before snapping so a huge giant never encloses a ship.
             if (ship.ExistsInSim(sim))
             {
                 sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
@@ -454,7 +570,22 @@ internal sealed class AsteroidFieldLod
             }
             return false;
         }
-        _active[(candidate.Field.Id, candidate.Spec.Index)] = new ActiveRock(ship, candidate.SlotWeight);
+        if (candidate.Spec.IsGiant)
+        {
+            ModEntry.LogOnce("WORLD asteroids giant spawned rule=" + candidate.Spec.RuleId
+                + " field=" + candidate.Field.Id.ToString(CultureInfo.InvariantCulture)
+                + " rock=" + candidate.Spec.Index.ToString(CultureInfo.InvariantCulture)
+                + " ore=" + candidate.Spec.OreName
+                + " boundingRadius=" + realRadius.ToString("0", CultureInfo.InvariantCulture)
+                + " spawnRadius=" + candidate.Spec.SpawnRadiusMeters.ToString("0", CultureInfo.InvariantCulture));
+            if (realRadius > candidate.Spec.SpawnRadiusMeters + 1f)
+            {
+                ModEntry.LogOnce("WORLD asteroids giant radius warning rock=" + candidate.Spec.Index.ToString(CultureInfo.InvariantCulture)
+                    + " boundingRadius=" + realRadius.ToString("0", CultureInfo.InvariantCulture)
+                    + " spawnRadius=" + candidate.Spec.SpawnRadiusMeters.ToString("0", CultureInfo.InvariantCulture));
+            }
+        }
+        _active[(candidate.Field.Id, candidate.Spec.Index)] = new ActiveRock(ship, candidate.SlotWeight, candidate.Spec.SpawnRadiusMeters);
         _activeSlots += candidate.SlotWeight;
         _spawnedSinceLog++;
         _totalSpawned++;
@@ -533,13 +664,122 @@ internal sealed class AsteroidFieldLod
         {
             return cached;
         }
+        if (_missingRules.Contains(ruleId))
+        {
+            return null;
+        }
         if (!GameApp.Rules.TryGetDoodadRules(new ID<DoodadRules>(ruleId), out DoodadRules? raw) || !(raw is GeneratedShipDoodadRules rule))
         {
+            _missingRules.Add(ruleId);
             ModEntry.LogOnce("WORLD asteroids missing rule " + ruleId);
             return null;
         }
         _rules[ruleId] = rule;
         return rule;
+    }
+
+    /// <summary>
+    /// 7.3 fail-closed preflight: every giant ore doodad rule must resolve to a GeneratedShipDoodadRules
+    /// whose generator uses our 14x asteroid ShipRules (IsAsteroid=true). Any miss disables the LOD
+    /// explicitly (no regular rocks either) instead of silently skipping giants.
+    /// </summary>
+    private bool PreflightGiantRules()
+    {
+        string[] ids = AsteroidFieldLayout.GiantRuleIds;
+        for (int i = 0; i < ids.Length; i++)
+        {
+            string id = ids[i];
+            GeneratedShipDoodadRules? rule = ResolveRule(id);
+            if (rule == null)
+            {
+                ModEntry.Log("WORLD asteroids disabled reason=giant_rules error=missing rule " + id);
+                return false;
+            }
+            ShipRules? shipRules = rule.Generator != null ? rule.Generator.ShipRules : null;
+            if (shipRules == null || !shipRules.IsAsteroid
+                || !string.Equals(shipRules.ID.ToString(), AsteroidFieldLayout.GiantShipRulesId, StringComparison.Ordinal))
+            {
+                ModEntry.Log("WORLD asteroids disabled reason=giant_rules error=bad ship rules rule=" + id
+                    + " got=" + (shipRules != null ? shipRules.ID.ToString() : "null"));
+                return false;
+            }
+        }
+        ModEntry.Log("WORLD asteroids giant rules ok=" + ids.Length.ToString(CultureInfo.InvariantCulture)
+            + " shipRules=" + AsteroidFieldLayout.GiantShipRulesId);
+        return true;
+    }
+
+    private void BuildBlockers(SimRoot sim)
+    {
+        _blockerCenters.Clear();
+        _blockerRadii.Clear();
+        foreach (Ship other in sim.Ships)
+        {
+            if (other == null || other.IsDisposed)
+            {
+                continue;
+            }
+            try
+            {
+                if (other.Rules != null && other.Rules.IsAsteroid)
+                {
+                    continue;
+                }
+                _blockerCenters.Add(other.WorldCenter);
+                _blockerRadii.Add((float)other.WorldBoundingRadius);
+            }
+            catch
+            {
+                // A disposed ship is not an obstacle.
+            }
+        }
+    }
+
+    private bool IsBlockedByCached(Vector2 pos, float rockRadiusMeters)
+    {
+        for (int i = 0; i < _blockerCenters.Count; i++)
+        {
+            Vector2 c = _blockerCenters[i];
+            float dx = c.X - pos.X;
+            float dy = c.Y - pos.Y;
+            float minDist = rockRadiusMeters + ShipSafetyMarginMeters + _blockerRadii[i];
+            if (dx * dx + dy * dy < minDist * minDist)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool HasPendingGiantCandidate(WorldModel world, ulong seed, List<Vector2> anchors, float leadRadius)
+    {
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            AsteroidFieldRecord field = world.AsteroidFields[i];
+            if (MinDistance(new Vector2(field.Position.X, field.Position.Y), anchors) > field.RadiusMeters + leadRadius + AsteroidFieldLayout.GiantSpawnRadiusMeters)
+            {
+                continue;
+            }
+            List<AsteroidRockSpec> layout = GetLayout(seed, field);
+            for (int j = 0; j < layout.Count; j++)
+            {
+                AsteroidRockSpec spec = layout[j];
+                if (!spec.IsGiant) continue;
+                var key = (field.Id, spec.Index);
+                if (_active.ContainsKey(key) || _destroyedRocks.Contains(key)) continue;
+                var pos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
+                if (MinDistance(pos, anchors) > leadRadius + spec.SpawnRadiusMeters) continue;
+                if (IsBlockedByCached(pos, spec.SpawnRadiusMeters)) continue;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int CompareRockKey((int FieldId, int RockIndex) a, (int FieldId, int RockIndex) b)
+    {
+        int c = a.FieldId.CompareTo(b.FieldId);
+        return c != 0 ? c : a.RockIndex.CompareTo(b.RockIndex);
     }
 
     private List<AsteroidRockSpec> GetLayout(ulong seed, AsteroidFieldRecord field)
@@ -577,6 +817,15 @@ internal sealed class AsteroidFieldLod
             {
                 continue;
             }
+            bool hasVersionTag = false;
+            foreach (ID<SimObjectSpawner> tag in ship.Tags)
+            {
+                if (string.Equals(tag.ToString(), AsteroidFieldLayout.LayoutVersionTag, StringComparison.Ordinal))
+                {
+                    hasVersionTag = true;
+                    break;
+                }
+            }
             bool hasOurTag = false;
             bool alreadyAdopted = false;
             foreach (ID<SimObjectSpawner> tag in ship.Tags)
@@ -586,6 +835,11 @@ internal sealed class AsteroidFieldLod
                     continue;
                 }
                 hasOurTag = true;
+                if (!hasVersionTag)
+                {
+                    // Old 7.1/7.2 layout rock (no LayoutVersionTag): stale, cleaned up and re-LODed.
+                    continue;
+                }
                 AsteroidFieldRecord? field = FindField(world, fieldId);
                 if (field == null)
                 {
@@ -595,6 +849,12 @@ internal sealed class AsteroidFieldLod
                 List<AsteroidRockSpec> layout = GetLayout(state.Seed, field);
                 if (!AsteroidFieldLayout.TryMatchTaggedRock(layout, field, rockIndex, pos, AdoptToleranceMeters, out AsteroidRockSpec? spec) || spec == null)
                 {
+                    continue;
+                }
+                var layoutPosWorld = new WorldVector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
+                if (!AsteroidFieldLayout.MatchesSavedRock(spec, ship.Rules.ID.ToString(), pos, layoutPosWorld, AdoptToleranceMeters))
+                {
+                    // Old-rule giants (cosmoteer.megaroid) or rocks >100 m off the layout are stale.
                     continue;
                 }
                 var key = (fieldId, rockIndex);
@@ -655,9 +915,14 @@ internal sealed class AsteroidFieldLod
             Ship ship = cand.Ship;
             try
             {
-                if ((ship.WorldCenter - cand.LayoutPos).Length > 0.01f
-                    && !IsBlockedByShipExcept(sim, cand.LayoutPos, cand.Spec.SpawnRadiusMeters, ship))
+                if ((ship.WorldCenter - cand.LayoutPos).Length > 0.01f)
                 {
+                    if (IsBlockedByShipExcept(sim, cand.LayoutPos, cand.Spec.SpawnRadiusMeters, ship))
+                    {
+                        // 7.3: never adopt a rock that cannot be snapped free (e.g. a ship sits on
+                        // the layout point) - let it clean up as stale and spawn later when free.
+                        continue;
+                    }
                     ship.WorldCenter = cand.LayoutPos;
                     sim.Ships.RefreshShipPosition(ship);
                     snapped++;
@@ -668,7 +933,7 @@ internal sealed class AsteroidFieldLod
                 // Disposed/partially loaded rock: leave it for cleanup below.
                 continue;
             }
-            _active[key] = new ActiveRock(ship, cand.Weight);
+            _active[key] = new ActiveRock(ship, cand.Weight, cand.Spec.SpawnRadiusMeters);
             _activeSlots += cand.Weight;
             adopted++;
             keep.Add(ship);
@@ -821,11 +1086,13 @@ internal sealed class AsteroidFieldLod
     {
         public readonly Ship Ship;
         public readonly int Weight;
+        public readonly float SpawnRadiusMeters;
 
-        public ActiveRock(Ship ship, int weight)
+        public ActiveRock(Ship ship, int weight, float spawnRadiusMeters)
         {
             Ship = ship;
             Weight = weight;
+            SpawnRadiusMeters = spawnRadiusMeters;
         }
     }
 

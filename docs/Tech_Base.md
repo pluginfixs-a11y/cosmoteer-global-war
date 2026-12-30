@@ -129,7 +129,7 @@
 - T60: при `report.Failures > 0` `ModEntry` вызывает `harmony.UnpatchAll("globalwar.cosmoteer_mod")` перед исключением (откат частичных патчей).
 - T64: удалены мёртвые поля `_tickErrorsLogged/_tickErrorsSuppressed`, `Limit.ReplacedWallConstants`, `ShipBoostState.StoredMaxAngularVelocity`.
 - T73: `BoostGui` подписан на `Strings.LanguageLoaded` через `WeakEventHandler.SubscribeStatic` (синглтон-слушатель, без захвата GUI) -> `RefreshHotkey()`.
-- На 28.12.2026 (016): 18 Harmony-целей (новых нет), `PATCHES applied=18 failed=0`, 421/421 тестов; на 29.12.2026 (017/018): те же 18 целей, 458/458 тестов; на 30.12.2026 (020/7.2): 30 Harmony-целей (+12 бой/жар/визуал/обзор, после ревью), `PATCHES applied=30 failed=0`, 498/498 тестов; после багфикса 7.1/7.2 (30.12.2026): те же 30 целей, 514/514 тестов, 50 ч `stateHash=f25168f0ecb7b5a2`.
+- На 28.12.2026 (016): 18 Harmony-целей (новых нет), `PATCHES applied=18 failed=0`, 421/421 тестов; на 29.12.2026 (017/018): те же 18 целей, 458/458 тестов; на 30.12.2026 (020/7.2): 30 Harmony-целей (+12 бой/жар/визуал/обзор, после ревью), `PATCHES applied=30 failed=0`, 498/498 тестов; после багфикса 7.1/7.2 (30.12.2026): те же 30 целей, 514/514 тестов, 50 ч `stateHash=f25168f0ecb7b5a2`; после 7.3 (021, giant-рудные астероиды 500+ тайлов, итерация 021): те же 30 Harmony-целей (новых нет), 531/531 тестов, 50 ч `stateHash=f25168f0ecb7b5a2` (Core layout не использует), новые правила `mod/ships/giant_asteroid` + `mod/doodads/giants` (факты - `docs/Tech_World.md` §Итерация 021).
 
 ## Итерация 020 (30.12.2026, 7.2): порядок патчей и среда боя
 

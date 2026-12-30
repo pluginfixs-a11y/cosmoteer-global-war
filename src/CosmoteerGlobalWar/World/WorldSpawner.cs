@@ -169,6 +169,7 @@ internal static class WorldSpawner
                     }
                     var ourTag = new ID<SimObjectSpawner>(AsteroidFieldLayout.TagFor(field.Id, spec.Index));
                     tags.Add(ourTag);
+                    tags.Add(new ID<SimObjectSpawner>(AsteroidFieldLayout.LayoutVersionTag));
                     ulong rockSeed = AsteroidLodRules.RockSeed(state.Seed, field.Id, spec.Index);
                     SimObject? rock = rockRules.SpawnAt(
                         sim, rockLoc, new Direction(spec.RotationRadians), new FastRand(rockSeed),

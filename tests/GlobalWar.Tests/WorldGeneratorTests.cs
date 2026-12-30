@@ -260,6 +260,28 @@ public class WorldGeneratorTests
     }
 
     [Theory]
+    [InlineData(100_000f)]
+    [InlineData(300_000f)]
+    [InlineData(425_000f)]
+    [InlineData(600_000f)]
+    public void NewWorlds_Validate_AndHostGiant(float radius)
+    {
+        for (ulong s = 0; s < 2; s++)
+        {
+            ulong seed = 7_310_000UL + s * 131UL + (ulong)radius;
+            WorldModel model = WorldGenerator.Generate(seed, radius);
+            Assert.Empty(WorldGenerator.Validate(model, requireSectors: true));
+            foreach (AsteroidFieldRecord field in model.AsteroidFields)
+            {
+                Assert.True(AsteroidFieldLayout.GiantFitsField(field), "field " + field.Id + " cannot host giant");
+                AsteroidRockSpec giant = AsteroidFieldLayout.Generate(seed, field).Single(r => r.IsGiant);
+                double offset = Math.Sqrt((double)giant.OffsetX * giant.OffsetX + (double)giant.OffsetY * giant.OffsetY);
+                Assert.True(offset + giant.SpawnRadiusMeters <= field.RadiusMeters + 1e-3);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(1UL)]
     [InlineData(5UL)]
     [InlineData(777UL)]
@@ -295,9 +317,10 @@ public class WorldGeneratorTests
                 Assert.True(field.Position.DistanceTo(other.Position) >= field.RadiusMeters + other.RadiusMeters + margin - 0.1f, "field overlap " + field.Id + "/" + other.Id);
                 foreach (AsteroidRockSpec rock in AsteroidFieldLayout.Generate(seed, field))
                 {
-                    if (rock.IsGiant) continue;
                     var worldPos = new WorldVector2(field.Position.X + rock.OffsetX, field.Position.Y + rock.OffsetY);
-                    Assert.True(worldPos.DistanceTo(other.Position) >= other.RadiusMeters, "rock inside another field");
+                    // 7.3: giants included; the rock edge (giant body radius 792 m) must stay outside the other field.
+                    Assert.True(worldPos.DistanceTo(other.Position) - rock.SpawnRadiusMeters >= other.RadiusMeters - 0.1f,
+                        "rock inside another field: giant=" + rock.IsGiant + " field=" + field.Id + " other=" + other.Id);
                 }
             }
         }

@@ -151,6 +151,35 @@ public class StrategyTests
         }
     }
 
+    [Theory]
+    [InlineData(300_000f)]
+    [InlineData(600_000f)]
+    public void PirateBases_StayOutsideFieldAndGiantExtent(float radius)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            ulong seed = 7_320_000UL + (ulong)i * 17UL + (ulong)radius;
+            WorldModel world = WorldGenerator.Generate(seed, radius);
+            StrategyState state = StrategyInitializer.Create(seed, radius, world);
+            List<StationRecord> bases = state.Stations
+                .Where(s => s.FactionId == StrategyFactions.Pirates && s.Kind == StrategicPointKind.Base)
+                .ToList();
+            Assert.NotEmpty(bases);
+            foreach (StationRecord b in bases)
+            {
+                foreach (AsteroidFieldRecord field in world.AsteroidFields)
+                {
+                    Assert.True(b.Position.DistanceTo(field.Position) - field.RadiusMeters >= 1499f,
+                        "base " + b.Id + " too close to field " + field.Id + " radius=" + radius);
+                    AsteroidRockSpec giant = AsteroidFieldLayout.Generate(seed, field).Single(r => r.IsGiant);
+                    var gp = new WorldVector2(field.Position.X + giant.OffsetX, field.Position.Y + giant.OffsetY);
+                    Assert.True(b.Position.DistanceTo(gp) - giant.SpawnRadiusMeters >= 1499f,
+                        "base " + b.Id + " too close to giant of field " + field.Id + " radius=" + radius);
+                }
+            }
+        }
+    }
+
     [Fact]
     public void Factions_TeamsAndHostility()
     {

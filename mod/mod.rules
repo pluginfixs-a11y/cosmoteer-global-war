@@ -38,6 +38,30 @@ Actions
 			{ ID = "globalwar.heavy_grid"; File = "ships/heavy_grid/heavy_grid.ship.png"; }
 		]
 	}
+	// 7.3 giant ore asteroids: custom 14x asteroid ship rules + 8 ore giant doodads (500+ world tiles, 100% ore).
+	{
+		Action = AddMany
+		AddTo = "<cosmoteer.rules>/Ships"
+		ManyToAdd
+		[
+			&<ships/giant_asteroid/giant_asteroid.rules>/GiantAsteroid
+		]
+	}
+	{
+		Action = AddMany
+		AddTo = "<doodads/doodads.rules>/Doodads"
+		ManyToAdd
+		[
+			&<doodads/giants/doodad_giant_iron.rules>
+			&<doodads/giants/doodad_giant_copper.rules>
+			&<doodads/giants/doodad_giant_carbon.rules>
+			&<doodads/giants/doodad_giant_gold.rules>
+			&<doodads/giants/doodad_giant_tritanium.rules>
+			&<doodads/giants/doodad_giant_sulfur.rules>
+			&<doodads/giants/doodad_giant_uranium.rules>
+			&<doodads/giants/doodad_giant_hyperium.rules>
+		]
+	}
 	// 7.2 combat: weapon range x4 (global, same as MaxBorders) + distance/time decay rules.
 	// Bullets: cannons, deck cannon, disruptor, railgun, point defense, laser bolts.
 	{
