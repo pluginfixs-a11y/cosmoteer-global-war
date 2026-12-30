@@ -47,4 +47,4 @@
 ## Сборка/профиль/коммит
 
 - `install-mod.ps1` (30.12.2026 22:13): бэкап `settings.rules.bak-globalwar-20261230-221356`; SHA256 в `Mods\globalwar` совпали с `build\mod` (D55E1A89…/3608BA16…/AC6C065D…); лишних pdb/deps нет.
-- Git: коммит и push - см. финальный ответ/`git log`; `.opencode/goals/` не коммитился.
+- Git: коммит `3effc53` (поверх `365d4bb`), push `main -> origin` (`pluginfixs-a11y/cosmoteer-global-war`); `.opencode/goals/` не коммитился (untracked).
