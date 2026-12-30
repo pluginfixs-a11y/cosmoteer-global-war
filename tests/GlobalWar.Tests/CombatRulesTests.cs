@@ -102,7 +102,8 @@ public class CombatRulesTests
     [Fact]
     public void BeamRangeT_Degenerate()
     {
-        Assert.Equal(0f, CombatRules.BeamRangeT(float.NaN));
+        // NaN -> maximum decay (same safe floor as LerpFullToOnePercent(NaN)).
+        Assert.Equal(1f, CombatRules.BeamRangeT(float.NaN));
         Assert.Equal(0f, CombatRules.BeamRangeT(float.NegativeInfinity));
         Assert.Equal(1f, CombatRules.BeamRangeT(float.PositiveInfinity));
     }
@@ -157,7 +158,11 @@ public class CombatRulesTests
         Assert.True(CombatRules.ShouldFalloffBullet("cosmoteer.laser_bolt_large"));
         Assert.True(CombatRules.ShouldFalloffBullet("cosmoteer.disruptor_bolt"));
         Assert.True(CombatRules.ShouldFalloffBullet("cosmoteer.pd_shot"));
+        Assert.Equal(15, CombatRules.BulletFalloffIds.Count);
 
+        Assert.False(CombatRules.ShouldFalloffBullet("cosmoteer.laser_bolt_small_overclock"));
+        Assert.False(CombatRules.ShouldFalloffBullet("cosmoteer.laser_bolt_small/overclock"));
+        Assert.False(CombatRules.ShouldFalloffBullet("cosmoteer.ion_beam_overclock"));
         Assert.False(CombatRules.ShouldFalloffBullet("cosmoteer.missile_he"));
         Assert.False(CombatRules.ShouldFalloffBullet("cosmoteer.missile_emp"));
         Assert.False(CombatRules.ShouldFalloffBullet("cosmoteer.missile_thermal"));
@@ -200,28 +205,28 @@ public class CombatRulesTests
     public void ModRules_BulletsHaveRangeX4AndNoMissileOrMineOverrides()
     {
         string rules = File.ReadAllText(Path.Combine(FindRepoRoot(), "mod", "mod.rules"));
-        foreach ((string path, string expected) in new[]
+        foreach ((string path, string pattern) in new[]
         {
-            ("<shots/bullet_deck/bullet_deck.rules>", "Range = 760"),
-            ("<shots/bullet_deck/overclock/bullet_deck_overclock.rules>", "Range = 1520"),
-            ("<shots/bullet_large/bullet_large.rules>", "Range = 760"),
-            ("<shots/bullet_large/overclock/bullet_large_overclock.rules>", "Range = 760"),
-            ("<shots/bullet_med/bullet_med.rules>", "Range = 760"),
-            ("<shots/bullet_railgun/bullet_railgun.rules>", "BaseValue=1200"),
-            ("<shots/bullet_railgun/overclock/bullet_railgun_overclock.rules>", "BaseValue=1200"),
-            ("<shots/laser_bolt_small/laser_bolt_small.rules>", "Range = 1040"),
-            ("<shots/laser_bolt_large/laser_bolt_large.rules>", "Range = 1040"),
-            ("<shots/laser_bolt_large/overclock/laser_bolt_large_overclock.rules>", "Range = 1040"),
-            ("<shots/disruptor_bolt/disruptor_bolt.rules>", "Range = 720"),
-            ("<shots/disruptor_bolt/disruptor_bolt_overclock.rules>", "RANGE = 920"),
-            ("<shots/disruptor_bolt/disruptor_bolt.rules>", "IdealRange = [240, 720]"),
-            ("<shots/pd_shot/pd_shot.rules>", "BaseValue = 800"),
-            ("<shots/pd_shot/pd_shot.rules>/OVERCLOCK", "RANGE = 600"),
-            ("<shots/bullet_large/overclock/bullet_large_overclock_shrapnel.rules>/Components/Death", "Lifetime = [2, 2.6]"),
+            ("<shots/bullet_deck/bullet_deck.rules>", @"\bRange\s*=\s*760\b"),
+            ("<shots/bullet_deck/overclock/bullet_deck_overclock.rules>", @"\bRange\s*=\s*1520\b"),
+            ("<shots/bullet_large/bullet_large.rules>", @"\bRange\s*=\s*760\b"),
+            ("<shots/bullet_large/overclock/bullet_large_overclock.rules>", @"\bRange\s*=\s*760\b"),
+            ("<shots/bullet_med/bullet_med.rules>", @"\bRange\s*=\s*760\b"),
+            ("<shots/bullet_railgun/bullet_railgun.rules>", @"\bBaseValue\s*=\s*1200\b"),
+            ("<shots/bullet_railgun/overclock/bullet_railgun_overclock.rules>", @"\bBaseValue\s*=\s*1200\b"),
+            ("<shots/laser_bolt_small/laser_bolt_small.rules>", @"\bRange\s*=\s*1040\b"),
+            ("<shots/laser_bolt_large/laser_bolt_large.rules>", @"\bRange\s*=\s*1040\b"),
+            ("<shots/laser_bolt_large/overclock/laser_bolt_large_overclock.rules>", @"\bRange\s*=\s*1040\b"),
+            ("<shots/disruptor_bolt/disruptor_bolt.rules>", @"\bRange\s*=\s*720\b"),
+            ("<shots/disruptor_bolt/disruptor_bolt_overclock.rules>", @"\bRANGE\s*=\s*920\b"),
+            ("<shots/disruptor_bolt/disruptor_bolt.rules>", @"\bIdealRange\s*=\s*\[\s*240\s*,\s*720\s*\]"),
+            ("<shots/pd_shot/pd_shot.rules>", @"\bBaseValue\s*=\s*800\b"),
+            ("<shots/pd_shot/pd_shot.rules>/OVERCLOCK", @"\bRANGE\s*=\s*600\b"),
+            ("<shots/bullet_large/overclock/bullet_large_overclock_shrapnel.rules>/Components/Death", @"\bLifetime\s*=\s*\[\s*2\s*,\s*2\.6\s*\]"),
         })
         {
             string block = BlockFor(rules, path);
-            Assert.Contains(expected, block);
+            Assert.Matches(pattern, block);
         }
 
         // Pooled damage (deck cannon overclock, railgun overclock/HitShield) must scale with EffectScale.
@@ -264,13 +269,13 @@ public class CombatRulesTests
         foreach (string path in decayBeams)
         {
             string block = BlockFor(rules, path);
-            Assert.Contains("HitEffectsScaleOverRange = [1, 1%]", block);
-            Assert.Contains("MediaEffectsScaleOverRange = [1, 1%]", block);
-            Assert.Contains("RampUpTime = " + CombatRules.BeamDecaySeconds, block);
-            Assert.Contains("HitEffectsScaleOverRampUp = [1, 1%]", block);
-            Assert.Contains("MediaEffectsScaleOverRampUp = [1, 1%]", block);
-            Assert.Contains("ResourceUsageScaleOverRampUp = [1, 1]", block);
-            Assert.Contains("ValueOverRampUp = [1, 1]", block);
+            Assert.Matches(@"\bHitEffectsScaleOverRange\s*=\s*\[\s*1\s*,\s*1%\s*\]", block);
+            Assert.Matches(@"\bMediaEffectsScaleOverRange\s*=\s*\[\s*1\s*,\s*1%\s*\]", block);
+            Assert.Matches(@"\bRampUpTime\s*=\s*" + CombatRules.BeamDecaySeconds.ToString("0.################", System.Globalization.CultureInfo.InvariantCulture) + @"\b", block);
+            Assert.Matches(@"\bHitEffectsScaleOverRampUp\s*=\s*\[\s*1\s*,\s*1%\s*\]", block);
+            Assert.Matches(@"\bMediaEffectsScaleOverRampUp\s*=\s*\[\s*1\s*,\s*1%\s*\]", block);
+            Assert.Matches(@"\bResourceUsageScaleOverRampUp\s*=\s*\[\s*1\s*,\s*1\s*\]", block);
+            Assert.Matches(@"\bValueOverRampUp\s*=\s*\[\s*1\s*,\s*1\s*\]", block);
         }
 
         // Gun-like beam emitters: range x4 + distance falloff, no time decay (burst/shot weapons).
@@ -284,15 +289,15 @@ public class CombatRulesTests
         foreach (string path in gunBeams)
         {
             string block = BlockFor(rules, path);
-            Assert.Contains("Range = ", block);
-            Assert.Contains("HitEffectsScaleOverRange = [1, 1%]", block);
-            Assert.Contains("MediaEffectsScaleOverRange = [1, 1%]", block);
+            Assert.Matches(@"\bRange\s*=", block);
+            Assert.Matches(@"\bHitEffectsScaleOverRange\s*=\s*\[\s*1\s*,\s*1%\s*\]", block);
+            Assert.Matches(@"\bMediaEffectsScaleOverRange\s*=\s*\[\s*1\s*,\s*1%\s*\]", block);
             Assert.DoesNotContain("RampUpTime", block);
         }
-        Assert.Contains("Range = 1400", BlockFor(rules, "<shots/ion_beam/ion_beam.rules>"));
-        Assert.Contains("BaseValue = 1260", BlockFor(rules, "<shots/resonance_beam/resonance_beam.rules>"));
-        Assert.Contains("Range = 960", BlockFor(rules, "<shots/chaingun_shot/chaingun_shot.rules>"));
-        Assert.Contains("Range = 600", BlockFor(rules, "<shots/flak_large/flak_large.rules>"));
+        Assert.Matches(@"\bRange\s*=\s*1400\b", BlockFor(rules, "<shots/ion_beam/ion_beam.rules>"));
+        Assert.Matches(@"\bBaseValue\s*=\s*1260\b", BlockFor(rules, "<shots/resonance_beam/resonance_beam.rules>"));
+        Assert.Matches(@"\bRange\s*=\s*960\b", BlockFor(rules, "<shots/chaingun_shot/chaingun_shot.rules>"));
+        Assert.Matches(@"\bRange\s*=\s*600\b", BlockFor(rules, "<shots/flak_large/flak_large.rules>"));
     }
 
     [Fact]
@@ -300,24 +305,24 @@ public class CombatRulesTests
     {
         string rules = File.ReadAllText(Path.Combine(FindRepoRoot(), "mod", "mod.rules"));
         string heat = BlockFor(rules, "<shots/resonance_beam/resonance_beam.rules>/HitOperational/HitEffects/0");
-        Assert.Contains("StatusValue = { BaseValue = 8; EffectScaleExponent = 1; }", heat);
-        Assert.Contains("Type = EffectScale", heat);
-        Assert.Contains("StatusValuePool", heat);
-        Assert.Contains("MaxCost", heat);
+        Assert.Matches(@"\bStatusValue\s*=\s*\{\s*BaseValue\s*=\s*8\s*;\s*EffectScaleExponent\s*=\s*1\s*;\s*\}", heat);
+        Assert.Matches(@"\bType\s*=\s*EffectScale\b", heat);
+        Assert.Matches(@"\bStatusValuePool\b", heat);
+        Assert.Matches(@"\bMaxCost\b", heat);
 
-        Assert.Contains("MinValue = 0.02", heat);
+        Assert.Matches(@"\bMinValue\s*=\s*0\.02\b", heat);
 
         string overload = BlockFor(rules, "<shots/resonance_beam/resonance_beam.rules>/HitOperational/HitEffects/1");
         int maxIdx = overload.IndexOf("MaxStatusValue", StringComparison.Ordinal);
         Assert.True(maxIdx > 0);
-        Assert.Contains("Type = EffectScale", overload.Substring(0, maxIdx));
-        Assert.Contains("Type = EffectScale", overload.Substring(maxIdx));
+        Assert.Matches(@"\bType\s*=\s*EffectScale\b", overload.Substring(0, maxIdx));
+        Assert.Matches(@"\bType\s*=\s*EffectScale\b", overload.Substring(maxIdx));
 
         string shieldHeat = BlockFor(rules, "<shots/resonance_beam/resonance_beam.rules>/HitShield/HitEffects/1");
-        Assert.Contains("BaseValue = 16.875", shieldHeat);
+        Assert.Matches(@"\bBaseValue\s*=\s*16\.875\b", shieldHeat);
         int svIdx = shieldHeat.IndexOf("StatusValue", StringComparison.Ordinal);
         Assert.True(svIdx >= 0);
-        Assert.Contains("Type = EffectScale", shieldHeat.Substring(svIdx));
+        Assert.Matches(@"\bType\s*=\s*EffectScale\b", shieldHeat.Substring(svIdx));
     }
 
     [Fact]
@@ -348,6 +353,18 @@ public class CombatRulesTests
                 _ => throw new InvalidOperationException("Unmapped whitelist ID: " + id)
             };
             Assert.Contains("OverrideIn = \"" + filePart + "\"", rules);
+        }
+    }
+
+    [Fact]
+    public void ModRules_NoDuplicateOverrideInTargets()
+    {
+        string rules = File.ReadAllText(Path.Combine(FindRepoRoot(), "mod", "mod.rules"));
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(rules, "OverrideIn\\s*=\\s*\"([^\"]+)\""))
+        {
+            string target = match.Groups[1].Value;
+            Assert.True(seen.Add(target), "duplicate OverrideIn target in mod.rules: " + target);
         }
     }
 }

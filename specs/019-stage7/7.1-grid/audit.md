@@ -90,7 +90,7 @@ Blocker/major нет. Minor/nit и что сделано:
 - `scripts/build_heavy_grid_ship.py:159-161,169-174`: Link на null (0xFE) теперь парсится в `None` и сериализуется обратно `0xfe` (round-trip синтетического null-Link `04fe` ок; текущий `Model-L` таких узлов не имеет).
 - `tests/GlobalWar.Tests/HeavyGridBlueprintTests.cs:63-82`: точные проверки meta (parts 2220, doors 52, 158x17, bounds -6..152/-7..10, png_bytes 15385, image_size 512, embedded_bytes 8117) + эталонный sha256.
 - `docs/plans/roadmap.md:384`: «код этапа 7 не начат» -> «код 7.1 закрыт, 7.2+ не начат».
-Ревью `reviewer` (deepseek-v4.1-flash): blocker/major/minor нет (1 nit: лишние дублирующие >= asserts в тесте). `dotnet test` 494/494, `build.ps1` зелёный.
+Ревью `reviewer` (deepseek-v4.1-flash): blocker/major/minor нет (1 nit: лишние дублирующие >= asserts в тесте). `dotnet test` 461/461 (на базе 7.1 `80d524d`; 494/494 было ошибочной записью, 37 тестов 7.2 добавились в 020), `build.ps1` зелёный.
 
 ## Гейты
 

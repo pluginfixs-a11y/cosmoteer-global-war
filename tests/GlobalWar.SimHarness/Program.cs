@@ -924,7 +924,7 @@ internal static class Program
             || !Enum.IsDefined(typeof(ShipRole), ship.Role) || !Enum.IsDefined(typeof(ShipClass), ship.Class)) invariants = true;
         if (ship.StateBytesVersion < 0 || ship.StateBytesVersion > 2) invariants = true;
         if (float.IsNaN(ship.RotationRadians) || float.IsInfinity(ship.RotationRadians)) invariants = true;
-        if (ship.Crew < 0) invariants = true;
+        if (ship.Crew < -1) invariants = true;
         CheckValue(ship.HealthFraction, ref negative, ref nan); CheckValue(ship.Supplies, ref negative, ref nan); CheckValue(ship.Ammo, ref negative, ref nan); CheckValue(ship.Fuel, ref negative, ref nan); CheckValue(ship.Energy, ref negative, ref nan);
         if (ship.HealthFraction > 1f) negative = true;
         if (float.IsNaN(ship.Position.X) || float.IsNaN(ship.Position.Y) || ship.Position.Length > maxR) outside = true;

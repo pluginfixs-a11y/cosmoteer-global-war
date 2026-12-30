@@ -1,23 +1,56 @@
 param(
-    [string]$SaveRoot = "$env:USERPROFILE\Saved Games\Cosmoteer\76561199240971302",
+    [string]$SaveRoot = '',
     [string]$ModSource = (Join-Path (Split-Path -Parent $PSScriptRoot) 'build\mod'),
     [string]$ModFolderName = 'globalwar',
     [switch]$NoSettings
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($SaveRoot)) {
+    $profilesRoot = Join-Path $env:USERPROFILE 'Saved Games\Cosmoteer'
+    $profiles = @(Get-ChildItem -LiteralPath $profilesRoot -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'settings.rules') })
+    if ($profiles.Count -ne 1) {
+        throw "Cannot auto-detect Cosmoteer profile under $profilesRoot (found $($profiles.Count) dirs with settings.rules); pass -SaveRoot explicitly."
+    }
+    $SaveRoot = $profiles[0].FullName
+    Write-Output "Detected profile: $SaveRoot"
+}
 if (-not (Test-Path -LiteralPath $SaveRoot)) { throw "Save root not found: $SaveRoot" }
-if (-not (Test-Path -LiteralPath (Join-Path $ModSource 'GlobalWar.dll'))) { throw "Built mod not found: $ModSource (run scripts\build.ps1 first)" }
+
+# Validate the source payload BEFORE touching the target profile. Every future top-level mod asset
+# (e.g. 7.3 doodads/) is copied automatically below; only dev artifacts are skipped.
+$required = @('mod.rules', 'GlobalWar.dll', 'A_GlobalWarCore.dll', 'ships', 'strings')
+foreach ($name in $required) {
+    $src = Join-Path $ModSource $name
+    if (-not (Test-Path -LiteralPath $src)) { throw "Missing build file/folder: $src (run scripts\build.ps1 first)" }
+}
 
 $modsDir = Join-Path $SaveRoot 'Mods'
 $target = Join-Path $modsDir $ModFolderName
-New-Item -ItemType Directory -Force -Path $target | Out-Null
-
-# Copy game-mod payload only (no logs/config/cache).
-foreach ($name in @('mod.rules', 'GlobalWar.dll', 'A_GlobalWarCore.dll', 'ships', 'strings')) {
+$srcFull = [IO.Path]::GetFullPath($ModSource).TrimEnd('\', '/')
+$dstFull = [IO.Path]::GetFullPath($target).TrimEnd('\', '/')
+if ([string]::Equals($srcFull, $dstFull, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "ModSource and install target are the same folder: $dstFull"
+}
+if (-not (Test-Path -LiteralPath $target)) {
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+} else {
+    # Remove stale payload (renamed/removed assets) but keep the owner's runtime config and log.
+    Get-ChildItem -LiteralPath $target -Force | Where-Object { $_.Name -notin @('globalwar.json', 'global-war.log') } | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force
+    }
+}
+foreach ($name in $required) {
     $src = Join-Path $ModSource $name
-    if (-not (Test-Path -LiteralPath $src)) { throw "Missing build file/folder: $src" }
     Copy-Item -LiteralPath $src -Destination $target -Recurse -Force
+}
+$copied = @($required)
+foreach ($item in Get-ChildItem -LiteralPath $ModSource -Force) {
+    if ($copied -contains $item.Name -or $item.Name -eq 'GlobalWar.Core.dll') { continue }
+    if (-not $item.PSIsContainer) {
+        if ($item.Name -match '\.(pdb|log|tmp|bak)$' -or $item.Name -like '*.deps.json' -or $item.Name -eq 'globalwar.json') { continue }
+    }
+    Copy-Item -LiteralPath $item.FullName -Destination $target -Recurse -Force
 }
 $staleCore = Join-Path $target 'GlobalWar.Core.dll'
 if (Test-Path -LiteralPath $staleCore) { Remove-Item -LiteralPath $staleCore -Force }

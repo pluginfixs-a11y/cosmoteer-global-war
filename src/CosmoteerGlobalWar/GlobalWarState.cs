@@ -401,7 +401,7 @@ public static class GlobalWarStateRules
                 else if (!LooksLikeBase64(ship.StateBytes)) errors.Add("strategy ship " + ship.Id + " stateBytes is not base64");
             }
             if (!FiniteNonNegative(ship.HealthFraction) || ship.HealthFraction > 1f) errors.Add("strategy ship " + ship.Id + " healthFraction invalid");
-            if (ship.Crew < 0) errors.Add("strategy ship " + ship.Id + " negative crew");
+            if (ship.Crew < -1) errors.Add("strategy ship " + ship.Id + " negative crew");
             if (!FiniteNonNegative(ship.Supplies) || !FiniteNonNegative(ship.Ammo) || !FiniteNonNegative(ship.Fuel) || !FiniteNonNegative(ship.Energy)) errors.Add("strategy ship " + ship.Id + " negative supplies");
             if (!Finite(ship.RotationRadians)) errors.Add("strategy ship " + ship.Id + " rotation not finite");
             if (!ValidPosition(ship.Position, maxR)) errors.Add("strategy ship " + ship.Id + " position outside 0.9R");

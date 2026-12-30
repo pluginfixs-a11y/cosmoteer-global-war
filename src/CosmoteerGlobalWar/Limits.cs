@@ -48,7 +48,7 @@ internal static class Limits
             _startupCaptured = true;
             StartupForceUnlimitedLinearVelocity = ForceUnlimitedLinearVelocity;
         }
-        ModEntry.Log("LIMIT config forceUnlimitedLinearVelocity=" + ForceUnlimitedLinearVelocity + " startup=" + StartupForceUnlimitedLinearVelocity + " defaultWorldRadius=" + WorldRadius);
+        ModEntry.Log("LIMIT config forceUnlimitedLinearVelocity=" + ForceUnlimitedLinearVelocity + " startup=" + StartupForceUnlimitedLinearVelocity + " currentWorldRadius=" + WorldRadius);
     }
 
     public static void SetWorldRadius(float radius, string reason)

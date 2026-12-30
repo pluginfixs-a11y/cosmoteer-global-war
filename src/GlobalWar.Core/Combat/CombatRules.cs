@@ -64,7 +64,7 @@ public static class CombatRules
     {
         if (float.IsNaN(rawRangeT))
         {
-            return 0f;
+            return 1f; // same safe floor as LerpFullToOnePercent(NaN): minimum effect
         }
         float t = (rawRangeT - 0.25f) / 0.75f;
         return t <= 0f ? 0f : t >= 1f ? 1f : t;

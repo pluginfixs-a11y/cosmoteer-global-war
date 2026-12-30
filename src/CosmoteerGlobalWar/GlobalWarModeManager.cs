@@ -181,7 +181,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         if (State.PlayMode == GlobalWarPlayMode.DevShow)
         {
             ForceObserverEconomy();
-            ModEntry.Log("DEV SHOW (skeleton): world/fleets in stages 4-7/12c");
+            ModEntry.Log("DEV SHOW: observer world with fleets/stations/war (stages 4-6, 7.1-7.2)");
         }
         WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
     }

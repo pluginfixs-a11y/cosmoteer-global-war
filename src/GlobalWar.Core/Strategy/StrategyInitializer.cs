@@ -89,15 +89,19 @@ public static class StrategyInitializer
             state.Stations.AddRange(list);
         }
 
-        // Pirate bases near asteroid fields.
+        // Pirate bases near asteroid fields. If a field has no free ring spot, try the next field in
+        // the deterministic order (at 100k worlds some fields are boxed in by bodies/stations).
         var fieldOrder = Enumerable.Range(0, world.AsteroidFields.Count).OrderBy(i => HashIndex(seed, i, 1)).ThenBy(i => i).ToList();
         var pirateBases = new List<StationRecord>();
-        for (int i = 0; i < PirateBases && i < fieldOrder.Count; i++)
+        for (int oi = 0; oi < fieldOrder.Count && pirateBases.Count < PirateBases; oi++)
         {
-            AsteroidFieldRecord field = world.AsteroidFields[fieldOrder[i]];
+            AsteroidFieldRecord field = world.AsteroidFields[fieldOrder[oi]];
             // Bases sit just outside the rock field (pirates still live in fields with their fleets,
             // but a base must not coincide with asteroid rocks, bodies, other fields or stations).
-            WorldVector2 pos = SampleBasePosition(rng, field, maxR, state.Stations, world);
+            if (!TrySampleBasePosition(rng, field, maxR, state.Stations, world, out WorldVector2 pos))
+            {
+                continue;
+            }
             var record = new StationRecord
             {
                 Id = stationId++,
@@ -111,6 +115,10 @@ public static class StrategyInitializer
             };
             pirateBases.Add(record);
             state.Stations.Add(record);
+        }
+        if (pirateBases.Count < Math.Min(PirateBases, fieldOrder.Count))
+        {
+            throw new InvalidOperationException("StrategyInitializer: no free pirate base positions (" + pirateBases.Count + "/" + PirateBases + ")");
         }
 
         // Fleets per coalition.
@@ -238,7 +246,10 @@ public static class StrategyInitializer
         // First trade convoy of coalition A near HomeSpawn.
         ConvoyRecord homeConvoy = state.Convoys.First(c => c.FactionId == StrategyFactions.CoalitionA && c.Kind == ConvoyKind.Trade);
         List<StationRecord> nearHome = stationsByFaction[StrategyFactions.CoalitionA].OrderBy(s => s.Position.DistanceSquaredTo(world.HomeSpawn)).ThenBy(s => s.Id).Take(2).ToList();
-        WorldVector2 convoyPos = ClampToDisk(world.HomeSpawn + WorldVector2.FromPolar(2.1f, 20000f), maxR);
+        // 7.2 bugfix: place the first trade convoy radially outward from HomeSpawn so it can never
+        // start inside the 30 km sun heat zone (HomeSpawn >= 41 km, convoy = +20 km outward).
+        WorldVector2 homeRadial = world.HomeSpawn.Normalized();
+        WorldVector2 convoyPos = ClampToDisk(world.HomeSpawn + homeRadial * 20000f, maxR);
         homeConvoy.FromStationId = nearHome[0].Id;
         homeConvoy.ToStationId = nearHome[^1].Id;
         homeConvoy.Position = convoyPos;
@@ -403,6 +414,10 @@ public static class StrategyInitializer
 
     private static bool HasStationClearance(WorldVector2 pos, List<StationRecord> existing, WorldModel world, int ownFieldId)
     {
+        if (pos.Length < WorldGenerator.SunSafeRadiusMeters)
+        {
+            return false;
+        }
         for (int i = 0; i < existing.Count; i++)
         {
             if (existing[i].Position.DistanceSquaredTo(pos) < 5000f * 5000f)
@@ -428,7 +443,7 @@ public static class StrategyInitializer
         return true;
     }
 
-    private static WorldVector2 SampleBasePosition(SplitMix64 rng, AsteroidFieldRecord field, float maxR, List<StationRecord> existing, WorldModel world)
+    private static bool TrySampleBasePosition(SplitMix64 rng, AsteroidFieldRecord field, float maxR, List<StationRecord> existing, WorldModel world, out WorldVector2 result)
     {
         bool Clear(WorldVector2 pos)
         {
@@ -441,24 +456,26 @@ public static class StrategyInitializer
             WorldVector2 pos = field.Position + WorldVector2.FromPolar(angle, dist);
             if (Clear(pos))
             {
-                return pos;
+                result = pos;
+                return true;
             }
         }
         // Deterministic fallback scan around the field at the required 1500..3500 m gap.
-        float[] offsets = { 1500f, 2500f, 3500f };
-        for (int ring = 0; ring < offsets.Length; ring++)
+        for (int ring = 0; ring < 9; ring++)
         {
-            float dist = field.RadiusMeters + offsets[ring];
-            for (int step = 0; step < 72; step++)
+            float dist = field.RadiusMeters + 1500f + ring * 250f;
+            for (int step = 0; step < 144; step++)
             {
-                WorldVector2 pos = field.Position + WorldVector2.FromPolar(MathF.PI * 2f * step / 72f, dist);
+                WorldVector2 pos = field.Position + WorldVector2.FromPolar(MathF.PI * 2f * step / 144f, dist);
                 if (Clear(pos))
                 {
-                    return pos;
+                    result = pos;
+                    return true;
                 }
             }
         }
-        throw new InvalidOperationException("StrategyInitializer: no free pirate base position with required clearances");
+        result = default;
+        return false;
     }
 
     private static WorldVector2 SampleStationPosition(SplitMix64 rng, float radius, float maxR, List<StationRecord> existing, WorldModel world)
@@ -476,12 +493,17 @@ public static class StrategyInitializer
         }
         // Deterministic fallback scan on concentric rings with the same clearances; never return a
         // bare random point inside a body/field/other station.
-        for (int ring = 0; ring < 24; ring++)
+        float minRingFraction = MathF.Max(0.15f, WorldGenerator.SunSafeRadiusMeters / radius);
+        for (int ring = 0; ring < 40; ring++)
         {
-            float dist = (0.15f + 0.03f * ring) * radius;
-            for (int step = 0; step < 36; step++)
+            float dist = (minRingFraction + 0.025f * ring) * radius;
+            if (dist > 0.84f * radius + 1f)
             {
-                WorldVector2 pos = WorldVector2.FromPolar(MathF.PI * 2f * step / 36f, dist);
+                break;
+            }
+            for (int step = 0; step < 72; step++)
+            {
+                WorldVector2 pos = WorldVector2.FromPolar(MathF.PI * 2f * step / 72f, dist);
                 if (HasClearance(pos))
                 {
                     return ClampToDisk(pos, maxR);

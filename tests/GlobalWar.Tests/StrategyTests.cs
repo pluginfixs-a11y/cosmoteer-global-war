@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using GlobalWar.Core.Combat;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Xunit;
@@ -80,6 +81,74 @@ public class StrategyTests
         // Home guard and convoy near HomeSpawn for materialization in a new game.
         Assert.Contains(a.Fleets, f => f.FactionId == 0 && f.Position.DistanceTo(World.Value.HomeSpawn) < 20_000f);
         Assert.Contains(a.Convoys, c => c.FactionId == 0 && c.Position.DistanceTo(World.Value.HomeSpawn) < 25_000f);
+    }
+
+    [Theory]
+    [InlineData(100_000f)]
+    [InlineData(150_000f)]
+    [InlineData(300_000f)]
+    [InlineData(425_000f)]
+    [InlineData(600_000f)]
+    public void Initializer_StartsOutsideSunHeatZone(float radius)
+    {
+        ulong seed = 303_000UL + (ulong)radius;
+        WorldModel world = WorldGenerator.Generate(seed, radius);
+        StrategyState state = StrategyInitializer.Create(seed, radius, world);
+        foreach (StationRecord station in state.Stations)
+        {
+            Assert.True(station.Position.Length >= WorldGenerator.SunSafeRadiusMeters - 1f,
+                "station " + station.Id + " in sun zone: " + station.Position.Length + " radius=" + radius);
+        }
+        foreach (FleetRecord fleet in state.Fleets)
+        {
+            Assert.True(fleet.Position.Length > CombatRules.SunHeatMaxRangeMeters,
+                "fleet " + fleet.Id + " in sun heat zone: " + fleet.Position.Length + " radius=" + radius);
+        }
+        foreach (ConvoyRecord convoy in state.Convoys)
+        {
+            Assert.True(convoy.Position.Length > CombatRules.SunHeatMaxRangeMeters,
+                "convoy " + convoy.Id + " in sun heat zone: " + convoy.Position.Length + " radius=" + radius);
+        }
+    }
+
+    [Fact]
+    public void CreateNew_MinRadius100k_ValidAcrossSeeds()
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            ulong seed = 9_200_000UL + (ulong)i;
+            GlobalWarSaveState state = GlobalWarStateRules.CreateNew(seed, GlobalWarDifficulty.NormalPlus, 100_000f, GlobalWarPlayMode.Main);
+            List<string> errors = GlobalWarStateRules.ValidateState(state);
+            Assert.Empty(errors);
+        }
+    }
+
+    [Fact]
+    public void LegacyHotFleetAndConvoy_StillValidate()
+    {
+        // Old saves keep fleet/convoy records inside the 30 km sun heat zone; ValidateState must
+        // accept them as-is (new generation avoids the zone; materialization pushes ships out).
+        ulong seed = 424243UL;
+        WorldModel world = WorldGenerator.Generate(seed, 300_000f);
+        StrategyState strategy = StrategyInitializer.Create(seed, 300_000f, world);
+        strategy.Fleets[0].Position = new WorldVector2(20_000f, 0f);
+        strategy.Convoys[0].Position = new WorldVector2(0f, 25_000f);
+        GlobalWarSaveState state = GlobalWarStateRules.CreateNew(seed, GlobalWarDifficulty.NormalPlus, 300_000f, GlobalWarPlayMode.Main);
+        state.Strategy = strategy;
+        Assert.Empty(GlobalWarStateRules.ValidateState(state));
+    }
+
+    [Fact]
+    public void Initializer_MinRadius100k_PlacesPirateBasesAcrossSeeds()
+    {
+        // 7.2 bugfix: SampleBasePosition used to throw on ~28% of 100k seeds.
+        for (int i = 0; i < 24; i++)
+        {
+            ulong seed = 9_100_000UL + (ulong)i;
+            WorldModel world = WorldGenerator.Generate(seed, 100_000f);
+            StrategyState state = StrategyInitializer.Create(seed, 100_000f, world);
+            Assert.Equal(StrategyInitializer.PirateBases, state.Stations.Count(s => s.FactionId == StrategyFactions.Pirates && s.Kind == StrategicPointKind.Base));
+        }
     }
 
     [Fact]

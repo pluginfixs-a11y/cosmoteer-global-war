@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using GlobalWar;
+using GlobalWar.Core.Combat;
 using GlobalWar.Core.World;
 using Xunit;
 
@@ -411,6 +412,72 @@ public class WorldGeneratorTests
         WorldModel badId = WorldGenerator.Generate(777UL, 425_000f);
         badId.AsteroidFields[0].Id = 0;
         Assert.Contains(WorldGenerator.Validate(badId, requireSectors: true), e => e.Contains("non-positive id"));
+    }
+
+    [Theory]
+    [InlineData(100_000f)]
+    [InlineData(300_000f)]
+    [InlineData(425_000f)]
+    [InlineData(600_000f)]
+    public void Generate_KeepsSunHeatZoneClear(float radius)
+    {
+        ulong seed = 777_000UL + (ulong)radius;
+        WorldModel model = WorldGenerator.Generate(seed, radius);
+        Assert.True(model.HomeSpawn.Length >= WorldGenerator.SunSafeRadiusMeters - 1f,
+            "homeSpawn inside sun zone: " + model.HomeSpawn.Length + " radius=" + radius);
+        foreach (StrategicPoint point in model.StrategicPoints)
+        {
+            Assert.True(point.Position.Length >= CombatRules.SunHeatMaxRangeMeters + 5_000f,
+                "point " + point.Id + " inside sun heat zone: " + point.Position.Length + " radius=" + radius);
+        }
+        foreach (AsteroidFieldRecord field in model.AsteroidFields)
+        {
+            Assert.True(field.Position.Length - field.RadiusMeters >= CombatRules.SunHeatMaxRangeMeters,
+                "field " + field.Id + " inside sun heat zone: " + (field.Position.Length - field.RadiusMeters) + " radius=" + radius);
+        }
+    }
+
+    [Fact]
+    public void Validate_AcceptsLegacyWorldWithHotPoint()
+    {
+        // Old saves are loaded as-is: Validate must not reject points inside the 30 km heat zone
+        // (only new generation avoids it; materialization pushes ships out via StrategyAdapter).
+        WorldModel model = WorldGenerator.Generate(424242UL, 425_000f);
+        var tunnelIds = new HashSet<int>();
+        foreach (TunnelPair t in model.TunnelCandidates)
+        {
+            tunnelIds.Add(t.AId);
+            tunnelIds.Add(t.BId);
+        }
+        StrategicPoint point = model.StrategicPoints.First(p => !p.IsKeyPoint && !tunnelIds.Contains(p.Id));
+        WorldVector2 spot = default;
+        bool found = false;
+        for (int step = 0; step < 72 && !found; step++)
+        {
+            WorldVector2 candidate = WorldVector2.FromPolar(step * MathF.PI * 2f / 72f, 25_000f);
+            bool ok = true;
+            foreach (CelestialBody body in model.CelestialBodies)
+            {
+                if (candidate.DistanceTo(body.Position) < point.RadiusMeters + body.RadiusMeters + 100f) { ok = false; break; }
+            }
+            if (!ok) continue;
+            foreach (AsteroidFieldRecord field in model.AsteroidFields)
+            {
+                if (candidate.DistanceTo(field.Position) < point.RadiusMeters + field.RadiusMeters + 100f) { ok = false; break; }
+            }
+            if (!ok) continue;
+            foreach (StrategicPoint other in model.StrategicPoints)
+            {
+                if (other.Id != point.Id && candidate.DistanceTo(other.Position) < point.RadiusMeters + other.RadiusMeters + 100f) { ok = false; break; }
+            }
+            if (!ok) continue;
+            spot = candidate;
+            found = true;
+        }
+        Assert.True(found, "no free hot spot for legacy test");
+        point.Position = spot;
+        model.Sectors.Clear();
+        Assert.Empty(WorldGenerator.Validate(model, requireSectors: false));
     }
 
     [Fact]

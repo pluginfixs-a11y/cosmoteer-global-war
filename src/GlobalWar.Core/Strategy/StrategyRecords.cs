@@ -82,7 +82,9 @@ public sealed class ShipRecord
     public World.WorldVector2 Position { get; set; }
     public float RotationRadians { get; set; }
     public float HealthFraction { get; set; } = 1f;
-    public int Crew { get; set; }
+    // -1: blueprint-only record without a combat summary keeps the spawned ship crew
+    // (ApplySummaryFallback skips negative values; explicit 0 still removes all crew).
+    public int Crew { get; set; } = -1;
     public float Supplies { get; set; }
     public float Ammo { get; set; }
     public float Fuel { get; set; }

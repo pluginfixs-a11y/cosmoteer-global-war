@@ -10,6 +10,7 @@ using Cosmoteer.Resources;
 using Cosmoteer.Ships.Parts;
 using Cosmoteer.Ships;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.Combat;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Halfling;
@@ -267,12 +268,45 @@ internal static class StrategyAdapter
             {
                 ship.Metadata.PlayerIndex = StrategyFactions.PlayerIndexFor(record.FactionId, record.Class == ShipClass.Civilian);
             }
-            Vector2 spawnPos = AvoidAsteroidOverlap(game.Sim, ship, position);
+            // 7.2 bugfix: old saves may keep stations/fleets inside the 30 km sun heat zone. Never
+            // materialize a ship there: push it radially outside the heat circle inside the same
+            // iteration as asteroid avoidance and the 0.9R clamp, so neither can move it back in.
+            float heatSafeRadius = CombatRules.SunHeatMaxRangeMeters + (float)ship.WorldBoundingRadius + 500f;
+            Vector2 spawnPos = position;
+            for (int iter = 0; iter < 6; iter++)
+            {
+                Vector2 next = EnsureOutsideSunHeat(spawnPos, heatSafeRadius);
+                next = AvoidAsteroidOverlap(game.Sim, ship, next);
+                if (maxR > 0f)
+                {
+                    // T34: asteroid push-out must not leave the ship outside the strategic disk (0.9R).
+                    WorldVector2 clamped = StrategyInitializer.ClampToDisk(new WorldVector2(next.X, next.Y), maxR);
+                    next = new Vector2(clamped.X, clamped.Y);
+                }
+                Vector2 heatCheck = EnsureOutsideSunHeat(next, heatSafeRadius);
+                float hx = heatCheck.X - next.X;
+                float hy = heatCheck.Y - next.Y;
+                if (hx * hx + hy * hy < 0.0001f)
+                {
+                    spawnPos = next;
+                    break;
+                }
+                spawnPos = next;
+            }
+            spawnPos = EnsureOutsideSunHeat(spawnPos, heatSafeRadius);
             if (maxR > 0f)
             {
-                // T34: asteroid push-out must not leave the ship outside the strategic disk (0.9R).
-                WorldVector2 clamped = StrategyInitializer.ClampToDisk(new WorldVector2(spawnPos.X, spawnPos.Y), maxR);
-                spawnPos = new Vector2(clamped.X, clamped.Y);
+                // Final clamp + heat check: for R >= 100 km heatSafeRadius (30 km + ship radius + 500 m)
+                // is well below 0.9R, so the clamp never pushes the ship back into the sun heat zone;
+                // if a tiny custom radius ever makes that impossible, keep it out of heat and log once.
+                WorldVector2 finalClamped = StrategyInitializer.ClampToDisk(new WorldVector2(spawnPos.X, spawnPos.Y), maxR);
+                spawnPos = new Vector2(finalClamped.X, finalClamped.Y);
+                Vector2 finalHeat = EnsureOutsideSunHeat(spawnPos, heatSafeRadius);
+                if (finalHeat.X != spawnPos.X || finalHeat.Y != spawnPos.Y)
+                {
+                    ModEntry.LogOnce("STRAT create unsafe spawn zone record=" + record.Id + " fallback=heat-safe");
+                    spawnPos = finalHeat;
+                }
             }
             ship.WorldCenter = spawnPos;
             ship.Tags ??= new HashSet<ID<SimObjectSpawner>>();
@@ -366,6 +400,20 @@ internal static class StrategyAdapter
         {
             ModEntry.LogOnce("STRAT owner sync error ship=" + record.Id.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
         }
+    }
+
+    private static Vector2 EnsureOutsideSunHeat(Vector2 pos, float safeRadius)
+    {
+        float lenSq = pos.X * pos.X + pos.Y * pos.Y;
+        if (lenSq >= safeRadius * safeRadius)
+        {
+            return pos;
+        }
+        float len = MathF.Sqrt(lenSq);
+        float dx = len < 0.01f ? 1f : pos.X / len;
+        float dy = len < 0.01f ? 0f : pos.Y / len;
+        ModEntry.LogOnce("STRAT spawn adjusted for sun heat");
+        return new Vector2(dx * safeRadius, dy * safeRadius);
     }
 
     /// <summary>

@@ -43,6 +43,20 @@ public class HeavyGridBlueprintTests
     }
 
     [Fact]
+    public void ModRules_SetsMaxBordersHugeForAllBaseShips()
+    {
+        string root = FindRepoRoot();
+        string rules = File.ReadAllText(Path.Combine(root, "mod", "mod.rules"));
+        Match block = Regex.Match(rules, @"Action\s*=\s*Overrides\s*OverrideIn\s*=\s*""<ships/base_ship\.rules>""\s*Overrides\s*\{\s*MaxBorders\s*\{(?<body>.*?)\}\s*\}", RegexOptions.Singleline);
+        Assert.True(block.Success, "mod.rules has no MaxBorders override for <ships/base_ship.rules>");
+        string body = block.Groups["body"].Value;
+        Assert.Matches(@"\bLeft\s*=\s*-500\b", body);
+        Assert.Matches(@"\bRight\s*=\s*500\b", body);
+        Assert.Matches(@"\bTop\s*=\s*-500\b", body);
+        Assert.Matches(@"\bBottom\s*=\s*500\b", body);
+    }
+
+    [Fact]
     public void HeavyGrid_PngAndMeta_MatchLayoutAndHash()
     {
         string root = FindRepoRoot();

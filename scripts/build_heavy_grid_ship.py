@@ -484,7 +484,7 @@ def make_part(part_id, x, y, rot=0, flip=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--game', default=r'D:\steam\steamapps\common\Cosmoteer')
+    ap.add_argument('--game', default=os.environ.get('COSMOTEER_GAME', r'D:\steam\steamapps\common\Cosmoteer'))
     ap.add_argument('--out-dir', default=str(Path(__file__).resolve().parent.parent / 'mod' / 'ships' / 'heavy_grid'))
     args = ap.parse_args()
 

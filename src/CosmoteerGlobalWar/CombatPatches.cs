@@ -93,6 +93,7 @@ internal static class CombatPatches
 
     private static bool SunFixedUpdatePrefix(PlanetDoodad.ProximityEffects __instance, FixedUpdater fixedUpdater, SceneRoot root)
     {
+        bool isGw = false;
         try
         {
             PlanetDoodad? doodad = __instance._doodad;
@@ -100,13 +101,16 @@ internal static class CombatPatches
             {
                 return true;
             }
+            isGw = true;
             ApplyGwSunHeat(__instance, fixedUpdater);
             return false;
         }
         catch (Exception ex)
         {
             ModEntry.LogOnce("7.2 combat sun update error: " + ex.GetType().Name + ": " + ex.Message);
-            return true;
+            // Fail closed in Global War: do not fall back to the vanilla 1875 m heat/instant-kill
+            // logic; outside GW (including a failure before the mode check) keep vanilla behaviour.
+            return !isGw;
         }
     }
 
@@ -194,6 +198,40 @@ internal static class CombatPatches
                 Vector2 localEnd = ship.DetTransformPointFromWorld(rayEnd);
                 DoSunRaycast(effects, ship, localStart, ref localEnd, Category.Cat2 | Category.Cat9, fx);
                 DoSunRaycast(effects, ship, localStart, ref localEnd, Category.Cat3, fx);
+            }
+        }
+
+        // 7.2 bugfix: ships that left the 30 km zone were never reset because they are no longer in
+        // shipList; their last non-zero Intensity kept emitting particles forever. Zero Intensity and
+        // clear Points for every ship effect outside the zone (no End/PlayContinuous dance: replaying
+        // PlayContinuous duplicates _playingEffects and leaks SimParticleSystem; Intensity=0 with
+        // MinIntensity=0 emits nothing and re-entry reuses the same node).
+        float queryRadius = heatCircle.Radius + rules.EffectsRadiusFactorShipQueryBuffer;
+        foreach (KeyValuePair<Ship, PlanetDoodad.ProximityEffects.CustomEffectInfo> pair in effects._shipEffects)
+        {
+            Ship? effectShip = pair.Key;
+            PlanetDoodad.ProximityEffects.CustomEffectInfo? effectInfo = pair.Value;
+            if (effectInfo == null)
+            {
+                continue;
+            }
+            bool keep = false;
+            try
+            {
+                if (effectShip != null && effectShip.ExistsInSim(sim))
+                {
+                    float dist = origin.DistanceTo(effectShip.DetWorldCenter);
+                    keep = dist <= queryRadius + effectShip.WorldBoundingRadius;
+                }
+            }
+            catch
+            {
+                keep = false;
+            }
+            if (!keep)
+            {
+                effectInfo.Node.Parameters.Intensity = 0f;
+                effectInfo.Points.Clear();
             }
         }
 
@@ -286,6 +324,7 @@ internal static class CombatPatches
 
     private static bool SunDrawPrefix(PlanetDoodad.ProximityEffects __instance, SceneViewport viewport, SceneCamera camera, SceneRoot root, RotRect viewRect)
     {
+        bool isGw = false;
         try
         {
             PlanetDoodad? doodad = __instance._doodad;
@@ -293,10 +332,11 @@ internal static class CombatPatches
             {
                 return true;
             }
+            isGw = true;
             PlanetDoodadRules.ProximityEffectsRules rules = __instance._rules;
             if (rules == null || rules.WarningCircle == null || __instance._raycastDamageCircle == null)
             {
-                return true;
+                return false;
             }
             if (doodad.Game != null && doodad.Game.Gui.RootWidget.SelfActive)
             {
@@ -313,12 +353,13 @@ internal static class CombatPatches
         catch (Exception ex)
         {
             ModEntry.LogOnce("7.2 combat sun draw error: " + ex.GetType().Name + ": " + ex.Message);
-            return true;
+            return !isGw;
         }
     }
 
     private static bool SunMinimapPrefix(PlanetDoodad.ProximityEffects __instance, float pixelScale, Color colorScale, RotRect minimapWorldBounds)
     {
+        bool isGw = false;
         try
         {
             PlanetDoodad? doodad = __instance._doodad;
@@ -326,10 +367,11 @@ internal static class CombatPatches
             {
                 return true;
             }
+            isGw = true;
             PlanetDoodadRules.ProximityEffectsRules rules = __instance._rules;
             if (rules == null || rules.WarningMinimapCircle == null || __instance._raycastDamageMinimapCircle == null)
             {
-                return true;
+                return false;
             }
             Circle renderCircle = __instance.GetRenderCircle();
             if (minimapWorldBounds.IntersectsWith(ref renderCircle))
@@ -347,20 +389,22 @@ internal static class CombatPatches
         catch (Exception ex)
         {
             ModEntry.LogOnce("7.2 combat sun minimap error: " + ex.GetType().Name + ": " + ex.Message);
-            return true;
+            return !isGw;
         }
     }
 
     private static void SunRenderCirclePostfix(PlanetDoodad.ProximityEffects __instance, ref Circle __result)
     {
+        bool isGw = false;
+        PlanetDoodad? doodad = __instance?._doodad;
         try
         {
-            PlanetDoodad? doodad = __instance._doodad;
             if (doodad == null || !(doodad.Sim.Mode is GlobalWarSimModeManager))
             {
                 return;
             }
-            if (__instance._rules == null || !__instance._rules.EffectsRadiusFactor.HasValue)
+            isGw = true;
+            if (__instance!._rules == null || !__instance._rules.EffectsRadiusFactor.HasValue)
             {
                 return;
             }
@@ -369,16 +413,28 @@ internal static class CombatPatches
         catch (Exception ex)
         {
             ModEntry.LogOnce("7.2 combat sun render circle error: " + ex.GetType().Name + ": " + ex.Message);
+            if (isGw && doodad != null)
+            {
+                __result = new Circle(in doodad._originLoc, CombatRules.SunHeatMaxRangeMeters);
+            }
         }
     }
 
     // ---------------------------------------------------------------- Weapons: bullets
 
-    private static void BulletCtorPostfix(Bullet __instance)
+    private static void BulletCtorPostfix(Bullet __instance, bool isNew)
     {
         try
         {
-            CombatRuntime.RememberBulletOrigin(__instance, __instance.Location);
+            // Only whitelisted combat bullets need a falloff origin snapshot; missiles/mines/utility
+            // bullets skip the ConditionalWeakTable entirely.
+            if (!CombatRuntime.IsFalloffBullet(__instance.Rules))
+            {
+                return;
+            }
+            // Save-loaded bullets (isNew=false) get their buffs after this constructor, so their
+            // range is not snapshotted; BulletFalloff falls back to the live Range.GetValue.
+            CombatRuntime.RememberBulletOrigin(__instance, __instance.Location, isNew);
         }
         catch (Exception ex)
         {
@@ -564,13 +620,15 @@ internal static class CombatPatches
         }
     }
 
-    // Sensors: in Global War the sight radius scales x4 together with weapon range so turrets,
-    // fixed weapons, ShipAI and AttackCommand can actually acquire targets at the new ranges.
+    // Sensors: sight radius scales x4 together with the globally x4 weapon range/falloff rules, so
+    // turrets, fixed weapons, ShipAI and AttackCommand can acquire targets at the new ranges in every
+    // mode (not only Global War; rules cannot be gated per mode). Side effects documented in
+    // docs/Tech_Combat.md: fog-of-war/sight circles, minimap radius and CommsRadius also scale x4.
     private static void SensorSightRadiusPostfix(SensorManager __instance, ref float __result)
     {
         try
         {
-            if (__instance?.Sim?.Mode is GlobalWarSimModeManager)
+            if (__instance != null)
             {
                 __result *= CombatRules.WeaponRangeMultiplier;
             }

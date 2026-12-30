@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Combat;
 
 namespace GlobalWar.Core.World;
 
@@ -73,6 +74,8 @@ public static class WorldGenerator
     public const float MaxEdgeFraction = 0.89f;
     public const float HomeSpawnFraction = 0.20f;
     public const float HomeHubOffsetFraction = 0.02f;
+    // 7.2 sun heat reaches 30 km; 9 km max fleet offset from a home station + 2 km margin.
+    public const float SunSafeRadiusMeters = CombatRules.SunHeatMaxRangeMeters + 11_000f;
     public const int PlanetCount = 12;
     public const int AsteroidFieldCount = 34;
     public const int StationCount = 30;
@@ -137,7 +140,7 @@ public static class WorldGenerator
         };
 
         float homeAngle = 0.37f;
-        model.HomeSpawn = WorldVector2.FromPolar(homeAngle, HomeSpawnFraction * R);
+        model.HomeSpawn = WorldVector2.FromPolar(homeAngle, MathF.Max(HomeSpawnFraction * R, SunSafeRadiusMeters));
         var homeRadial = model.HomeSpawn.Normalized();
         var homeTangent = new WorldVector2(-homeRadial.Y, homeRadial.X);
         float pointRadius = MathF.Max(50f, 0.001f * R);
@@ -413,7 +416,9 @@ public static class WorldGenerator
                 {
                     throw new InvalidOperationException("World generation failed to place asteroid field " + i + " seed=" + seed + " radius=" + R);
                 }
-                float dist = R * (0.08f + fieldRng.NextFloat(0f, 0.74f));
+                float minCenter = MathF.Max(0.08f * R, SunSafeRadiusMeters + fieldRadius);
+                float maxCenter = 0.82f * R;
+                float dist = minCenter + fieldRng.NextFloat(0f, MathF.Max(0f, maxCenter - minCenter));
                 pos = WorldVector2.FromPolar(fieldRng.NextAngle(), dist);
                 if (!FitsInside(pos, fieldRadius, R)) continue;
                 if (pos.DistanceTo(model.HomeSpawn) < fieldRadius + 0.012f * R) continue;
@@ -526,7 +531,9 @@ public static class WorldGenerator
             {
                 throw new InvalidOperationException("World generation failed to place strategic point seed=" + seed + " radius=" + R + " faction=" + requiredFaction);
             }
-            float dist = R * (0.08f + rng.NextFloat(0f, 0.76f));
+            float minCenter = MathF.Max(0.08f * R, SunSafeRadiusMeters);
+            float maxCenter = 0.84f * R;
+            float dist = minCenter + rng.NextFloat(0f, MathF.Max(0f, maxCenter - minCenter));
             WorldVector2 pos = WorldVector2.FromPolar(rng.NextAngle(), dist);
             if (!FitsInside(pos, pointRadius, R)) continue;
             if (!allowAnySide && requiredFaction >= 0)

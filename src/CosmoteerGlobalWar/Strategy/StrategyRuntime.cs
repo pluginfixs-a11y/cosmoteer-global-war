@@ -25,6 +25,8 @@ internal sealed class StrategyRuntime
     public const float StateRetentionMeters = 100_000f;
     // Plan 006 §3.6: if StateJson exceeds 4 MB - lower the limit. Base state JSON is ~1.76 MB,
     // so a 2 MB StateBytes budget keeps the whole StateJson <= ~3.8 MB.
+    // Measured on StateBytes.Length: this is a base64 character budget (~1.5 MB of binary bytes);
+    // kept as-is (heavy_grid 2220 parts encodes to ~43k chars, far below the cap).
     public const int StateBytesBudgetBytes = 2_000_000;
     private const double PassIntervalSimSeconds = 0.25;
     private const double TransientRetrySimSeconds = 5.0;

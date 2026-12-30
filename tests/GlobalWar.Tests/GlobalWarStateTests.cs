@@ -375,6 +375,25 @@ public class GlobalWarStateTests
     }
 
     [Fact]
+    public void ShipRecord_DefaultCrewIsMinusOne_AndValidatorAllowsOnlyThatNegative()
+    {
+        Assert.Equal(-1, new ShipRecord().Crew);
+        var state = NewMain();
+        ShipRecord ship = state.Strategy!.Fleets[0].Ships[0];
+        ship.Crew = -1;
+        string json = GlobalWarStateCodec.Serialize(state);
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(json);
+        Assert.Equal(-1, loaded.Strategy!.Fleets[0].Ships[0].Crew);
+        Assert.Empty(GlobalWarStateRules.ValidateState(loaded));
+        ship.Crew = -2;
+        Assert.Contains(GlobalWarStateRules.ValidateState(state), e => e.Contains("negative crew"));
+        Assert.True(StrategyRuntimeRules.RoundtripMatches(1f, 10, 1f, -1));
+        Assert.True(StrategyRuntimeRules.RoundtripMatches(1f, 10, 1f, 10));
+        Assert.False(StrategyRuntimeRules.RoundtripMatches(1f, 10, 1f, 9));
+        Assert.True(StrategyRuntimeRules.RoundtripMatches(1f, 0, 1f, 0));
+    }
+
+    [Fact]
     public void ValidateForMultiplayer_AllowsOnlyMainInMultiplayer()
     {
         Assert.Empty(GlobalWarStateRules.ValidateForMultiplayer(GlobalWarPlayMode.Main, true));

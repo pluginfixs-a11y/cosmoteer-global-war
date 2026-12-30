@@ -44,7 +44,10 @@ public static class StrategyRuntimeRules
     /// <summary>H1-n3: roundtrip check compares restored hp/crew with the saved summary.</summary>
     public static bool RoundtripMatches(float actualHealth, int actualCrew, float expectedHealth, int expectedCrew)
     {
-        return MathF.Abs(actualHealth - expectedHealth) <= RoundtripHealthTolerance && actualCrew == expectedCrew;
+        // expectedCrew < 0 (-1) means "crew unknown" (legacy save without crew field / blueprint-only
+        // record), so only health is compared; explicit 0+ still requires an exact crew match.
+        return MathF.Abs(actualHealth - expectedHealth) <= RoundtripHealthTolerance
+            && (expectedCrew < 0 || actualCrew == expectedCrew);
     }
 
     /// <summary>H1-M1/H4-B1: should a frame budget stop processing more ships/records?</summary>

@@ -27,6 +27,17 @@ if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force
 & dotnet build $proj -c Release -o $out --nologo
 if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 
+# Bugfix (iceman-04): assemble and validate the full payload BEFORE the smoke gates, so a failed
+# smoke cannot leave a half-assembled build\mod (DLLs without mod.rules/ships/strings).
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+Copy-Item -Path (Join-Path $mod '*') -Destination $out -Recurse -Force
+foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll', 'mod.rules', 'strings', 'ships')) {
+    $path = Join-Path $out $required
+    if (-not (Test-Path -LiteralPath $path)) { throw "Missing build output: $path" }
+}
+$stale = Join-Path $out 'GlobalWar.Core.dll'
+if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Force }
+
 if (-not $SkipTests) {
     # T77: fast SimHarness smoke gates (Core determinism + stage-7 synthetic contract). The long
     # 50 h and --records 1000 runs stay manual and are recorded in docs/Tech_Sim.md / Tech_Perf.md.
@@ -43,13 +54,5 @@ if (-not $SkipTests) {
     Write-Output "SimHarness smoke ok: --quick --determinism, --stage7-loop --hours 0.1 --determinism"
 }
 
-New-Item -ItemType Directory -Force -Path $out | Out-Null
-Copy-Item -Path (Join-Path $mod '*') -Destination $out -Recurse -Force
-foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll')) {
-    $path = Join-Path $out $required
-    if (-not (Test-Path -LiteralPath $path)) { throw "Missing build output: $path" }
-}
-$stale = Join-Path $out 'GlobalWar.Core.dll'
-if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Force }
 Write-Output "Build ready: $out"
 Get-ChildItem $out -Filter '*.dll' | ForEach-Object { Write-Output "  $($_.FullName) ($($_.Length) bytes)" }

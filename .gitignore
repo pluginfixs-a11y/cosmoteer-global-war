@@ -16,3 +16,5 @@ globalwar.json
 *.bak-*
 .env
 *.zip
+__pycache__/
+*.pyc
