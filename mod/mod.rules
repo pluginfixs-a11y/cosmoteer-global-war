@@ -30,4 +30,12 @@ Actions
 			&<ships/super_engine/super_engine.rules>/Part
 		]
 	}
+	{
+		Action = AddMany
+		AddTo = "<builtin_ships/builtins.rules>/Ships"
+		ManyToAdd
+		[
+			{ ID = "globalwar.heavy_grid"; File = "ships/heavy_grid/heavy_grid.ship.png"; }
+		]
+	}
 ]

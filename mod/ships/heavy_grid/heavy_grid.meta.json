@@ -1,0 +1,18 @@
+{
+  "id": "globalwar.heavy_grid",
+  "file": "heavy_grid.ship.png",
+  "parts": 2220,
+  "doors": 52,
+  "width_tiles": 158,
+  "height_tiles": 17,
+  "min_x": -6,
+  "max_x": 152,
+  "min_y": -7,
+  "max_y": 10,
+  "png_sha256": "7a3d67e236e61efdf10a08b413100a3c9b0658d82cf821b67a99e4173e24e01b",
+  "png_bytes": 15385,
+  "image_size": 512,
+  "embedded_bytes": 8117,
+  "source_template": "Data/builtin_ships/Starter/Model-L.ship.png",
+  "generator": "scripts/build_heavy_grid_ship.py"
+}
