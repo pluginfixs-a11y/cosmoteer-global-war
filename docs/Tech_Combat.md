@@ -1,0 +1,128 @@
+# Tech_Combat: среда боя - жар солнца, дальность оружия x4, falloff, лучи (7.2)
+
+Обновлено: 30.12.2026. Итерация 020 (7.2). Спека: `specs/019-stage7/7.2-combat/{requirements,plan,audit}.md`. Разбивка этапа 7: `specs/019-stage7/breakdown.md`. Код: `src/GlobalWar.Core/Combat/CombatRules.cs`, `src/CosmoteerGlobalWar/CombatPatches.cs`, `src/CosmoteerGlobalWar/CombatRuntime.cs`, `mod/mod.rules`.
+
+## Что изменено (кратко)
+
+- Жар солнца: радиус 30 км, 100% на <=10 км, 0 на >=30 км, линейно между; урон/heat ванильные; **только в режиме Global War** (Harmony gate `SimRoot.Mode is GlobalWarSimModeManager`).
+- Дальность оружия: **x4 от ванильной** для пуль/снарядов/лучей (rules `Overrides` в `mod/mod.rules`), **глобально во всех режимах** (как `MaxBorders`, rules-only невозможно сузить без Harmony-подмены всех чтений `Range`).
+- Обзор: в режиме GW радиус `SensorManager.SightRadius` умножается x4 (Harmony postfix `combat.weapon.SensorSightRadius`, gate тот же) - иначе ванильная наводка (`WeaponTarget.IsValid`, `TeamSightCirclesContains`) режет стрельбу кругом ~410 м.
+- Урон пуль/снарядов: 100% до ванильной дальности `R0=R/4`, линейно до 1% на `R=4R0`, 1% на/после `R` (Harmony falloff по пройденной дистанции).
+- Лучи: та же кривая по дистанции (remap `BeamEmitter.GetRangeT`) + затухание со временем непрерывной работы 10 с до 1% (`RampUpTime=10`, `[1,1%]`); на 4R0 после 10 с композиция 0.01%.
+- Лазерные пули: теряют урон/яркость по дистанции (== времени полёта, скорость постоянна, `d=v*t`); отдельного time-множителя нет.
+- Визуал: яркость/плотность пуль и лазерных пуль (quad-вершины, трейлы/вспышки `MediaEffectParams.Intensity`), лучей (`MediaEffectsScaleOverRange` + rampup) - множители от 100% до 1%; «режут насыщенность» по решению владельца 30.12.2026 = визуальная яркость/плотность.
+- Ракеты/торпеды/мины, утилитарные лучи (mining/tractor/manipulator), AoE-поле `flak_large_overclock_field` - **не тронуты** (ваниль).
+
+## Формулы (Core, game-free)
+
+Константы: `SunHeatFullRangeMeters=10_000`, `SunHeatMaxRangeMeters=30_000`, `WeaponRangeMultiplier=4`, `MinRangeDamageFraction=0.01`, `BeamDecaySeconds=10`.
+
+- Жар: `f(d) = 1` при `d <= 10 км`; `0` при `d >= 30 км`; иначе `(30000-d)/20000`. `f(NaN)=0`, `f(+Inf)=0`, `f(-Inf)=1`. `d` - от центра солнца (`_originLoc`), радиус тела 1500 м не вычитается.
+- Пули: для `R=4*R0` (rules Range уже x4), `R0=R/4`: `g(d)=1` при `d <= R0`; `g(d)=0.01` при `d >= R`; иначе `1 + (0.01-1)*(d-R0)/(R-R0)`. При `R<=0`/`NaN`/`Inf` -> 1.
+  - Пример R=760 (R0=190): d=190 -> 1.0; d=380 -> 0.67; d=475 -> 0.505; d=570 -> 0.34; d=760 -> 0.01.
+  - Пример R=1040 (R0=260): d=260 -> 1.0; d=650 -> 0.505; d=1040 -> 0.01.
+  - Пример railgun R=1200 (R0=300, бафф до 2400), deck overclock R=1520 (R0=380).
+- Лучи: `rawT = GetRangeT()` (ваниль `_length / (StretchRange ?? Range)`), `T_range = clamp((rawT - 0.25)/0.75, 0, 1)`, `LerpFullToOnePercent(t)=1+(0.01-1)*clamp(t,0,1)`; итоговый `effectScale = LerpFullToOnePercent(T_range) * LerpFullToOnePercent(rampT)`, где `rampT = GetRampUpT()` растёт от 0 до 1 за `RampUpTime=10` с непрерывной эмиссии (без `RequireHitForRampUp`, сброс при выключении луча).
+- `SunHeatScale` и `WeaponFalloff` - единый источник для Harmony-патчей и тестов (`CombatRulesTests.cs`).
+
+## Ваниль vs мод
+
+Ванильные факты (декомпил `D:\Temp\decomp`, `Data/shots`, `Data/doodads`):
+- `PlanetDoodad.ProximityEffects.FixedUpdate`: мгновенное убийство `InstantKillRadiusFactor*originScale/2` = 750 м у нашей звезды (`originScale=1500`), запрос кораблей и raycast в круге `EffectsRadiusFactor*originScale/2` = 1875 м, формула `Lerp([100%,2.5%], pow(InverseLerp(750, 1875, d), 0.5))`, crew kill в том же круге 1875 м, `DamageAvoider` 1875 м. `doodad_planet_sun.rules`: `StatusApplication heat 800` (oper/struct), щит `heat 80 + Damage 120`.
+- `Weapon.ClampRangeToWeaponCoverage` режет `Range` пользовательским coverage; `BulletRules.Range/IdealRange`; `BulletDeathByLifetime`/`BulletDeathByDistanceTraveled`.
+- `Bullet.EffectScale` - константа спавна; урон/импульс/статусы читают `HitEffectParams.EffectScale` (при `EffectScaleExponent`), `MediaEffectParams.Intensity` - яркость трейлов/вспышек.
+- `DamageEffectRules.HitShield._DoPooledDamage` берёт `BulletDamagePool.DamageRemaining` без `EffectScale`; `HitPart._DoPooledDamage` умножает на `DamagePoolFactor`.
+- `BeamEmitter.GetRangeT` управляет `*ScaleOverRange` (value/media/hit/resource), `GetRampUpT` - `*ScaleOverRampUp`; длина/факт попадания луча от `GetRangeT` не зависят.
+- `StasisLiveRange=2500` м (`Data/cosmoteer.rules:80-82`) - сцена боя должна стартовать ближе 2500 м (в замере 1380 м).
+
+## Таблица Overrides (`mod/mod.rules`)
+
+| Оружие / файл правил | Ваниль | Мод | Что ещё |
+|---|---|---|---|
+| `bullet_deck` | Range 190 | Range 760, IdealRange [300,760] | falloff Harmony |
+| `bullet_deck_overclock` | Range 380 | Range 1520, IdealRange [300,1520] | `DamagePoolFactor={BaseValue=1;EffectScaleExponent=1}` в `Hit/HitOperational/HitEffects/0` и `Hit/PenetratingOperational/HitEffects/0` |
+| `bullet_large` | Range 190 | Range 760, IdealRange [300,760] | |
+| `bullet_large_overclock` | Range 190 | Range 760, IdealRange [300,760] | |
+| `bullet_large_overclock_shrapnel` | Lifetime [0.5,0.65] | `/Components/Death` Lifetime [2,2.6] | Range пересчитывается `Lifetime*Speed` |
+| `bullet_med` | Range 190 | Range 760, IdealRange [300,760] | |
+| `bullet_railgun` | Range 300, Buff RailgunShot Max 600 | Range `{BaseValue=1200;BuffType=RailgunShot;BuffMode=Multiply;MaxValue=2400}`, IdealRange `[{600..1200},{1200..2400}]` | `HitOperational/HitEffects/0` уже имеет `DamagePoolFactor` в ванили; `PenetratingOperational/HitEffects/0` override добавляет `DamagePoolFactor={BaseValue=1;EffectScaleExponent=1}` (пул 10000 следует falloff); falloff Harmony |
+| `bullet_railgun_overclock` | Range x4 через Buff RailgunShotOverclock | Range `{BaseValue=1200;BuffType=RailgunShotOverclock;BuffMode=Multiply;MaxValue=2400}`, IdealRange `[{600..1200},{1200..2400}]` | `HitOperational/HitEffects/0`: `Damage=0, DamagePool=DamagePool, DamagePoolFactor={BaseValue=1;EffectScaleExponent=1}` (наследует `HitShield`) |
+| `bullet_railgun_overclock_fragment` | наследует дальность | наследует x4 Range | ID `cosomoteer.bullet_railgun_overclock_fragment` (опечатка ванили) в whitelist |
+| `laser_bolt_small` | Range 260 | Range 1040, IdealRange [360,1040] | falloff Harmony |
+| `laser_bolt_large` | Range 260 | Range 1040, IdealRange [360,1040] | |
+| `laser_bolt_large_overclock` | Range 260 | Range 1040, IdealRange [360,1040] | |
+| `disruptor_bolt` | Range 180 | Range 720, IdealRange [240,720] | |
+| `disruptor_bolt_overclock` | Range 230 (`(&BASE/Range)+50`) | `RANGE=920` (IdealRange `[240,&RANGE]` наследуется из базы -> `[240,920]`) | |
+| `pd_shot` | Range 200, Overclock 150 | Range `{BaseValue=800; BuffRemap Overclock Replace RemapFrom=[0,1] RemapTo=[800,600]}`, IdealRange 260; `/OVERCLOCK` `RANGE=600` | |
+| `ion_beam` | Range 350, Ideal 300 | Range 1400, IdealRange 1200, `Hit/MediaEffectsScaleOverRange=[1,1%]`, `RampUpTime=10`, `Hit/MediaEffectsScaleOverRampUp=[1,1%]`, `ResourceUsageScaleOverRampUp=[1,1]`, `ValueOverRampUp=[1,1]` | remap `GetRangeT` по маркеру `[1,1%]` |
+| `ion_beam_overclock` (`/Beam`) | наследует | те же поля явно | |
+| `laser_bolt_small_overclock` (BeamEmitter-фрагмент) | Range 260 | Range 1040, IdealRange [360,1040], те же falloff/rampup | |
+| `flak_large` | Range 150 | Range 600, IdealRange 560, `Hit/MediaEffectsScaleOverRange=[1,1%]` | без RampUpTime (залп) |
+| `flak_large_overclock` (`/Beam`) | Range 150 | Range 600, IdealRange 560, те же falloff | без RampUpTime |
+| `chaingun_shot` | Range 240 | Range 960, `Hit/MediaEffectsScaleOverRange=[1,1%]` | без RampUpTime |
+| `chaingun_shot_overclock` (`/Beam`) | Range 240 | Range 960, те же falloff | без RampUpTime |
+| `resonance_beam` | Range 315 (Buff Overclock 155), Ideal 300/145 | Range `{BaseValue=1260; BuffType=Overclock; ReverseLerp; MinValue=620; MaxValue=1260}`, IdealRange `{BaseValue=1200; ... MinValue=580; MaxValue=1200}`, falloff/rampup как у ion_beam | heat/overload следуют `EffectScale`: `HitOperational/HitEffects/0` `StatusValue={BaseValue=8;EffectScaleExponent=1}`, `StatusValuePool` (225), `MaxCost` (3.5, Min 0.02) - `{Type=EffectScale;ModificationMode=Multiply}`; `HitOperational/HitEffects/1` `StatusValue`/`MaxStatusValue` (0.0016667/0.05 + ThermalIntensity/ThermalRadius Add, ElectronBuff Multiply) + EffectScale; `HitShield/HitEffects/1` `StatusValue` (16.875, ThermalIntensity Multiply 0.67, ElectronBuff) + EffectScale |
+
+Не тронуты (ваниль): `missile_emp/he/thermal/nuke*` (включая stage1/stage2), `mine*`, `mining_beam_small*`, `tractor_beam*`, `manipulator_beam*`, `flak_large_overclock_field` (AoE-поле, `VolumeHit`; `Intensity *=` в `BulletVolumeHit` не попадает под falloff). Whitelist ID пуль с falloff (`CombatRules.BulletFalloffIds`): `bullet_deck`, `bullet_deck_overclock`, `bullet_large`, `bullet_large_overclock`, `bullet_large_overclock_shrapnel`, `bullet_med`, `bullet_railgun`, `cosomoteer.bullet_railgun_overclock`, `cosomoteer.bullet_railgun_overclock_fragment`, `laser_bolt_small`, `laser_bolt_large`, `laser_bolt_large_overclock`, `disruptor_bolt`, `disruptor_bolt_overclock`, `pd_shot`.
+
+## Harmony-патчи 7.2 (12 целей, всего 30; fail-closed)
+
+| Имя | Цель | Priority | Что делает |
+|---|---|---|---|
+| `combat.sun.ProximityFixedUpdate` | `PlanetDoodad.ProximityEffects.FixedUpdate` | 340 | prefix в GW-режиме: копия ванильной логики с кругом жара 30 км и `SunHeatScale(d)`; instant kill 750 м, crew kill 1875 м, `DamageAvoider` не патчится |
+| `combat.sun.ProximityDraw` | `ProximityEffects.Draw` | 340 | в GW рисует warning circle радиусом 30 км |
+| `combat.sun.ProximityMinimap` | `ProximityEffects.DrawOnMinimap` | 340 | в GW круг на миникарте 30 км |
+| `combat.sun.ProximityRenderCircle` | `ProximityEffects.GetRenderCircle` | 340 | в GW `Circle(originLoc, 30000)` |
+| `combat.weapon.BulletOrigin` | `Bullet(BulletRules, BulletParams, IReadOnlyDictionary<BuffType,float>, bool)` | 330 | запоминает старт пули в `ConditionalWeakTable` (`CombatRuntime`) |
+| `combat.weapon.MultiHitEffectScale` | `MultiHitEffectRules.DoEffect(HitEffectParams)` | 330 | prefix/postfix: `EffectScale *= f(d,R)` на время вызова для whitelisted `SourceBullet` |
+| `combat.weapon.HitShieldPooled` | `DamageEffectRules.HitShield(ArcShield, HitEffectParams)` | 330 | пул-урон по щиту с falloff и `DamagePoolFactor`-эквивалентом (`consumed=ceil(scaled/f)`) |
+| `combat.weapon.MediaIntensity` | `MediaEffectParams.Intensity` getter | 330 | postfix: `__result *= f` для whitelisted `SourceBullet` (трейлы/вспышки) |
+| `combat.weapon.ClampRangeToWeaponCoverage` | `Weapon.ClampRangeToWeaponCoverage` | 330 | покрытие x4: `min(rawRange, coverageRange*4)` |
+| `combat.weapon.BeamGetRangeT` | `BeamEmitter.GetRangeT` | 330 | для боевых лучей с маркером `[1,1%]`: `raw = InvertRangeScaling ? 1-raw : raw`, затем `BeamRangeT(raw)` (плато до R0, 1% на 4R0) |
+| `combat.weapon.SensorSightRadius` | `SensorManager.SightRadius` getter | 330 | в GW (gate `SimRoot.Mode is GlobalWarSimModeManager`): `__result *= 4`, чтобы наводка/ИИ видели цели на новой дальности |
+| `combat.weapon.BulletSpriteDraw` | `BulletSpriteRenderer.Draw` | 320 | prefix/postfix: цвет вершин `quad` x `f`, размер вокруг центра `0.5+0.5*f` (100%->50%) |
+
+Итого `PATCHES applied=30 failed=0`. Приоритеты 340/330/320 лежат в резерве <400 (таблица в `docs/Tech_Base.md`). Ошибки патчей логируются префиксом `7.2 combat ...` через `LogOnce`.
+
+## Визуал и насыщенность
+
+- Пули/лазерные пули: `BulletSpriteRenderer.Draw` затемняет все 4 вершины `BulletQuad` в `f` раз (альфа и RGB, 100%->1%) и стягивает координаты к центру квада (`sizeScale=0.5+0.5*f`, 100%->50%); исходные `Color`/`Location` восстанавливаются в postfix. Трейлы/вспышки `MediaEffectParams.Intensity` дополнительно умножаются на `f` (getter-postfix только для whitelisted `Bullet.SourceBullet`, без anchored-узлов).
+- Лучи: `BeamEmitter` умножает media/hit эффекты на `MediaEffectsScaleOverRange`/`HitEffectsScaleOverRange` (мы задали `[1,1%]`) и на `*OverRampUp` (`[1,1%]` за 10 с), плюс remap `GetRangeT` даёт range-фактор; в логе зонда `mediaScale` считался по формуле луча (`rangeScale*rampScale`), это **не** лог `MediaEffectParams.Intensity` (`combat.weapon.MediaIntensity` для лучей не срабатывает: `SourceBullet=null`; для пуль интенсивность в игре не логировалась).
+- Оценка «на глаз» не проводилась (числовые множители в логе/коде; скриншоты не обязательны по плану).
+
+## Ограничения и подводные камни
+
+- **Обзор:** ванильная наводка режет цель по зрению команды: `WeaponTarget.IsValid(requireSight:true)` -> `Target.IsWithinSightOfTeam`, `TurretWeapon.IsTargetValid` и `FixedWeapon` -> `Sim.Ships.TeamSightCirclesContains`; у тестовых Kingfisher/Hardhat `Sensors.SightRadius ≈ 410 м` (`aSight=410.388`). Временный зонд для замера 10v10 ставил Harmony-префиксы `Ship.IsWithinSightOfTeam => true` и `TeamSightCirclesContains => true` (удалены вместе с зондом). В финальном моде добавлен постфикс `combat.weapon.SensorSightRadius`: в GW `SensorManager.SightRadius` умножается на `CombatRules.WeaponRangeMultiplier` (x4 -> ~1640 м), т.е. штатная наводка/ИИ/`AttackCommand` видят новую дальность; патч применён в чистом смоуке (`PATCHES applied=30 failed=0`), но повторный бой 10v10 после него не запускался (логика x4 проверена по коду/патчу, прежний бой - с временными sight-префиксами).
+- **Целочисленное усечение:** `DamageEffectRules` умножает `Damage.GetValue(effectParams)` на `damageFactor` и кастует в `int`; при 1% от малого урона (`pd_shot` 35 -> 0.35) урон 0. В замере `disruptor_bolt` на 726 м (дальше R=720) дал `effectScale=0.01`, `damage=1` (база ~100 * 0.01). Не патчим, документируем.
+- **Пул-урон:** `HitShieldPooled` заменяет ванильный `HitShield` только в узком условии (whitelisted пул + `f<1`), ветка прямого урона скопирована; пул по деталям - через rules `DamagePoolFactor` (deck_overclock, railgun_overclock, `bullet_railgun` PenetratingOperational).
+- **Пули из старых сейвов:** `[GenericConstructor] Bullet(GenericSerialReader)` вызывает `: this(...)` - наш пропатченный 4-арг конструктор, поэтому у пули из сейва origin = позиция сохранения (falloff после загрузки сбрасывается в 1); ветка `CombatRuntime.OriginOf` - только аварийный fallback и практически не срабатывает.
+- **MP:** rules и Harmony-патчи falloff глобальны и должны быть одинаковыми у всех игроков (мод установлен у обоих). Синхронизация/проверка на 2 ПК в 7.2 не выполнялась.
+- **AI и дальность:** `Weapon.ClampRangeToWeaponCoverage` масштабирует пользовательский coverage x4; `IdealRange` в rules сдвинуты x4; `AttackCommand`/`AIDefaultAttackRadiusAndRotationModule` ограничены `Sensors.SightRadius` (см. «Обзор», теперь x4 в GW); `StasisLiveRange=2500` м остаётся.
+- **Отложенные minor ревью:** `ClampCoveragePostfix` применяет x4 к coverage всех стволов, включая ракеты/мины/утилитарные (их rules/дальность не менялись); фильтр по whitelist отложен. `Impulse` у `bullet_deck_overclock`/`bullet_railgun_overclock` и `StatusValue` (fire size) у `bullet_large_overclock_shrapnel` без `EffectScaleExponent` - импульс/сила поджога не затухают (урон и шанс поджога - да).
+- **Жар:** Harmony prefix копирует приватную логику `ProximityEffects.FixedUpdate`; при обновлении игры сборка/патч fail-closed (мод не загрузится) - обновлять при апдейте. `DamageAvoider` не расширялся (иначе ИИ/команды обходили бы 30 км); crew kill остался в ванильном круге 1875 м.
+
+## Проверено в игре (30.12.2026, временный DevCombatProbe, удалён; сборка 29 патчей)
+
+Сцена: Observer `.test-run` (сейв `heavytest`, 425k, seed 13532951802464763116, база `(265003.8,-153000)`), 10 Kingfisher против 10 Hardhat, 6 фаз удержания (1380/730/330/1000/280/195 м, 60 с); лог-копия `D:\Temp\gwc72_log_20261230.txt`:
+
+- Жар: Falconet на 9500 м - `health 62000->0`, `parts 24->0`, `heatScale=1`; на 31000 м - `health 62000->62000`, `parts 24->24`, `heatScale=0`.
+- Пули: `laser_bolt_small` 2777 хитов до 998.311 м (R=1040, `scaleMin=0.0291`, nearR0=526, nearR=320), `disruptor_bolt` 2916 до 726.039 м (R=720, nearR0=418, nearR=786), `bullet_med` 498 до 725.659 м (R=760, nearR0=216, nearR=22), `bullet_large` 179 до 719.077 м (R=760, nearR0=9, nearR=11); `effectScale` на R0 0.978-1.0, у R 0.01-0.08; 5 ключей в сводке.
+- Луч `ion_beam_emitter` (R=1400): 15784 хита, `distMax=1369.531`, `nearR0=8264`, `nearR=3592`, `rampT` 0.25/0.5/0.75 с шагом ~2.5 с (полные 10 с), `rangeScale` 0.0388 на 1369 м и 1 на <350 м, `mediaScale=rangeScale*rampScale` 0.0004 на 4R0 после ramp=1.
+- FPS: 8 окон `WORLD perf label=combat-10v10-*`: `fpsAvg=150.6..162.5`, `fpsMin=34.2` (окно 01, стартовый гич) и 89.1..101.1 в окнах 02-08, `frames=599`, `ships=21`, `doodads=65`.
+- Временный зонд/хук удалён: `DevCombatProbe.cs`, вызов в `GlobalWarModeManager.cs`, `dev-combat.txt` удалены; в финальном `build\mod\GlobalWar.dll` нет строк `DEVCOMBAT`/`COMBAT`/`combat-10v10`/`DevCombatProbe`.
+- Покрытие сцены: хиты в логе только у `ion_beam`, `laser_bolt_small`, `disruptor_bolt`, `bullet_med`, `bullet_large`; railgun (1200/2400), railgun overclock/fragment, chaingun (960), flak (600), `laser_bolt_large`/overclock (1040), `pd_shot` (800/600), beam overclock и `resonance_beam` в живой сцене не проверялись (только тесты `mod.rules`/формулы); щиты/`HitShieldPooled`/пул-урон и `MediaIntensity`/quad-визуал пуль в игре не логировались и на глаз не смотрелись.
+- После правок ревью (`SensorSightRadius`, overrides `resonance_beam`/`bullet_railgun`, `disruptor_bolt_overclock` IdealRange, `InvertRangeScaling`): чистый смоук 30 патчей `D:\Temp\gw72_log_clean_smoke30.txt` - `PATCHES applied=30 failed=0`, `BOOT ok`, `MODE loaded`, `WORLD loaded`, `STRAT blueprints ok=44 missing=0`, ошибок 0; правила с новыми Overrides загружены игрой без ошибок разбора.
+
+## Не проверено / риски
+
+- MP 2 ПК, 300k/600k, длительный бой, другие моды-шуты (другие ID/правила).
+- Щиты и пул-урон в живой сцене (в сцене 10v10 нет щитов; покрыто тестами правил и кодом).
+- Штатная наводка/ИИ на 700-1400 м после `SensorSightRadius` в живом бою не перепроверялась (патч применён, 10v10 не перезапускался).
+- Визуал на глаз (скриншоты/видео), 1280x720/EN, ручной бой игрока.
+- Живой бой прочих стволов и статусов `resonance_beam` (heat/overload с `EffectScale`) - только тесты `mod.rules`.
+
+## Воспроизведение
+
+- Тесты/сборка: `pwsh -File scripts\build.ps1` (498/498, `SimHarness smoke ok`). 50 ч: `dotnet run -c Release --project tests\GlobalWar.SimHarness -- --hours 50 --seed 123456789 --radius 425000 --determinism --report D:\Temp\gw_sim_50h_020.json` -> `stateHash=60a271252146656e`, `DETERMINISM ok`, `invariants=0`, `negative=0 nan=0 outside=0`.
+- Смоук (после правок ревью, `D:\Temp\gw72_log_clean_smoke30.txt`): `scripts\prepare-test-profile.ps1`, запуск `D:\steam\steam.exe -applaunch 799600 ...` (см. `AGENTS.md`), лог `.test-run/save/Mods/globalwar/global-war.log`: `PATCHES applied=30 failed=0`, `BOOT ok`, `MODE loaded`, `WORLD loaded`, `STRAT blueprints ok=44 missing=0`, ошибок 0.
+- Повтор замера 10v10: воссоздать временный зонд по `specs/019-stage7/7.2-combat/plan.md` (состав сцены/логов описан в плане; временные sight-префиксы больше не нужны - обзор масштабирует мод), после замера удалить.

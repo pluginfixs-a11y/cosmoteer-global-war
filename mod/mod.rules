@@ -38,4 +38,370 @@ Actions
 			{ ID = "globalwar.heavy_grid"; File = "ships/heavy_grid/heavy_grid.ship.png"; }
 		]
 	}
+	// 7.2 combat: weapon range x4 (global, same as MaxBorders) + distance/time decay rules.
+	// Bullets: cannons, deck cannon, disruptor, railgun, point defense, laser bolts.
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_deck/bullet_deck.rules>"
+		Overrides { Range = 760; IdealRange = [300, 760]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_deck/overclock/bullet_deck_overclock.rules>"
+		Overrides { Range = 1520; IdealRange = [300, 1520]; }
+	}
+	// Pooled damage of deck cannon overclock (Damage=0 + DamagePool) needs EffectScaleExponent to follow falloff.
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_deck/overclock/bullet_deck_overclock.rules>/Components/Hit/HitOperational/HitEffects/0"
+		Overrides
+		{
+			Type = Damage
+			Damage = 0
+			DamagePool = DamagePool
+			DamagePoolFactor = { BaseValue=1; EffectScaleExponent=1; }
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_deck/overclock/bullet_deck_overclock.rules>/Components/Hit/PenetratingOperational/HitEffects/0"
+		Overrides
+		{
+			Type = Damage
+			Damage = 0
+			DamagePool = DamagePool
+			DamagePoolFactor = { BaseValue=1; EffectScaleExponent=1; }
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_large/bullet_large.rules>"
+		Overrides { Range = 760; IdealRange = [300, 760]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_large/overclock/bullet_large_overclock.rules>"
+		Overrides { Range = 760; IdealRange = [300, 760]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_large/overclock/bullet_large_overclock_shrapnel.rules>/Components/Death"
+		Overrides { Lifetime = [2, 2.6]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_med/bullet_med.rules>"
+		Overrides { Range = 760; IdealRange = [300, 760]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_railgun/bullet_railgun.rules>"
+		Overrides
+		{
+			Range = { BaseValue=1200; BuffType=RailgunShot; BuffMode=Multiply; MaxValue=2400; }
+			IdealRange = [
+				{ BaseValue=600; BuffType=RailgunShot; BuffMode=Multiply; MaxValue=1200; }
+				{ BaseValue=1200; BuffType=RailgunShot; BuffMode=Multiply; MaxValue=2400; }
+			]
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_railgun/overclock/bullet_railgun_overclock.rules>"
+		Overrides
+		{
+			Range = { BaseValue=1200; BuffType=RailgunShotOverclock; BuffMode=Multiply; MaxValue=2400; }
+			IdealRange = [
+				{ BaseValue=600; BuffType=RailgunShotOverclock; BuffMode=Multiply; MaxValue=1200; }
+				{ BaseValue=1200; BuffType=RailgunShotOverclock; BuffMode=Multiply; MaxValue=2400; }
+			]
+		}
+	}
+	// HitShield : HitOperational inherits this pooled block, so one override covers shield and parts.
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_railgun/overclock/bullet_railgun_overclock.rules>/Components/Hit/HitOperational/HitEffects/0"
+		Overrides
+		{
+			Type = Damage
+			Damage = 0
+			DamagePool = DamagePool
+			DamagePoolFactor = { BaseValue=1; EffectScaleExponent=1; }
+		}
+	}
+	// Base railgun penetrating hit also uses DamagePool (damage 1000 + pool): scale the pool with falloff too.
+	{
+		Action = Overrides
+		OverrideIn = "<shots/bullet_railgun/bullet_railgun.rules>/Components/Hit/PenetratingOperational/HitEffects/0"
+		Overrides
+		{
+			Type = Damage
+			Damage = { BaseValue=1000; BuffType=RailgunShot; BuffMode=Multiply; EffectScaleExponent=1; }
+			DamagePool = DamagePool
+			DoPooledDamageFirst = true
+			DamagePoolFactor = { BaseValue=1; EffectScaleExponent=1; }
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/laser_bolt_small/laser_bolt_small.rules>"
+		Overrides { Range = 1040; IdealRange = [360, 1040]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/laser_bolt_large/laser_bolt_large.rules>"
+		Overrides { Range = 1040; IdealRange = [360, 1040]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/laser_bolt_large/overclock/laser_bolt_large_overclock.rules>"
+		Overrides { Range = 1040; IdealRange = [360, 1040]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/disruptor_bolt/disruptor_bolt.rules>"
+		Overrides { Range = 720; IdealRange = [240, 720]; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/disruptor_bolt/disruptor_bolt_overclock.rules>"
+		Overrides { RANGE = 920; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/pd_shot/pd_shot.rules>"
+		Overrides
+		{
+			Range
+			{
+				BaseValue = 800
+				Modifiers
+				[
+					{
+						Type = BuffRemap
+						BuffType = Overclock
+						ModificationMode = Replace
+						RemapFrom = [0, 1]
+						RemapTo = [800, 600]
+					}
+				]
+			}
+			IdealRange = 260
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/pd_shot/pd_shot.rules>/OVERCLOCK"
+		Overrides { RANGE = 600; }
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/flak_large/flak_large.rules>"
+		Overrides
+		{
+			Range = 600
+			IdealRange = 560
+			HitEffectsScaleOverRange = [1, 1%]
+			MediaEffectsScaleOverRange = [1, 1%]
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/flak_large/overclock/flak_large_overclock.rules>/Beam"
+		Overrides
+		{
+			Range = 600
+			IdealRange = 560
+			HitEffectsScaleOverRange = [1, 1%]
+			MediaEffectsScaleOverRange = [1, 1%]
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/chaingun_shot/chaingun_shot.rules>"
+		Overrides
+		{
+			Range = 960
+			HitEffectsScaleOverRange = [1, 1%]
+			MediaEffectsScaleOverRange = [1, 1%]
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/chaingun_shot/overclock/chaingun_shot_overclock.rules>/Beam"
+		Overrides
+		{
+			Range = 960
+			HitEffectsScaleOverRange = [1, 1%]
+			MediaEffectsScaleOverRange = [1, 1%]
+		}
+	}
+	// Beams: range x4 + distance falloff 100%->1% (remapped GetRangeT) + 10s continuous-fire decay 100%->1%.
+	{
+		Action = Overrides
+		OverrideIn = "<shots/ion_beam/ion_beam.rules>"
+		Overrides
+		{
+			Range = 1400
+			IdealRange = 1200
+			HitEffectsScaleOverRange = [1, 1%]
+			MediaEffectsScaleOverRange = [1, 1%]
+			RampUpTime = 10
+			HitEffectsScaleOverRampUp = [1, 1%]
+			MediaEffectsScaleOverRampUp = [1, 1%]
+			ResourceUsageScaleOverRampUp = [1, 1]
+			ValueOverRampUp = [1, 1]
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/ion_beam/ion_beam_overclock.rules>/Beam"
+		Overrides
+		{
+			Range = 1400
+			IdealRange = 1200
+			HitEffectsScaleOverRange = [1, 1%]
+			MediaEffectsScaleOverRange = [1, 1%]
+			RampUpTime = 10
+			HitEffectsScaleOverRampUp = [1, 1%]
+			MediaEffectsScaleOverRampUp = [1, 1%]
+			ResourceUsageScaleOverRampUp = [1, 1]
+			ValueOverRampUp = [1, 1]
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/laser_bolt_small/overclock/laser_bolt_small_overclock.rules>"
+		Overrides
+		{
+			Range = 1040
+			IdealRange = [360, 1040]
+			HitEffectsScaleOverRange = [1, 1%]
+			MediaEffectsScaleOverRange = [1, 1%]
+			RampUpTime = 10
+			HitEffectsScaleOverRampUp = [1, 1%]
+			MediaEffectsScaleOverRampUp = [1, 1%]
+			ResourceUsageScaleOverRampUp = [1, 1]
+			ValueOverRampUp = [1, 1]
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<shots/resonance_beam/resonance_beam.rules>"
+		Overrides
+		{
+			Range
+			{
+				BaseValue = 1260
+				Modifiers
+				[
+					{
+						Type = Buff
+						BuffType = Overclock
+						ModificationMode = ReverseLerp
+						MinValue = 620
+						MaxValue = 1260
+					}
+				]
+			}
+			IdealRange
+			{
+				BaseValue = 1200
+				Modifiers
+				[
+					{
+						Type = Buff
+						BuffType = Overclock
+						ModificationMode = ReverseLerp
+						MinValue = 580
+						MaxValue = 1200
+					}
+				]
+			}
+			HitEffectsScaleOverRange = [1, 1%]
+			MediaEffectsScaleOverRange = [1, 1%]
+			RampUpTime = 10
+			HitEffectsScaleOverRampUp = [1, 1%]
+			MediaEffectsScaleOverRampUp = [1, 1%]
+			ResourceUsageScaleOverRampUp = [1, 1]
+			ValueOverRampUp = [1, 1]
+		}
+	}
+	// resonance_beam deals heat via StatusValue/StatusValuePool/MaxCost: those need EffectScale modifiers too.
+	{
+		Action = Overrides
+		OverrideIn = "<shots/resonance_beam/resonance_beam.rules>/HitOperational/HitEffects/0"
+		Overrides
+		{
+			StatusValue = { BaseValue = 8; EffectScaleExponent = 1; }
+			StatusValuePool
+			{
+				BaseValue = 225
+				Modifiers
+				[
+					{ Type = ScaledBuff; BuffType = ThermalIntensity; ModificationMode = Multiply; Exponent = 0.67; }
+					{ Type = Buff; BuffType = ElectronBuff; ModificationMode = Multiply; }
+					{ Type = EffectScale; ModificationMode = Multiply; }
+				]
+			}
+			MaxCost
+			{
+				BaseValue = 3.5
+				MinValue = 0.02
+				Modifiers
+				[
+					{ Type = ScaledBuff; BuffType = ThermalRadius; ModificationMode = Multiply; Exponent = 0.5; }
+					{ Type = EffectScale; ModificationMode = Multiply; }
+				]
+			}
+		}
+	}
+	// resonance_beam shield overload (AreaShieldStatusApplication): scale both per-hit value and cap.
+	{
+		Action = Overrides
+		OverrideIn = "<shots/resonance_beam/resonance_beam.rules>/HitOperational/HitEffects/1"
+		Overrides
+		{
+			StatusValue
+			{
+				BaseValue = 0.001666667
+				Modifiers
+				[
+					{ Type = ScaledBuff; BuffType = ThermalIntensity; ModificationMode = Add; Scale = 0.0002; }
+					{ Type = ScaledBuff; BuffType = ThermalRadius; ModificationMode = Add; Scale = 0.005333333; }
+					{ Type = Buff; BuffType = ElectronBuff; ModificationMode = Multiply; }
+					{ Type = EffectScale; ModificationMode = Multiply; }
+				]
+			}
+			MaxStatusValue
+			{
+				BaseValue = 0.05
+				Modifiers
+				[
+					{ Type = ScaledBuff; BuffType = ThermalIntensity; ModificationMode = Add; Scale = 0.006; }
+					{ Type = ScaledBuff; BuffType = ThermalRadius; ModificationMode = Add; Scale = 0.16; }
+					{ Type = Buff; BuffType = ElectronBuff; ModificationMode = Multiply; }
+					{ Type = EffectScale; ModificationMode = Multiply; }
+				]
+			}
+		}
+	}
+	// resonance_beam shield heat pass-through: StatusApplication must also follow EffectScale.
+	{
+		Action = Overrides
+		OverrideIn = "<shots/resonance_beam/resonance_beam.rules>/HitShield/HitEffects/1"
+		Overrides
+		{
+			StatusValue
+			{
+				BaseValue = 16.875
+				Modifiers
+				[
+					{ Type = ScaledBuff; BuffType = ThermalIntensity; ModificationMode = Multiply; Exponent = 0.67; }
+					{ Type = Buff; BuffType = ElectronBuff; ModificationMode = Multiply; }
+					{ Type = EffectScale; ModificationMode = Multiply; }
+				]
+			}
+		}
+	}
 ]

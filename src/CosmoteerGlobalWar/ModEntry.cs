@@ -150,6 +150,7 @@ public static class ModEntry
             BoostPatches.Patch(harmony, report);
             BoostGui.Patch(harmony, report);
             WarMapPatches.Patch(harmony, report);
+            CombatPatches.Patch(harmony, report);
             Log(report.Summary());
 
             if (report.Failures > 0)

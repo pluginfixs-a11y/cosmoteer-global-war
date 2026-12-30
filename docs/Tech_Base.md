@@ -110,7 +110,7 @@
 
 - H6-1: `BoostAiPolicy` (Core-тесты в `BoostMathTests`): в бою AI-разгон не стартует, активный прерывается, требуется `MoveCommand.Location`. API: `BoostManager.TryStartAiBoost(Ship, bool inCombat, double now)`, `NotifyAiCombat(Ship, double now)`, `CancelAiBoost(Ship, double now)`; `Tick` обходит только существующие `States` и чистит disposed; `AttackCommand`/`MoveCommand` без `Location` принудительно переводят в Idle (лог) вместо зависания в Active; ручной boost без команды не меняется; recovery-механика игрока не менялась; флаг `Boost.AiBoostEnabled`.
 - H6-3: `ShipBoostState` снимает ресурсы щитов (`ArcShield.ResourceStorage.Resources`) при входе в Charging до `ZeroShields`; обычный Idle по-прежнему обнуляет щиты (контракт «ценой щитов и оружия»); принудительное снятие только для снимка/AI-отмены: `BoostManager.PrepareForSnapshot(Ship, now)` - `ForceIdle -> SyncPhase -> восстановление щитов` (`BOOST snapshot cancel ship=...`), вызывается перед `EncodeShipState`/дематериализацией и перед сохранением (`PrepareBoostSnapshotsForSave`). Буст не сериализуется.
-- H6-4: приоритеты 0Harmony 2 (большее число выполняется раньше), все 18 точек, включая прямые `harmony.Patch`: `strategy.GameSaveHandler.TrySaveAsAsync` 750; `Limits` 5 точек (`SimShipsManager.FixedUpdate`, `PathfinderState.IsPassable`, `SimRoot.ClampWorldViewLoc`, `ShipPhysics.ctor`, `GameModeManager.OnGameStarting`) 700; `boost.SimRoot.FixedUpdate`, `BoostGui.CreateModeSpecificGui`, `WarMapPatches.OnToggleMapClicked` 600; `boost.GameModeManager.AllowMPInput` 590; `strategy.GameModeManager.AllowMPInput` 580; системы буста (`Thruster.Force/MinActivation/MaxActivation/ApplyForce`, `Weapon.HasPermissionToFire`, `ArcShield.ValidateShieldHit`, `Part.OnHealthChanged`) 500. Резерв <400 для жара/оружия/ИИ этапа 7.6.
+- H6-4: приоритеты 0Harmony 2 (большее число выполняется раньше), все 18 точек, включая прямые `harmony.Patch`: `strategy.GameSaveHandler.TrySaveAsAsync` 750; `Limits` 5 точек (`SimShipsManager.FixedUpdate`, `PathfinderState.IsPassable`, `SimRoot.ClampWorldViewLoc`, `ShipPhysics.ctor`, `GameModeManager.OnGameStarting`) 700; `boost.SimRoot.FixedUpdate`, `BoostGui.CreateModeSpecificGui`, `WarMapPatches.OnToggleMapClicked` 600; `boost.GameModeManager.AllowMPInput` 590; `strategy.GameModeManager.AllowMPInput` 580; системы буста (`Thruster.Force/MinActivation/MaxActivation/ApplyForce`, `Weapon.HasPermissionToFire`, `ArcShield.ValidateShieldHit`, `Part.OnHealthChanged`) 500. Резерв <400: с 30.12.2026 (020/7.2) занят 340/330/320 (жар 4, оружие 6, визуал 1; `docs/Tech_Combat.md`), остаток под ИИ 7.6.
 - H6-5: `GlobalWarGameModeManager.Dispose` очищает `Active`. H6-6: `MPStrategyInputV1.Execute` проверяет `playerIndex>=0`, `MessengerID`, `MessageType` из whitelist (`STRAT net rejected reason=...`); полная синхронизация - этап 13. H6-9: `BoostPatches.SimTickPostfix` логирует первые 5 ошибок тика, далее каждую 100-ю и итог `BOOST tick errors total=N suppressed=M`.
 - H6-8/I4-minor: `GlobalWarConfig` v2 (`CurrentConfigVersion=2`, `Boost.AiBoostEnabled` default true, миграция 0/1->2, валидация 0..2); в GUI настроек секция Radar (`RwrMinAlpha` 0.2..1, `ModeHotkey`/`PassiveHotkey` с `RadarHotkey.IsValid`) и чекбокс AI; `ApplyLiveConfig` применяет `BoostManager`/`RadarRuntime`/`Limits.Configure` (`RequiresRestart` только для `ForceUnlimitedLinearVelocity`). Строки ru/en: паритет ключей сохранён (проверено тестом/ревью).
 - Карта войны (H4-M3/H4-m3/I4-major хвост): статический слой кэша без `strategyHash`, но с `VisibilityHash`; динамический слой (контроль/владение/станции) перестраивается по `strategyHash`, кводы только изменившихся hex; `RebuildInspector` и `VisibilityHash` не чаще раза в 0.25 с логического времени; `MapSelectionInfo.StrategyControl` для владельца 2..5 отдаёт 100% владельца.
@@ -129,4 +129,22 @@
 - T60: при `report.Failures > 0` `ModEntry` вызывает `harmony.UnpatchAll("globalwar.cosmoteer_mod")` перед исключением (откат частичных патчей).
 - T64: удалены мёртвые поля `_tickErrorsLogged/_tickErrorsSuppressed`, `Limit.ReplacedWallConstants`, `ShipBoostState.StoredMaxAngularVelocity`.
 - T73: `BoostGui` подписан на `Strings.LanguageLoaded` через `WeakEventHandler.SubscribeStatic` (синглтон-слушатель, без захвата GUI) -> `RefreshHotkey()`.
-- На 28.12.2026 (016): 18 Harmony-целей (новых нет), `PATCHES applied=18 failed=0`, 421/421 тестов; на 29.12.2026 (017/018): те же 18 целей, 458/458 тестов.
+- На 28.12.2026 (016): 18 Harmony-целей (новых нет), `PATCHES applied=18 failed=0`, 421/421 тестов; на 29.12.2026 (017/018): те же 18 целей, 458/458 тестов; на 30.12.2026 (020/7.2): 30 Harmony-целей (+12 бой/жар/визуал/обзор, после ревью), `PATCHES applied=30 failed=0`, 498/498 тестов.
+
+## Итерация 020 (30.12.2026, 7.2): порядок патчей и среда боя
+
+- Факты/числа/правила - `docs/Tech_Combat.md`; аудит - `specs/019-stage7/7.2-combat/audit.md`. Core `CombatRules`, Harmony `CombatPatches`/`CombatRuntime`, rules `mod/mod.rules`.
+- Таблица «Порядок патчей» (0Harmony 2, большее число раньше; всего 30 целей, fail-closed `PatchReport`):
+
+| Priority | Группа | Цели |
+|---|---|---|
+| 750 | сохранение (018) | `strategy.GameSaveHandler.TrySaveAsAsync` (1) |
+| 700 | лимиты (015) | `SimShipsManager.FixedUpdate`, `PathfinderState.IsPassable`, `SimRoot.ClampWorldViewLoc`, `ShipPhysics.ctor`, `GameModeManager.OnGameStarting` (5) |
+| 600 | буст/GUI/карта (015) | `boost.SimRoot.FixedUpdate`, `BoostGui.CreateModeSpecificGui`, `WarMapPatches.OnToggleMapClicked` (3) |
+| 590/580 | MP input (015) | `boost.GameModeManager.AllowMPInput`, `strategy.GameModeManager.AllowMPInput` (2) |
+| 500 | системы буста (015) | `Thruster.Force/MinActivation/MaxActivation/ApplyForce`, `Weapon.HasPermissionToFire`, `ArcShield.ValidateShieldHit`, `Part.OnHealthChanged` (7) |
+| 340 | жар 7.2 (020) | `combat.sun.ProximityFixedUpdate`, `ProximityDraw`, `ProximityMinimap`, `ProximityRenderCircle` (4) |
+| 330 | оружие 7.2 (020) | `combat.weapon.BulletOrigin`, `MultiHitEffectScale`, `HitShieldPooled`, `MediaIntensity`, `ClampRangeToWeaponCoverage`, `BeamGetRangeT`, `SensorSightRadius` (7) |
+| 320 | визуал 7.2 (020) | `combat.weapon.BulletSpriteDraw` (1) |
+
+- Итог 020 (после правок ревью): 498/498 тестов, `PATCHES applied=30 failed=0`, 50 ч `stateHash=60a271252146656e` `DETERMINISM ok` `invariants=0`, чистый смоук 30/0 + `STRAT blueprints ok=44 missing=0`, dev-зонд удалён. Ванильный обзор ~410 м закрыт постфиксом `combat.weapon.SensorSightRadius` (x4 в GW); повторный бой 10v10 после него не перезапускался (см. `Tech_Combat.md`).
