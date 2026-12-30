@@ -849,10 +849,7 @@ internal static class BoostManager
         }
         if (state.Timers.ForceRecovery(now))
         {
-            if (ship.IsHumanPlayerShip)
-            {
-                ModEntry.Log("BOOST charge cancelled by damage ship=" + ShipId(ship) + " part=" + part.Rules.ID + " oldPhase=Charging newPhase=" + state.Timers.Phase + " at=" + now.ToString("0.###"));
-            }
+            // SyncPhase/OnTransition logs the Charging->Recovery transition for the human ship; no duplicate log here.
             SyncPhase(ship, state, now);
         }
     }

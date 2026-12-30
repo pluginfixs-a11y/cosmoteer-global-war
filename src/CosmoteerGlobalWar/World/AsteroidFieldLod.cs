@@ -813,81 +813,98 @@ internal sealed class AsteroidFieldLod
         var keep = new HashSet<Ship>(ReferenceEqualityComparer.Instance);
         foreach (Ship ship in sim.Ships)
         {
-            if (!ship.Rules.IsAsteroid || ship.Tags == null || ship.Tags.Count == 0)
-            {
-                continue;
-            }
-            bool hasVersionTag = false;
-            foreach (ID<SimObjectSpawner> tag in ship.Tags)
-            {
-                if (string.Equals(tag.ToString(), AsteroidFieldLayout.LayoutVersionTag, StringComparison.Ordinal))
-                {
-                    hasVersionTag = true;
-                    break;
-                }
-            }
             bool hasOurTag = false;
             bool alreadyAdopted = false;
-            foreach (ID<SimObjectSpawner> tag in ship.Tags)
+            try
             {
-                if (!AsteroidFieldLayout.TryParseTag(tag.ToString(), out int fieldId, out int rockIndex))
+                if (ship == null || ship.IsDisposed || ship.Rules == null || !ship.Rules.IsAsteroid || ship.Tags == null || ship.Tags.Count == 0)
                 {
                     continue;
                 }
-                hasOurTag = true;
-                if (!hasVersionTag)
+                bool hasVersionTag = false;
+                foreach (ID<SimObjectSpawner> tag in ship.Tags)
                 {
-                    // Old 7.1/7.2 layout rock (no LayoutVersionTag): stale, cleaned up and re-LODed.
-                    continue;
-                }
-                AsteroidFieldRecord? field = FindField(world, fieldId);
-                if (field == null)
-                {
-                    continue;
-                }
-                var pos = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y);
-                List<AsteroidRockSpec> layout = GetLayout(state.Seed, field);
-                if (!AsteroidFieldLayout.TryMatchTaggedRock(layout, field, rockIndex, pos, AdoptToleranceMeters, out AsteroidRockSpec? spec) || spec == null)
-                {
-                    continue;
-                }
-                var layoutPosWorld = new WorldVector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
-                if (!AsteroidFieldLayout.MatchesSavedRock(spec, ship.Rules.ID.ToString(), pos, layoutPosWorld, AdoptToleranceMeters))
-                {
-                    // Old-rule giants (cosmoteer.megaroid) or rocks >100 m off the layout are stale.
-                    continue;
-                }
-                var key = (fieldId, rockIndex);
-                if (_active.TryGetValue(key, out ActiveRock active))
-                {
-                    if (ReferenceEquals(active.Ship, ship))
+                    if (string.Equals(tag.ToString(), AsteroidFieldLayout.LayoutVersionTag, StringComparison.Ordinal))
                     {
-                        // Retry after an exception mid-adopt: this rock was already adopted by
-                        // this same ship, so keep it instead of treating it as stale.
-                        alreadyAdopted = true;
+                        hasVersionTag = true;
+                        break;
                     }
-                    // Duplicate tagged ship: keep the first adopted/accepted one; the extra tagged copy
-                    // is a stale LOD rock and is removed below so it cannot duplicate the layout.
+                }
+                foreach (ID<SimObjectSpawner> tag in ship.Tags)
+                {
+                    if (!AsteroidFieldLayout.TryParseTag(tag.ToString(), out int fieldId, out int rockIndex))
+                    {
+                        continue;
+                    }
+                    hasOurTag = true;
+                    if (!hasVersionTag)
+                    {
+                        // Old 7.1/7.2 layout rock (no LayoutVersionTag): stale, cleaned up and re-LODed.
+                        continue;
+                    }
+                    AsteroidFieldRecord? field = FindField(world, fieldId);
+                    if (field == null)
+                    {
+                        continue;
+                    }
+                    var pos = new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y);
+                    List<AsteroidRockSpec> layout = GetLayout(state.Seed, field);
+                    if (!AsteroidFieldLayout.TryMatchTaggedRock(layout, field, rockIndex, pos, AdoptToleranceMeters, out AsteroidRockSpec? spec) || spec == null)
+                    {
+                        continue;
+                    }
+                    var layoutPosWorld = new WorldVector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY);
+                    if (!AsteroidFieldLayout.MatchesSavedRock(spec, ship.Rules.ID.ToString(), pos, layoutPosWorld, AdoptToleranceMeters))
+                    {
+                        // Old-rule giants (cosmoteer.megaroid) or rocks >100 m off the layout are stale.
+                        continue;
+                    }
+                    var key = (fieldId, rockIndex);
+                    if (_active.TryGetValue(key, out ActiveRock active))
+                    {
+                        if (ReferenceEquals(active.Ship, ship))
+                        {
+                            // Retry after an exception mid-adopt: this rock was already adopted by
+                            // this same ship, so keep it instead of treating it as stale.
+                            alreadyAdopted = true;
+                        }
+                        // Duplicate tagged ship: keep the first adopted/accepted one; the extra tagged copy
+                        // is a stale LOD rock and is removed below so it cannot duplicate the layout.
+                        break;
+                    }
+                    candidates.Add(new AdoptCandidate
+                    {
+                        Ship = ship,
+                        FieldId = fieldId,
+                        RockIndex = rockIndex,
+                        Spec = spec,
+                        LayoutPos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY),
+                        Weight = AsteroidLodRules.SlotWeight(spec)
+                    });
                     break;
                 }
-                candidates.Add(new AdoptCandidate
+                if (hasOurTag)
                 {
-                    Ship = ship,
-                    FieldId = fieldId,
-                    RockIndex = rockIndex,
-                    Spec = spec,
-                    LayoutPos = new Vector2(field.Position.X + spec.OffsetX, field.Position.Y + spec.OffsetY),
-                    Weight = AsteroidLodRules.SlotWeight(spec)
-                });
-                break;
-            }
-            if (hasOurTag)
-            {
-                tagged.Add(ship);
-                if (alreadyAdopted)
-                {
-                    keep.Add(ship);
+                    tagged.Add(ship);
+                    if (alreadyAdopted)
+                    {
+                        keep.Add(ship);
+                    }
                 }
+            }
+            catch
+            {
+                // Disposed/partially loaded ship: skip it so one bad entry cannot abort adoption of the rest.
+                // If our tag was already seen, still register it for cleanup so it cannot duplicate the slot.
+                if (ship != null && hasOurTag)
+                {
+                    tagged.Add(ship);
+                    if (alreadyAdopted)
+                    {
+                        keep.Add(ship);
+                    }
+                }
+                ModEntry.LogOnce("WORLD asteroids adopt skip malformed ship");
             }
         }
         // T18: deterministic order (field, rock, ship id) and a strict ActiveRockSlots cap: excess

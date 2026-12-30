@@ -274,6 +274,8 @@ internal static class CombatPatches
         finally
         {
             _rayShip = null;
+            _rayLocalStart = default;
+            _rayLocalEnd = default;
         }
         if (fixture == null)
         {

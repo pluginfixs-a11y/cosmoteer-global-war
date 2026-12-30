@@ -2637,7 +2637,7 @@ internal sealed class StrategyRuntime
 
     private void CollectBytesRecords(StrategyState strategy, ref long total, List<(long Key, int Id, float Dist, long Bytes, float Hp, bool Protected, bool Priority)> candidates)
     {
-        var pending = new HashSet<long>();
+        HashSet<long> pending = _collectPendingKeysScratch;
         BuildPendingKeySet(strategy, pending);
         for (int i = 0; i < strategy.Fleets.Count; i++)
         {
@@ -2705,6 +2705,7 @@ internal sealed class StrategyRuntime
     }
 
     private readonly HashSet<long> _pendingKeyScratch = new HashSet<long>();
+    private readonly HashSet<long> _collectPendingKeysScratch = new HashSet<long>();
 
     /// <summary>Parses PendingPairs ("F12:C34") into long unit keys without per-pair Substring allocations.</summary>
     private static void BuildPendingKeySet(StrategyState strategy, HashSet<long> keys)

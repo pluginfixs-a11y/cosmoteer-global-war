@@ -135,24 +135,25 @@ internal sealed class StationLodRuntime
                 // A destroyed station left as wreck keeps its world debris; the record must die too (else the
                 // planner would spawn a fresh full-HP station next to the wreck), then strip the tag.
                 StationRecord? wreckRecord = FindStation(strategy, stationId);
-                if (wreckRecord != null && wreckRecord.DestroyedAtTick <= 0 && world != null)
+                if (wreckRecord != null && wreckRecord.DestroyedAtTick <= 0)
                 {
-                    try
-                    {
-                        StrategySim.MarkStationDestroyedByShip(strategy, world, wreckRecord, -1, strategy.Tick);
-                    }
-                    catch (Exception ex)
-                    {
-                        ModEntry.LogOnce("STRAT station adopt junk lost error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
-                    }
+                    MarkStationDestroyedSafe(strategy, world, wreckRecord, stationId, "adopt junk");
                 }
                 StripStationTags(ship);
                 continue;
             }
             StationRecord? record = junk || !alive ? null : FindStation(strategy, stationId);
+            if (record != null && !float.IsFinite(record.Health))
+            {
+                record.Health = 1f;
+            }
             bool valid = record != null && record.DestroyedAtTick <= 0 && record.Health > 0f;
             if (!valid)
             {
+                if (record != null && record.DestroyedAtTick <= 0 && record.Health <= 0f)
+                {
+                    MarkStationDestroyedSafe(strategy, world, record, stationId, "adopt dead");
+                }
                 cleanup.Add(ship);
                 continue;
             }
@@ -235,6 +236,10 @@ internal sealed class StationLodRuntime
             Ship ship = binding.Ship;
             if (record.DestroyedAtTick > 0 || record.Health <= 0f)
             {
+                if (record.DestroyedAtTick <= 0)
+                {
+                    MarkStationDestroyedSafe(strategy, state.World, record, id, "despawn");
+                }
                 Unbind(id, removeShip: true, game.Sim);
                 ModEntry.LogOnce("STRAT station despawn record=S" + id.ToString(CultureInfo.InvariantCulture) + " reason=destroyed");
                 continue;
@@ -257,16 +262,11 @@ internal sealed class StationLodRuntime
                     // Junk wreck stays in the world but must lose the station tag, else the radar hides it all session.
                     StripStationTags(ship!);
                 }
+                // Mark before unbind: even if event/territory bookkeeping throws, the helper fail-closes the record
+                // (Health=0, DestroyedAtTick>=1) so the planner cannot spawn a duplicate station next to the wreck.
+                MarkStationDestroyedSafe(strategy, state.World, record, id, "destroyed");
                 Unbind(id, removeShip: false, game.Sim);
                 ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
-                try
-                {
-                    StrategySim.MarkStationDestroyedByShip(strategy, state.World, record, -1, strategy.Tick);
-                }
-                catch (Exception ex)
-                {
-                    ModEntry.LogOnce("STRAT station destroyed mark error record=S" + id.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
-                }
                 continue;
             }
             try
@@ -275,6 +275,13 @@ internal sealed class StationLodRuntime
                 Vector2 c = ship.WorldCenter;
                 record.Position = StrategyInitializer.ClampToDisk(new WorldVector2(c.X, c.Y), maxR);
                 float shipHealth = StrategyAdapter.CaptureStationHealth(ship);
+                if (!float.IsFinite(record.Health))
+                {
+                    // Corrupted record (NaN/Inf): normalize and align LastHealth so the record-wins branch below
+                    // does not heal the live ship to full; the ship-wins branch then pulls real health.
+                    record.Health = 1f;
+                    binding.LastHealth = record.Health;
+                }
                 if (MathF.Abs(record.Health - binding.LastHealth) > HealthSyncEpsilon)
                 {
                     // Record changed externally (Core/dev hook/7.5): the record wins.
@@ -289,8 +296,8 @@ internal sealed class StationLodRuntime
                 }
                 if (record.Health <= 0f)
                 {
+                    MarkStationDestroyedSafe(strategy, state.World, record, id, "zero health");
                     Unbind(id, removeShip: true, game.Sim);
-                    StrategySim.MarkStationDestroyedByShip(strategy, state.World, record, -1, strategy.Tick);
                     ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
                 }
             }
@@ -835,6 +842,36 @@ internal sealed class StationLodRuntime
         catch
         {
             // ignore disposed
+        }
+    }
+
+    private static void MarkStationDestroyedSafe(StrategyState strategy, WorldModel? world, StationRecord record, int stationId, string context)
+    {
+        if (record == null || record.DestroyedAtTick > 0)
+        {
+            return;
+        }
+        try
+        {
+            if (world != null)
+            {
+                StrategySim.MarkStationDestroyedByShip(strategy, world, record, -1, strategy.Tick);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT station " + context + " mark error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+        // Fail-closed: the ship is gone/wrecked, so the record must never stay alive (the planner would spawn a duplicate).
+        if (world == null)
+        {
+            ModEntry.LogOnce("STRAT station " + context + " mark skipped: world missing record=S" + stationId.ToString(CultureInfo.InvariantCulture));
+        }
+        record.Health = 0f;
+        if (record.DestroyedAtTick <= 0)
+        {
+            record.DestroyedAtTick = strategy.Tick > 0 ? strategy.Tick : 1;
         }
     }
 

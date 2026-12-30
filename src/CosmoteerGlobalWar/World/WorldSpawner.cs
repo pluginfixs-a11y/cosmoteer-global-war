@@ -169,7 +169,8 @@ internal static class WorldSpawner
                     }
                     var ourTag = new ID<SimObjectSpawner>(AsteroidFieldLayout.TagFor(field.Id, spec.Index));
                     tags.Add(ourTag);
-                    tags.Add(new ID<SimObjectSpawner>(AsteroidFieldLayout.LayoutVersionTag));
+                    var versionTag = new ID<SimObjectSpawner>(AsteroidFieldLayout.LayoutVersionTag);
+                    tags.Add(versionTag);
                     ulong rockSeed = AsteroidLodRules.RockSeed(state.Seed, field.Id, spec.Index);
                     SimObject? rock = rockRules.SpawnAt(
                         sim, rockLoc, new Direction(spec.RotationRadians), new FastRand(rockSeed),
@@ -179,7 +180,8 @@ internal static class WorldSpawner
                         throw new InvalidOperationException("Failed to spawn asteroid for field " + field.Id + " rock=" + spec.Index);
                     }
                     TrackSpawned(rock, spawnedDoodads, spawnedShips);
-                    if (!(rock is Ship rockShip) || rockShip.Tags == null || !rockShip.Tags.Contains(ourTag))
+                    if (!(rock is Ship rockShip) || rockShip.Rules == null || !rockShip.Rules.IsAsteroid
+                        || rockShip.Tags == null || !rockShip.Tags.Contains(ourTag) || !rockShip.Tags.Contains(versionTag))
                     {
                         throw new InvalidOperationException("Failed to spawn asteroid for field " + field.Id + " rock=" + spec.Index);
                     }

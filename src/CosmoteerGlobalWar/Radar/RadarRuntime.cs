@@ -234,6 +234,10 @@ internal sealed class RadarRuntime
     public void OnGameStarting(GameRoot? game, GlobalWarSaveState state, bool loaded)
     {
         EnsureActiveRuntime();
+        // Drop queued damage invalidations from the previous sim/save: caches are reset below and the Ship refs are stale.
+        while (_invalidations.TryDequeue(out _))
+        {
+        }
         _observer.FactionId = state != null && state.World != null ? state.World.PlayerFactionId : 0;
         _entities.Clear();
         _scanCache.Clear();

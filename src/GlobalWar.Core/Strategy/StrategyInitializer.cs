@@ -273,7 +273,8 @@ public static class StrategyInitializer
         for (int i = 0; i < PirateFleets && fieldOrder.Count > 0 && pirateBases.Count > 0; i++)
         {
             AsteroidFieldRecord field = world.AsteroidFields[fieldOrder[(i + PirateBases) % fieldOrder.Count]];
-            // Pirates spawn inside their field on purpose, but never inside the giant-asteroid slot:
+            // Pirates spawn near their field on purpose (inside on large radii; small 100k fields are smaller than minDist),
+            // but never inside the giant-asteroid slot:
             // giant center is within GiantMaxOffset of the field center, its spawn radius is 792 m,
             // plus formation/blocking safety for fleet materialization.
             float minDist = MathF.Max(2000f, AsteroidFieldLayout.GiantMaxOffset(field) + AsteroidFieldLayout.GiantSpawnRadiusMeters + 1600f);

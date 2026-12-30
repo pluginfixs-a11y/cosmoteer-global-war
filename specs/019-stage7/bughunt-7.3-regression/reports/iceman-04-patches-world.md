@@ -1,0 +1,23 @@
+# iceman-04 patches/world regression (365d4bb)
+
+Scope: `CombatPatches.cs`, `CombatRuntime.cs`, `SunHeatRays.cs`, `BoostManager.cs`, `ModEntry.cs`, `StrategyInitializer.cs`, `World/WorldSpawner.cs`, `mod/doodads/giants/*.rules`, `scripts/build.ps1|install-mod.ps1|prepare-test-profile.ps1`. Audit+INDEX read (`bughunt-7.1-7.3`).
+
+[minor] [src/CosmoteerGlobalWar/CombatPatches.cs:302-317] — ThreadStatic raycast context clears only `_rayShip` in `finally`; `_rayLocalStart/_rayLocalEnd` remain stale on thread. -> no correctness/ref leak (callback `ValidateSunFixtureRaycast` null-guards `_rayShip` and returns true; values are `Vector2`), but thread-static state is dirty after each raycast. -> clear `_rayLocalStart/_rayLocalEnd` (or reset a struct) in the same `finally`. -> risk: none. -> check: code.
+
+[nit] [src/CosmoteerGlobalWar/BoostManager.cs:850-856] — damage-cancelled human charge logs twice: explicit `"BOOST charge cancelled by damage..."` (human-gated) then `SyncPhase` logs `Charging->Recovery` again (human-gated). -> duplicate human log line per damage-cancel event; no AI spam. -> keep one log (drop explicit or pass reason into SyncPhase). -> risk: lose part name in transition log. -> check: code.
+
+[hypothesis] [src/CosmoteerGlobalWar/CombatPatches.cs:139-146] — `ApplyGwSunHeat` returns before crew-kill loop (1875 m, lines ~261-267) when `RaycastsPerDiameterPerSecond<=0` or `EffectsRadiusFactor` is null; instant kill (750 m) still runs above. -> with a sun config that disables raycasts/effects radius but keeps crew kill, crew inside 1875 m would survive in GW (vanilla behavior unknown). -> move crew-kill before early return or gate independently. -> risk: behavior change only for non-current configs. -> check: hypothesis (current sun rules provide both; not runtime-verified).
+
+Confirmed ok (no bug found):
+- Harmony: 11 `CombatPatches` targets named/prioritized (340/330/320), `PatchOne` records fail; `ModEntry` UnpatchAll(`globalwar.cosmoteer_mod`) on failures then throws (rollback). `PATCHES applied=30` per audit smoke.
+- ThreadStatic filter correctness: static delegate `ValidateSunFixtureRaycast`, per-thread context set before `RayCastFirst`, `_rayShip` nulled in `finally`; no closure capture. Correctness ok.
+- SunHeatRays: splitmix64 seed from (fixedUpdateCount, ship UniqueID hash, rayIndex), arg checks, `[0,1)` unit interval; deterministic/independent of Sim.Rand (matches audit+test name in audit). No overflow path seen.
+- IsAsteroid skip present (`CombatPatches.cs:173-177`) before heat raycasts; IgnoreShipTypes also checked.
+- Boost/telemetry human-only: `Telemetry` returns early when `!ship.IsHumanPlayerShip` (`BoostManager.cs:860-863`); damage-cancel log human-gated (852-855); transition/auto-cancel/force-cancel logs human-gated (415/420/430/548-550/659-661); no `BOOST ai start` string. `HandleToggle` logs (804/818/822) ungated but player-action path (BoostNetwork), not per-tick AI spam.
+- ModEntry.Log/LogOnce: `Log` catches + `lock(LogLock)` around `AppendAllText`; `LogOnce` locks `LoggedOnce` only for check/add/cap(4096) then calls `Log` after releasing `LoggedOnce` (no LoggedOnce->LogLock hold during I/O, no reverse lock) — no deadlock.
+- Fleet/convoy start positions: coalition fleets use 2 rng draws then `EnsureCoalitionFleetPosition` -> `IsOpenFleetPosition` (finite, sun-safe>=SunSafeRadius, <=maxR, body+1500, field+1500) or deterministic ring around home (no rng). Home guard/home convoy checked and ring-fallback (handles `HomeSpawn=(0,0)` because IsOpenFleetPosition rejects sun-unsafe). Pirate fleets: 2 rng draws, minDist=`Max(2000, GiantMaxOffset+GiantSpawnRadius+1600)`, maxDist=`Max(minDist+500,4000)`, clamped to maxR, `IsPirateFleetPosition` enforces [minDist,maxDist] from own field + sun-safe + maxR + clear of other fields/bodies; deterministic 3-radii ring fallback, fail-closed throw.
+- MP fallback rule-id: `WorldSpawner.cs:217-220` compares spawned `rockShip.Rules.ID` to `AsteroidFieldLayout.ShipRulesIdFor(spec)` and throws (rollback) on mismatch; tag presence also checked.
+- HideInCreativeMode: all 8 `mod/doodads/giants/*.rules` have `HideInCreativeMode = true`.
+- Packaging/cleanup: `build.ps1` requires `doodads`+`ships\giant_asteroid`, cleans pdb/deps, removes stale `GlobalWar.Core.dll`, assembles before smoke; `install-mod.ps1`/`prepare-test-profile.ps1` require `doodads`, validate source before touching target, skip logs/json/pdb/deps, remove stale Core dll.
+
+Not checked: runtime/smoke tests, MP 2-PC, actual sun doodad rules file, BoostNetwork call-path eligibility beyond code grep, SimHarness.
