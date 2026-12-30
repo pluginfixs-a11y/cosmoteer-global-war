@@ -158,7 +158,7 @@ def parse_node(data, pos, nodes):
         node.value = d
     elif b == 4:  # Link
         c, pos = parse_node(data, pos, nodes)
-        node.value = c
+        node.value = None if c.typ == 'null' else c
     elif b in (0, 5):  # Unset / Null
         node.value = None
     else:
@@ -170,6 +170,9 @@ def serialize_node(node, out):
     if node.typ == 'ref':
         out += b'\xff'
         out += write_var(node.value)
+        return
+    if node.typ == 'null':
+        out += b'\xfe'
         return
     typ = node.typ
     if typ == 1:
@@ -529,11 +532,9 @@ def main():
         for cat, pr in prohibited:
             if cat == 'default':
                 core_prohibited |= _cells(pr)
-    all_normal = set()
-    all_prohibited = set()
-    for shift in (0, CORE_SHIFT_X):
-        all_normal |= _shift(core_normal, shift, 0)
-        all_prohibited |= _shift(core_prohibited, shift, 0)
+    # placed already contains both shifted cores, so the occupied/prohibited union is final.
+    all_normal = set(core_normal)
+    all_prohibited = set(core_prohibited)
 
     filler = {(x, y) for x in range(FILL_X0, FILL_X1 + 1) for y in range(FILL_Y0, FILL_Y1 + 1)}
     filler -= all_prohibited

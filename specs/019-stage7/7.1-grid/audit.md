@@ -83,6 +83,15 @@ Blocker/major нет. Minor/nit и что сделано:
 - minor: устаревшие ссылки `roadmap.md:173` -> `174` (после вставки строки статуса), диапазоны `BlueprintPart.cs:408-456`, `BlueprintPartsManager.cs:137-174`, `mod/mod.rules:13-24` - исправлено в `Tech_Grid.md`/`requirements.md`/`plan.md`.
 - Отложено: `CrewSourceRoles` второго core (см. выше); C#-декодер PNG в тесте.
 
+## Малый багхант iceman 30.12.2026 (после закрытия 7.1)
+
+Запрос владельца «прогони мелкий багхант только на iceman»: `bughunter` на `opencode-go/iceman-contributor-free`, отчёт `reports/iceman-01-artifacts.md` (0 blocker / 0 major / 4 minor, самопроверка вложенным `reviewer` на той же модели подтвердила все 4). Все 4 minor починены:
+- `scripts/build_heavy_grid_ship.py:532-537`: двойной сдвиг объединённой маски core (фантомные клетки x~286-297) - `all_normal/all_prohibited` теперь просто копии `core_normal/core_prohibited` (placed уже содержит оба сдвинутых core). Повторная генерация дала тот же PNG sha256 `7a3d67e2...e24e01b` (15385 Б), meta тот же.
+- `scripts/build_heavy_grid_ship.py:159-161,169-174`: Link на null (0xFE) теперь парсится в `None` и сериализуется обратно `0xfe` (round-trip синтетического null-Link `04fe` ок; текущий `Model-L` таких узлов не имеет).
+- `tests/GlobalWar.Tests/HeavyGridBlueprintTests.cs:63-82`: точные проверки meta (parts 2220, doors 52, 158x17, bounds -6..152/-7..10, png_bytes 15385, image_size 512, embedded_bytes 8117) + эталонный sha256.
+- `docs/plans/roadmap.md:384`: «код этапа 7 не начат» -> «код 7.1 закрыт, 7.2+ не начат».
+Ревью `reviewer` (deepseek-v4.1-flash): blocker/major/minor нет (1 nit: лишние дублирующие >= asserts в тесте). `dotnet test` 494/494, `build.ps1` зелёный.
+
 ## Гейты
 
 - Goldfish плана: 3 линзы завершены, находки внесены в план (см. выше).
