@@ -3,6 +3,7 @@ ID = globalwar.giant_uranium
 Type = GeneratedShip
 DescriptionKey = "Doodads/AsteroidUranium_XXL"
 CategoryKey = "Doodads/Asteroids"
+HideInCreativeMode = true // 7.4 fix: not in Creative-mode Doodads toolbox (no icon/creative use)
 Tags = [asteroid]
 Allegiance = -3 // Junk
 SpawnRadius = 792

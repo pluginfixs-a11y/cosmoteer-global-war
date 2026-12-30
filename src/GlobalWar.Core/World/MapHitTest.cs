@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace GlobalWar.Core.World;
 
@@ -117,6 +118,9 @@ public static class MapHitTest
 
         float hexRadius = HexSectors.HexRadiusMetersFor(world.RadiusMeters);
         float scale = camera.ScalePixelsPerMeter;
+        // One lookup table per hit test: FindSectorAt used to scan all sectors per candidate
+        // (points/tunnels x sectors), so a single map hover cost tens of thousands of comparisons.
+        var sectorIndex = BuildSectorIndex(world);
 
         // 1. Strategic points in Visible sectors (nearest within PointHitRadiusPixels).
         StrategicPoint? bestPoint = null;
@@ -124,7 +128,7 @@ public static class MapHitTest
         for (int i = 0; i < world.StrategicPoints.Count; i++)
         {
             StrategicPoint point = world.StrategicPoints[i];
-            HexSectorState? sector = FindSectorAt(world, point.Position, hexRadius, out _);
+            HexSectorState? sector = FindSectorAt(sectorIndex, point.Position, hexRadius, out _);
             if (sector == null || sector.PlayerVisibility != SectorVisibility.Visible)
             {
                 continue;
@@ -140,7 +144,7 @@ public static class MapHitTest
         }
         if (bestPoint != null)
         {
-            HexSectorState? sector = FindSectorAt(world, bestPoint.Position, hexRadius, out _);
+            HexSectorState? sector = FindSectorAt(sectorIndex, bestPoint.Position, hexRadius, out _);
             return new MapHit(MapHitKind.Point, bestPoint.Id, sector?.Q ?? 0, sector?.R ?? 0, true);
         }
 
@@ -162,7 +166,7 @@ public static class MapHitTest
         }
         if (bestBody != null)
         {
-            HexSectorState? sector = FindSectorAt(world, bestBody.Position, hexRadius, out SectorVisibility visibility);
+            HexSectorState? sector = FindSectorAt(sectorIndex, bestBody.Position, hexRadius, out SectorVisibility visibility);
             return new MapHit(
                 MapHitKind.Body,
                 bestBody.Id,
@@ -189,7 +193,7 @@ public static class MapHitTest
         }
         if (bestField != null)
         {
-            HexSectorState? sector = FindSectorAt(world, bestField.Position, hexRadius, out SectorVisibility visibility);
+            HexSectorState? sector = FindSectorAt(sectorIndex, bestField.Position, hexRadius, out SectorVisibility visibility);
             return new MapHit(
                 MapHitKind.Field,
                 bestField.Id,
@@ -204,8 +208,8 @@ public static class MapHitTest
         for (int i = 0; i < world.TunnelCandidates.Count; i++)
         {
             TunnelPair tunnel = world.TunnelCandidates[i];
-            HexSectorState? sectorA = FindSectorAt(world, tunnel.A, hexRadius, out SectorVisibility visA);
-            HexSectorState? sectorB = FindSectorAt(world, tunnel.B, hexRadius, out SectorVisibility visB);
+            HexSectorState? sectorA = FindSectorAt(sectorIndex, tunnel.A, hexRadius, out SectorVisibility visA);
+            HexSectorState? sectorB = FindSectorAt(sectorIndex, tunnel.B, hexRadius, out SectorVisibility visB);
             if (sectorA == null || sectorB == null ||
                 visA != SectorVisibility.Visible || visB != SectorVisibility.Visible)
             {
@@ -223,14 +227,14 @@ public static class MapHitTest
         }
         if (bestTunnel != null)
         {
-            HexSectorState? sector = FindSectorAt(world, bestTunnel.A, hexRadius, out _);
+            HexSectorState? sector = FindSectorAt(sectorIndex, bestTunnel.A, hexRadius, out _);
             return new MapHit(MapHitKind.Tunnel, bestTunnel.Id, sector?.Q ?? 0, sector?.R ?? 0, true);
         }
 
         // 5. Sector under the cursor: Explored and Visible are selectable, Unknown is not.
         WorldVector2 worldPoint = camera.ScreenToWorld(uiPoint);
         HexCoord coord = HexSectors.WorldToHex(worldPoint, hexRadius);
-        HexSectorState? cursorSector = HexSectors.FindSector(world, coord, includeUnknown: true);
+        sectorIndex.TryGetValue(SectorKey(coord.Q, coord.R), out HexSectorState? cursorSector);
         if (cursorSector != null && cursorSector.PlayerVisibility != SectorVisibility.Unknown)
         {
             return new MapHit(
@@ -244,10 +248,26 @@ public static class MapHitTest
         return MapHit.None;
     }
 
-    private static HexSectorState? FindSectorAt(WorldModel world, WorldVector2 position, float hexRadius, out SectorVisibility visibility)
+    private static long SectorKey(int q, int r)
+    {
+        return ((long)q << 32) | (uint)r;
+    }
+
+    private static Dictionary<long, HexSectorState> BuildSectorIndex(WorldModel world)
+    {
+        var index = new Dictionary<long, HexSectorState>(world.Sectors.Count);
+        for (int i = 0; i < world.Sectors.Count; i++)
+        {
+            HexSectorState sector = world.Sectors[i];
+            index[SectorKey(sector.Q, sector.R)] = sector;
+        }
+        return index;
+    }
+
+    private static HexSectorState? FindSectorAt(Dictionary<long, HexSectorState> index, WorldVector2 position, float hexRadius, out SectorVisibility visibility)
     {
         HexCoord coord = HexSectors.WorldToHex(position, hexRadius);
-        HexSectorState? sector = HexSectors.FindSector(world, coord, includeUnknown: true);
+        index.TryGetValue(SectorKey(coord.Q, coord.R), out HexSectorState? sector);
         visibility = sector?.PlayerVisibility ?? SectorVisibility.Unknown;
         return sector;
     }

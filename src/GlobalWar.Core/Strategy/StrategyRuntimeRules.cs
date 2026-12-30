@@ -11,6 +11,8 @@ public static class StrategyRuntimeRules
 {
     public const double MaterializationFrameBudgetMs = 8.0;
     public const double DematerializationFrameBudgetMs = 6.0;
+    /// <summary>7.4: separate per-frame budget for station LOD jobs (never shared with fleet jobs).</summary>
+    public const double StationFrameBudgetMs = 8.0;
     public const float RoundtripHealthTolerance = 0.02f;
     public const float PendingPairDamageEpsilon = 0.001f;
 

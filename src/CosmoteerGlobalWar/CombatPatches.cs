@@ -169,6 +169,12 @@ internal static class CombatPatches
             {
                 continue;
             }
+            // 7.3 giant ore asteroids inherit IsAsteroid but have their own ID not listed in the sun's
+            // vanilla IgnoreShipTypes: never spend heat raycasts on any asteroid.
+            if (ship.Rules.IsAsteroid)
+            {
+                continue;
+            }
             PlanetDoodad.ProximityEffects.CustomEffectInfo? fx = null;
             if (rules.MediaEffects != null)
             {
@@ -190,7 +196,14 @@ internal static class CombatPatches
                 Vector2 shipCenter = ship.DetWorldCenter;
                 Circle shipCircle = new Circle(in shipCenter, shipRadius);
                 Arc arc = Arc.FromCircleTangents(in origin, in shipCircle) ?? Arc.ThreeSixty;
-                Direction direction = ship.Sim.Rand.Direction(arc);
+                // Deterministic per (fixed tick, ship, ray): never touches the shared Sim.Rand stream.
+                float rayAngle = SunHeatRays.AngleRadians(
+                    fixedUpdater.FixedUpdateCount,
+                    (uint)ship.UniqueID.GetHashCode(),
+                    i,
+                    arc.NearEdge.ToRadians(),
+                    (float)arc.Width);
+                Direction direction = new Direction(rayAngle);
                 float distToCenter = origin.DistanceTo(in shipCenter);
                 Vector2 rayEnd = origin + Vector2.FromAngle(direction) * Mathx.Min(distToCenter + shipRadius, heatCircle.Radius);
                 Vector2 rayStart = rayEnd.TranslateToward(in origin, diameter);
@@ -249,8 +262,19 @@ internal static class CombatPatches
         PlanetDoodad doodad = effects._doodad;
         PlanetDoodadRules.ProximityEffectsRules rules = effects._rules;
         Vector2 endForValidation = localEnd;
-        Fixture? fixture = ship.Physics.Body.RayCastFirst(localStart, localEnd, out Vector2 hitPoint, out Vector2 _, categories, 0f,
-            (Fixture f, Vector2 p) => ValidateSunFixture(ship, f, p, localStart, endForValidation));
+        _rayShip = ship;
+        _rayLocalStart = localStart;
+        _rayLocalEnd = endForValidation;
+        Fixture? fixture;
+        Vector2 hitPoint;
+        try
+        {
+            fixture = ship.Physics.Body.RayCastFirst(localStart, localEnd, out hitPoint, out Vector2 _, categories, 0f, ValidateSunFixtureRaycast);
+        }
+        finally
+        {
+            _rayShip = null;
+        }
         if (fixture == null)
         {
             return;
@@ -307,6 +331,18 @@ internal static class CombatPatches
         hitEffectParams.HitCollider = hitCollider;
         hitEffectParams.TargetShip = ship;
         return hitEffectParams;
+    }
+
+    [ThreadStatic] private static Ship? _rayShip;
+    [ThreadStatic] private static Vector2 _rayLocalStart;
+    [ThreadStatic] private static Vector2 _rayLocalEnd;
+
+    // Static method-group delegate (no per-raycast closure); context is per-thread and set around RayCastFirst.
+    private static bool ValidateSunFixtureRaycast(Fixture fixture, Vector2 p)
+    {
+        Ship? ship = _rayShip;
+        if (ship == null) return true;
+        return ValidateSunFixture(ship, fixture, p, _rayLocalStart, _rayLocalEnd);
     }
 
     private static bool ValidateSunFixture(Ship ship, Fixture fixture, Vector2 p, Vector2 localStart, Vector2 localEnd)

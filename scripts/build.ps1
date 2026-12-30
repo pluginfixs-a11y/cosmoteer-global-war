@@ -31,10 +31,12 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 # smoke cannot leave a half-assembled build\mod (DLLs without mod.rules/ships/strings).
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item -Path (Join-Path $mod '*') -Destination $out -Recurse -Force
-foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll', 'mod.rules', 'strings', 'ships')) {
+foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll', 'mod.rules', 'strings', 'ships', 'doodads', 'ships\giant_asteroid')) {
     $path = Join-Path $out $required
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing build output: $path" }
 }
+# Dev artifacts (pdb/deps.json) are not part of the mod payload.
+Get-ChildItem -LiteralPath $out -File | Where-Object { $_.Extension -eq '.pdb' -or $_.Name -like '*.deps.json' } | Remove-Item -Force
 $stale = Join-Path $out 'GlobalWar.Core.dll'
 if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Force }
 

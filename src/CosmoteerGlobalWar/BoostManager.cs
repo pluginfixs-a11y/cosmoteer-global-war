@@ -204,13 +204,18 @@ internal static class BoostManager
             {
                 continue;
             }
-            if (part.Rules.TypeCategories.Contains(new ID<PartCategory>("reactor")))
+            if (part.Rules.TypeCategories.Contains(ReactorCategoryId))
             {
                 return true;
             }
         }
         return false;
     }
+
+    private static readonly Lazy<ID<PartCategory>> ReactorCategoryIdLazy =
+        new Lazy<ID<PartCategory>>(() => new ID<PartCategory>("reactor"));
+
+    private static ID<PartCategory> ReactorCategoryId => ReactorCategoryIdLazy.Value;
 
     public static int CountSuperEngines(Ship ship)
     {
@@ -407,12 +412,12 @@ internal static class BoostManager
             {
                 if (commandStatus == BoostCommandStatus.Attack || commandStatus == BoostCommandStatus.MoveWithoutLocation)
                 {
-                    ModEntry.Log("BOOST auto-cancel: command without destination ship=" + ShipId(ship) + " command=" + (commandStatus == BoostCommandStatus.Attack ? "Attack" : "MoveWithoutLocation") +
+                    if (ship.IsHumanPlayerShip) ModEntry.Log("BOOST auto-cancel: command without destination ship=" + ShipId(ship) + " command=" + (commandStatus == BoostCommandStatus.Attack ? "Attack" : "MoveWithoutLocation") +
                         " phase=" + phase + " at=" + now.ToString("0.###"));
                 }
                 else
                 {
-                    ModEntry.Log("BOOST auto-cancel: parked without active destination ship=" + ShipId(ship) + " phase=" + phase + " dist=" + dist.ToString("0") + " speed=" + speed.ToString("0") + " at=" + now.ToString("0.###"));
+                    if (ship.IsHumanPlayerShip) ModEntry.Log("BOOST auto-cancel: parked without active destination ship=" + ShipId(ship) + " phase=" + phase + " dist=" + dist.ToString("0") + " speed=" + speed.ToString("0") + " at=" + now.ToString("0.###"));
                 }
                 SyncPhase(ship, state, now);
             }
@@ -422,7 +427,7 @@ internal static class BoostManager
         {
             if (state.Timers.ForceRecovery(now))
             {
-                ModEntry.Log("BOOST auto-cancel: approaching destination ship=" + ShipId(ship) + " dist=" + dist.ToString("0") + " speed=" + speed.ToString("0") + " lead=" + leadDist.ToString("0") + " phase=" + phase + " at=" + now.ToString("0.###"));
+                if (ship.IsHumanPlayerShip) ModEntry.Log("BOOST auto-cancel: approaching destination ship=" + ShipId(ship) + " dist=" + dist.ToString("0") + " speed=" + speed.ToString("0") + " lead=" + leadDist.ToString("0") + " phase=" + phase + " at=" + now.ToString("0.###"));
                 SyncPhase(ship, state, now);
             }
         }
@@ -540,9 +545,12 @@ internal static class BoostManager
             state.ShieldSnapshots.Clear();
         }
         ClearThrusterCaches(ship);
-        ModEntry.Log("BOOST ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" " + prev + "->" + next +
-            " m=" + state.Timers.Multiplier.ToString("0.###") + " super=" + CountSuperEngines(ship) + " mass=" + MassOf(ship).ToString("0.#") +
-            " v=" + SpeedOf(ship).ToString("0.#") + " pos=" + PosOf(ship) + " at=" + now.ToString("0.###"));
+        if (ship.IsHumanPlayerShip)
+        {
+            ModEntry.Log("BOOST ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" " + prev + "->" + next +
+                " m=" + state.Timers.Multiplier.ToString("0.###") + " super=" + CountSuperEngines(ship) + " mass=" + MassOf(ship).ToString("0.#") +
+                " v=" + SpeedOf(ship).ToString("0.#") + " pos=" + PosOf(ship) + " at=" + now.ToString("0.###"));
+        }
     }
 
     private static void ClearThrusterCaches(Ship ship)
@@ -648,7 +656,10 @@ internal static class BoostManager
         RestoreShieldSnapshot(ship, saved);
         state.AiStarted = false;
         state.LastNow = now;
-        ModEntry.Log(logPrefix + " ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" phase=" + phase + " reason=" + reason + " at=" + now.ToString("0.###"));
+        if (ship.IsHumanPlayerShip)
+        {
+            ModEntry.Log(logPrefix + " ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" phase=" + phase + " reason=" + reason + " at=" + now.ToString("0.###"));
+        }
         return true;
     }
 
@@ -701,9 +712,6 @@ internal static class BoostManager
         }
         state.LastNow = now;
         state.AiStarted = true;
-        ModEntry.Log("BOOST ai start ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" -> " + state.Timers.Phase +
-            " plannedM=" + multiplier.ToString("0.###") + " super=" + super + " mass=" + mass.ToString("0.#") +
-            " recovery=" + state.Timers.RecoveryDuration.ToString("0.##") + " at=" + now.ToString("0.###"));
         SyncPhase(ship, state, now);
         return true;
     }
@@ -841,23 +849,28 @@ internal static class BoostManager
         }
         if (state.Timers.ForceRecovery(now))
         {
-            ModEntry.Log("BOOST charge cancelled by damage ship=" + ShipId(ship) + " part=" + part.Rules.ID + " oldPhase=Charging newPhase=" + state.Timers.Phase + " at=" + now.ToString("0.###"));
+            if (ship.IsHumanPlayerShip)
+            {
+                ModEntry.Log("BOOST charge cancelled by damage ship=" + ShipId(ship) + " part=" + part.Rules.ID + " oldPhase=Charging newPhase=" + state.Timers.Phase + " at=" + now.ToString("0.###"));
+            }
             SyncPhase(ship, state, now);
         }
     }
 
     private static void Telemetry(Ship ship, ShipBoostState state, double now)
     {
+        // Human ship only: AI boost telemetry every second was a synchronous file append per AI ship.
+        if (!ship.IsHumanPlayerShip) return;
         BoostPhase phase = state.Timers.Phase;
         float speed = SpeedOf(ship);
         var loc = ship.Physics.PhysicsWrapper.Location;
         float dist = loc.Length;
-        if (!state.LoggedOver600 && speed > 600f && ship.IsHumanPlayerShip)
+        if (!state.LoggedOver600 && speed > 600f)
         {
             state.LoggedOver600 = true;
             ModEntry.Log("LIMIT SPEED>600 ship=" + ShipId(ship) + " v=" + speed.ToString("0.#") + " phase=" + phase + " maxAbsLinearVelocity=" + ship.Physics.PhysicsWrapper.MaxAbsLinearVelocity);
         }
-        if (!state.LoggedOver100km && dist > 100000f && ship.IsHumanPlayerShip)
+        if (!state.LoggedOver100km && dist > 100000f)
         {
             state.LoggedOver100km = true;
             ModEntry.Log("LIMIT DIST>100km ship=" + ShipId(ship) + " dist=" + dist.ToString("0") + " pos=" + PosOf(ship) + " phase=" + phase);

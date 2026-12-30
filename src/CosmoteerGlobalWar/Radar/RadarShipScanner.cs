@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using Cosmoteer.Ships;
 using Cosmoteer.Ships.Parts;
 using Cosmoteer.Ships.Parts.Sensors;
@@ -41,8 +42,7 @@ internal static class RadarShipScanner
                     PartComponent component = part.Components[c];
                     if (component is Sensor sensor && sensor.IsOperational)
                     {
-                        string id = part.Rules != null && part.Rules.ID != null ? part.Rules.ID.ToString() : "";
-                        if (!IsControlRoom(id))
+                        if (!IsControlRoomRules(part.Rules))
                         {
                             blocks++;
                         }
@@ -52,6 +52,26 @@ internal static class RadarShipScanner
         }
         scan.RadarBlocks = blocks;
         return scan;
+    }
+
+    private sealed class ControlRoomFlag
+    {
+        public bool Value;
+    }
+
+    private static readonly ConditionalWeakTable<PartRules, ControlRoomFlag> ControlRoomCache =
+        new ConditionalWeakTable<PartRules, ControlRoomFlag>();
+
+    private static bool IsControlRoomRules(PartRules? rules)
+    {
+        if (rules == null) return false;
+        if (ControlRoomCache.TryGetValue(rules, out ControlRoomFlag? cached))
+        {
+            return cached.Value;
+        }
+        bool isRoom = IsControlRoom(rules.ID != null ? rules.ID.ToString() : "");
+        ControlRoomCache.AddOrUpdate(rules, new ControlRoomFlag { Value = isRoom });
+        return isRoom;
     }
 
     public static bool IsControlRoom(string id)

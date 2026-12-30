@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using Cosmoteer;
@@ -36,6 +37,9 @@ internal sealed class RadarRuntime
     private readonly Dictionary<string, RadarMode> _modes = new Dictionary<string, RadarMode>(StringComparer.Ordinal);
     private readonly HashSet<string> _passive = new HashSet<string>(StringComparer.Ordinal);
     private readonly Dictionary<string, CachedScan> _scanCache = new Dictionary<string, CachedScan>(StringComparer.Ordinal);
+    // Damage invalidation can fire from sim workers: queue it and drain on the main thread before scans,
+    // so a scan cached during the damage tick can never survive an invalidation (no lock on scan path).
+    private readonly ConcurrentQueue<Ship> _invalidations = new ConcurrentQueue<Ship>();
     private readonly Dictionary<string, RecordPos> _recordPositions = new Dictionary<string, RecordPos>(StringComparer.Ordinal);
     private readonly Dictionary<string, ContactLogState> _contactLog = new Dictionary<string, ContactLogState>(StringComparer.Ordinal);
     private readonly Dictionary<string, RwrState> _rwrLog = new Dictionary<string, RwrState>(StringComparer.Ordinal);
@@ -182,7 +186,15 @@ internal sealed class RadarRuntime
     {
         if (ship == null) return;
         if (_activeRuntime == null || !_activeRuntime.TryGetTarget(out RadarRuntime? runtime) || runtime == null) return;
-        runtime.InvalidateScanCore(ship);
+        runtime._invalidations.Enqueue(ship);
+    }
+
+    private void DrainInvalidations()
+    {
+        while (_invalidations.TryDequeue(out Ship? ship))
+        {
+            InvalidateScanCore(ship);
+        }
     }
 
     private void InvalidateScanCore(Ship ship)
@@ -328,6 +340,7 @@ internal sealed class RadarRuntime
             return;
         }
         EnsureActiveRuntime();
+        DrainInvalidations();
         _observer.FactionId = state.World != null ? state.World.PlayerFactionId : 0;
         if (game.NetManager != null && game.NetManager.IsMultiplayer)
         {
@@ -809,6 +822,9 @@ internal sealed class RadarRuntime
         foreach (Ship ship in sim.Ships)
         {
             if (ship == null) continue;
+            // 7.4: a materialized station is represented by its static station record source
+            // (station:<id>); skip its ship entity so the radar never shows a duplicate contact.
+            if (IsStationShip(ship)) continue;
             bool alive;
             try
             {
@@ -1214,6 +1230,8 @@ internal sealed class RadarRuntime
         _shipKeyCache[ship] = key;
         return key;
     }
+
+    private static bool IsStationShip(Ship ship) => StationLodRuntime.HasStationTag(ship);
 
     private static bool IsWreckShip(Ship ship)
     {

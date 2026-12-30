@@ -139,3 +139,9 @@
 
 - **017 радар:** `Radar.LockHotkey` (дефолт `Y`, валидация на boot и в `ApplyLiveConfig`, поле в настройках, лог `RADAR config applied ... lock=`), кнопка `LockAction`/`UnlockAction` в карточке, `Locking` мигает 2 Гц, `Locked` сплошная (`specs/017-radar-feel/audit.md`).
 - **018:** `BoostTuning.Validate`/`RadarTuning.Validate` отклоняют NaN/Infinity и абсурдные значения (JSON `1e400`), `RadarHotkey` использует game-free `GlobalWarHotkeySyntax` (отвергает `Shift+`, `Shift+Shift`), первый `Save` конфига в read-only каталоге не роняет boot; `GlobalWarModeManager` не мутирует статики до проверки `Init` при загрузке битого сейва и ловит исключения `Update` (`MODE update error`); `WorldAnchors` читает позицию в try/catch; `prepare-test-profile.ps1`/`build.ps1` не тащат stale логи/конфиги; 458/458 тестов, `PATCHES applied=18 failed=0`, 50 ч `stateHash=60a271252146656e` (`specs/018-final-bughunt/audit.md`).
+
+## Физические станции 7.4 (итерация 022, 30.12.2026)
+
+- Материализованные станции/пиратские базы - ванильные builtin-корабли (`StationBlueprintCatalog`: 16 ID, Small/Med Imperium/Cabal/Fringe/Monolith, пиратская база `Inconspicuous Wreckage`, `Shipyard` - Small Arms Depot, `Base` - Med Arms Depot) с ИИ `DefensePlatform` (оборона без SelfRepair/Trade), тег `globalwar.strat.S<id>`, владелец `PlayerIndex` из `StrategyFactions.PlayerIndexFor` (торговля/хабы/депозиты - гражданские, военные/база/верфь/радар - фракционные).
+- LOD: 30 км вход / 35 км выход, бюджет 16 станций отдельно от флотов (200), вытеснение дальней; спавн двухфазный (`LoadFullShipAsync` на пуле потоков + коммит на главном потоке), HP - доля `StationRecord.Health`.
+- Абстрактная осада материализованных подавлена до 7.5; гибель живого корабля -> `MarkStationDestroyedByShip`; схема сейва v4 без новых полей. Подробности - `docs/Tech_Sim.md` §17, `docs/Tech_War.md` §18, `specs/019-stage7/7.4-stations/audit.md`.

@@ -61,8 +61,7 @@ internal static class CombatRuntime
                 maxRange = 0f;
             }
         }
-        Origins.Remove(bullet);
-        Origins.Add(bullet, new OriginBox { Origin = location, MaxRange = maxRange });
+        Origins.AddOrUpdate(bullet, new OriginBox { Origin = location, MaxRange = maxRange });
     }
 
     private static Vector2 CurrentLocation(Bullet bullet)
@@ -94,7 +93,7 @@ internal static class CombatRuntime
         else
         {
             Vector2 current = CurrentLocation(bullet);
-            Origins.Add(bullet, new OriginBox { Origin = current, MaxRange = 0f });
+            Origins.AddOrUpdate(bullet, new OriginBox { Origin = current, MaxRange = 0f });
             maxRange = 0f;
             distance = 0f;
         }

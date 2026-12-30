@@ -10,6 +10,7 @@ public static class ModEntry
 {
     private static bool _initialized;
     private static readonly HashSet<string> LoggedOnce = new HashSet<string>(StringComparer.Ordinal);
+    private static readonly object LogLock = new object();
     private static WeakReference<Cosmoteer.Game.GameRoot>? _currentGame;
 
     /// <summary>T06: tracks the active game weakly so settings can refuse live apply in multiplayer.</summary>
@@ -67,7 +68,11 @@ public static class ModEntry
     {
         try
         {
-            File.AppendAllText(LogPath, DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + Environment.NewLine);
+            string line = DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + Environment.NewLine;
+            lock (LogLock)
+            {
+                File.AppendAllText(LogPath, line);
+            }
         }
         catch
         {
@@ -78,9 +83,12 @@ public static class ModEntry
     internal static void LogOnce(string message)
     {
         // 018 (F65): dynamic messages (ship ids, exception texts) must not grow the set without bound.
-        if (LoggedOnce.Contains(message)) return;
-        if (LoggedOnce.Count >= 4096) return;
-        LoggedOnce.Add(message);
+        lock (LoggedOnce)
+        {
+            if (LoggedOnce.Contains(message)) return;
+            if (LoggedOnce.Count >= 4096) return;
+            LoggedOnce.Add(message);
+        }
         Log(message);
     }
 

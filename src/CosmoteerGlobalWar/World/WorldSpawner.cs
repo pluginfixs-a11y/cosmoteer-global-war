@@ -183,6 +183,13 @@ internal static class WorldSpawner
                     {
                         throw new InvalidOperationException("Failed to spawn asteroid for field " + field.Id + " rock=" + spec.Index);
                     }
+                    // MP fallback must verify the spawned rule matches the layout spec (giant vs rock), fail-closed with rollback.
+                    string expectedRuleId = AsteroidFieldLayout.ShipRulesIdFor(spec);
+                    if (!string.Equals(rockShip.Rules.ID.ToString(), expectedRuleId, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException("MP fallback asteroid rule mismatch field=" + field.Id + " rock=" + spec.Index
+                            + " expected=" + expectedRuleId + " actual=" + rockShip.Rules.ID);
+                    }
                     // Snap to the exact layout position, same as the SP LOD.
                     rockShip.WorldCenter = rockLoc;
                     sim.Ships.RefreshShipPosition(rockShip);

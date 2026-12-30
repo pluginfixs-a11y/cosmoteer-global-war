@@ -19,7 +19,7 @@ if ([string]::IsNullOrWhiteSpace($OwnerSettings)) {
 }
 
 # Validate source payload and settings BEFORE cleaning the target test profile.
-$required = @('mod.rules', 'GlobalWar.dll', 'A_GlobalWarCore.dll', 'ships', 'strings')
+$required = @('mod.rules', 'GlobalWar.dll', 'A_GlobalWarCore.dll', 'ships', 'strings', 'doodads')
 foreach ($name in $required) {
     $src = Join-Path $ModPath $name
     if (-not (Test-Path -LiteralPath $src)) { throw "Missing build file/folder: $src" }

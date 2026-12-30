@@ -9,6 +9,7 @@ using Cosmoteer.Generators.Simulation;
 using Cosmoteer.Resources;
 using Cosmoteer.Ships.Parts;
 using Cosmoteer.Ships;
+using Cosmoteer.Ships.AI;
 using Cosmoteer.Simulation;
 using GlobalWar.Core.Combat;
 using GlobalWar.Core.Strategy;
@@ -41,6 +42,128 @@ internal static class StrategyAdapter
             return false;
         }
         return int.TryParse(tag.Substring(TagPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out shipRecordId);
+    }
+
+    public static string StationTagFor(int stationId)
+    {
+        return StationTagRules.TagFor(stationId);
+    }
+
+    public static bool TryParseStationTag(string tag, out int stationId)
+    {
+        return StationTagRules.TryParse(tag, out stationId);
+    }
+
+    public static (int ok, int missing, bool aiOk) VerifyStationBlueprints()
+    {
+        int ok = 0;
+        int missing = 0;
+        var missingList = new List<string>();
+        foreach (string id in StationBlueprintCatalog.AllIds())
+        {
+            if (GameApp.Rules.BuiltinShips.TryGetShip(new ID<BuiltinShipRules>(id), out _))
+            {
+                ok++;
+            }
+            else
+            {
+                missing++;
+                if (missingList.Count < 8)
+                {
+                    missingList.Add(id);
+                }
+            }
+        }
+        bool aiOk = GameApp.Rules.ShipAIs != null
+            && GameApp.Rules.ShipAIs.ContainsKey(new ID<ShipAIRules>("DefensePlatform"));
+        if (missing > 0 || !aiOk)
+        {
+            ModEntry.Log("STRAT station blueprint missing count=" + missing.ToString(CultureInfo.InvariantCulture)
+                + " ids=" + string.Join(",", missingList) + " ai=" + (aiOk ? "ok" : "missing:DefensePlatform"));
+        }
+        return (ok, missing, aiOk);
+    }
+
+    /// <summary>7.4: station health fraction (sum part health / sum max health, same scale as CaptureSummary).</summary>
+    public static float CaptureStationHealth(Ship ship)
+    {
+        if (ship == null) return float.NaN;
+        try
+        {
+            float health = 0f;
+            float maxHealth = 0f;
+            foreach (Part part in ship.Parts)
+            {
+                int partMax = part.Rules.MaxHealth;
+                if (partMax <= 0)
+                {
+                    continue;
+                }
+                health += Math.Min(part.Health, partMax);
+                maxHealth += partMax;
+            }
+            // NaN = could not read (disposed/empty): callers must not overwrite record.Health with it.
+            return maxHealth > 0f ? Math.Clamp(health / maxHealth, 0f, 1f) : float.NaN;
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT station health error: " + ex.GetType().Name + ": " + ex.Message);
+            return float.NaN;
+        }
+    }
+
+    /// <summary>7.4: apply the record health fraction to every part; 0 destroys all parts explicitly
+    /// (ScalePartHealth clamps to [1, max] for surviving parts).</summary>
+    public static void ApplyStationHealth(Ship ship, float health)
+    {
+        if (ship == null) return;
+        float fraction = float.IsNaN(health) || float.IsInfinity(health) ? 1f : Math.Clamp(health, 0f, 1f);
+        foreach (Part part in ship.Parts)
+        {
+            int max = part.Rules.MaxHealth;
+            if (max <= 0)
+            {
+                continue;
+            }
+            if (fraction <= 0f)
+            {
+                part.Health = 0;
+            }
+            else if (fraction >= 0.999f)
+            {
+                part.Health = max;
+            }
+            else
+            {
+                part.Health = StrategyRuntimeRules.ScalePartHealth(max, fraction);
+            }
+        }
+    }
+
+    /// <summary>7.4: keep a live station ship's PlayerIndex in sync with the record faction (H1-M5 pattern).</summary>
+    public static void SyncStationOwner(Ship ship, StationRecord record)
+    {
+        if (ship == null || ship.Metadata == null || record == null)
+        {
+            return;
+        }
+        int expected = StrategyFactions.PlayerIndexFor(record.FactionId, StationBlueprintCatalog.IsCivilian(record.Kind));
+        int from = ship.Metadata.PlayerIndex;
+        if (from == expected)
+        {
+            return;
+        }
+        try
+        {
+            ship.Metadata.PlayerIndex = expected;
+            ModEntry.Log("STRAT station owner sync record=S" + record.Id.ToString(CultureInfo.InvariantCulture)
+                + " from=" + from.ToString(CultureInfo.InvariantCulture)
+                + " to=" + expected.ToString(CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT station owner sync error record=S" + record.Id.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
     }
 
     public static (int ok, int missing) VerifyBlueprints()
@@ -402,7 +525,7 @@ internal static class StrategyAdapter
         }
     }
 
-    private static Vector2 EnsureOutsideSunHeat(Vector2 pos, float safeRadius)
+    internal static Vector2 EnsureOutsideSunHeat(Vector2 pos, float safeRadius)
     {
         float lenSq = pos.X * pos.X + pos.Y * pos.Y;
         if (lenSq >= safeRadius * safeRadius)
@@ -420,7 +543,7 @@ internal static class StrategyAdapter
     /// Stage 7 readiness: a materialized NPC ship must not spawn inside an existing LOD asteroid.
     /// Pushes the desired position out of any overlapping asteroid ships (deterministic by ship order).
     /// </summary>
-    private static Vector2 AvoidAsteroidOverlap(SimRoot sim, Ship ship, Vector2 desired)
+    internal static Vector2 AvoidAsteroidOverlap(SimRoot sim, Ship ship, Vector2 desired)
     {
         float shipRadius = (float)ship.WorldBoundingRadius;
         float px = desired.X;

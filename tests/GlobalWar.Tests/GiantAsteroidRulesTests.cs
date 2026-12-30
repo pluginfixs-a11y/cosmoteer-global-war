@@ -86,6 +86,8 @@ public class GiantAsteroidRulesTests
             Assert.DoesNotContain("cosmoteer.megaroid", text);
             Assert.DoesNotContain("cosmoteer.asteroid_", text);
             Assert.DoesNotMatch(new Regex(@"^\s*Icon\s*$", RegexOptions.Multiline), text);
+            // 7.4 fix: giant doodads stay out of the Creative-mode Doodads toolbox (no icon/creative use).
+            Assert.Matches(new Regex(@"^\s*HideInCreativeMode\s*=\s*true\b", RegexOptions.Multiline), text);
         }
         Assert.Equal(792f, AsteroidFieldLayout.GiantSpawnRadiusMeters);
         string sample = File.ReadAllText(Path.Combine(root, "mod", "doodads", "giants", "doodad_giant_iron.rules"));

@@ -6,7 +6,7 @@ namespace GlobalWar.Core.Radar;
 /// <summary>
 /// H4-M2: pure priority/budget rules for the runtime's per-ship part scan cache.
 /// Priority ships (own local ships, the best radar ship, known emitters, new keys,
-/// damage-invalidated or part-changed ships) are rescanned immediately (0.5 s TTL on top of
+/// damage-invalidated or part-changed ships) are rescanned immediately (2 s TTL on top of
 /// invalidation); every other ship is refreshed through a round-robin budget of at most
 /// <see cref="MaxFallbackScansPerStep"/> scans per radar step with a <see cref="FallbackTtlSeconds"/>
 /// fallback TTL so a ship that starts emitting without a damage event is still picked up.
@@ -14,7 +14,7 @@ namespace GlobalWar.Core.Radar;
 public static class RadarScanBudget
 {
     public const int MaxFallbackScansPerStep = 4;
-    public const float PriorityTtlSeconds = 0.5f;
+    public const float PriorityTtlSeconds = 2f;
     public const float FallbackTtlSeconds = 5f;
 
     public readonly struct Request
@@ -56,7 +56,7 @@ public static class RadarScanBudget
             || request.IsOwn || request.IsBest || request.CachedEmitter;
     }
 
-    /// <summary>Priority requests bypass the round-robin budget when their 0.5 s TTL elapsed (or the cache is invalid).</summary>
+    /// <summary>Priority requests bypass the round-robin budget when their 2 s TTL elapsed (or the cache is invalid).</summary>
     public static bool ShouldScanImmediate(Request request)
     {
         if (!IsPriority(request)) return false;

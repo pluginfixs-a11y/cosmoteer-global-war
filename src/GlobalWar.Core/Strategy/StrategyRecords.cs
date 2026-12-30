@@ -114,6 +114,10 @@ public sealed class StationRecord
     public long DestroyedAtTick { get; set; }
     /// <summary>018 (recheck F42): a freshly captured station cannot be captured again before this tick.</summary>
     public long CaptureImmuneUntilTick { get; set; }
+
+    /// <summary>7.4: a live physical station ship is bound to this record (never serialized; reset on load).</summary>
+    [JsonIgnore]
+    public bool IsMaterialized { get; set; }
 }
 
 public sealed class FleetRecord

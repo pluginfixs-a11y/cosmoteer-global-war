@@ -24,6 +24,7 @@
   - Пример railgun R=1200 (R0=300, бафф до 2400), deck overclock R=1520 (R0=380).
 - Лучи: `rawT = GetRangeT()` (ваниль `_length / (StretchRange ?? Range)`), `T_range = clamp((rawT - 0.25)/0.75, 0, 1)`, `LerpFullToOnePercent(t)=1+(0.01-1)*clamp(t,0,1)`; итоговый `effectScale = LerpFullToOnePercent(T_range) * LerpFullToOnePercent(rampT)`, где `rampT = GetRampUpT()` растёт от 0 до 1 за `RampUpTime=10` с непрерывной эмиссии (без `RequireHitForRampUp`, сброс при выключении луча).
 - `SunHeatScale` и `WeaponFalloff` - единый источник для Harmony-патчей и тестов (`CombatRulesTests.cs`).
+- 7.2 bugfix (30.12.2026, багхант 7.1-7.3): лучи жара берут направление из детерминированного `SunHeatRays.AngleRadians(fixedUpdateCount, ship.UniqueID, i, near, width)` (splitmix64, Core `Combat/SunHeatRays.cs`), а не из общего `Sim.Rand` - лучи не зависят от LOD-спавнов, камеры, FPS и порядка трат RNG; `ApplyGwSunHeat` пропускает все `ship.Rules.IsAsteroid` (включая `globalwar.giant_asteroid`); фильтр raycast-валидатора статический (thread-static контекст, без замыкания на каждый луч). Тест - `StrategySeamTests.SunHeatRays_DeterministicAndIndependentOfOtherRandomCalls`.
 
 ## Ваниль vs мод
 

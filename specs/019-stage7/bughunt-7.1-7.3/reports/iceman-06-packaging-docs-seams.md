@@ -1,0 +1,27 @@
+# Bughunt 7.1-7.3: packaging/docs/seams (iceman-06)
+
+Scope: `scripts/build.ps1`, `install-mod.ps1`, `prepare-test-profile.ps1`, `mod/mod.rules`, `mod/strings/{en,ru}.rules`, `mod/ships/giant_asteroid`, `mod/ships/super_engine`, `mod/ships/heavy_grid`, `mod/doodads/giants`, `build/mod/*`, installed profile `C:\Users\deaefer\Saved Games\Cosmoteer\76561199240971302\Mods\globalwar` (read-only), `src/CosmoteerGlobalWar/{ModEntry.cs,PatchReport.cs}`, `docs/{Tech_World,Tech_Combat,Tech_Perf,Tech_Grid,Tech_Base}.md`, `docs/plans/roadmap.md`, `specs/019-stage7/breakdown.md`, `AGENTS.md`, `.gitignore`. Avoided duplicates from `7.3-giant-asteroids/audit.md`, `bughunt-7.1-7.2/audit.md`, `specs/019-stage7/reports/INDEX.md`.
+
+## Findings
+
+- [major] [docs/plans/roadmap.md:384] — Статус этапа 7 всё ещё говорит «код 7.1 и 7.2 закрыт ... 7.3+ не начат». → Следующая сессия может решить, что 7.3 не сделан, и переделать/пропустить его, хотя `2f680f8` уже добавил 7.3, `specs/019-stage7/breakdown.md:132` помечает 7.3 `[x]`, `docs/Tech_World.md`/`Tech_Perf.md`/`Tech_Base.md` содержат итерацию 021, а build/profile содержат `doodads/giants/*` и `ships/giant_asteroid/*`. → Минимальный фикс: заменить хвост статуса на «7.1-7.3 закрыты, 7.4+ не начат» с ссылкой на `breakdown.md`/`7.3-giant-asteroids/audit.md`. → Риск: низкий (док). → Проверка: `git log --oneline -1` + чтение roadmap/breakdown/Tech_* (код).
+
+- [minor] [docs/Tech_Grid.md:47] — Финальная строка 7.1 зафиксирована на старых числах (`461/461 xUnit`, `PATCHES applied=18 failed=0`, `stateHash=60a271252146656e`). → Читатель принимает 7.1-эру за текущий baseline; фактический подтверждённый baseline после 7.2/7.3: 531/531, 30 патчей, `stateHash=f25168f0ecb7b5a2` (`docs/Tech_Base.md:132`, `specs/019-stage7/7.3-giant-asteroids/audit.md:92-94`, `specs/019-stage7/breakdown.md:132`). → Минимальный фикс: пометить строку как снимок 7.1 или обновить числа с оговоркой «актуально на 7.3». → Риск: низкий (док). → Проверка: код/аудиты.
+
+- [minor] [scripts/build.ps1:34] — Список обязательных выходов после копирования payload не включает `doodads`. Аналогично `scripts/install-mod.ps1:24-33` и `scripts/prepare-test-profile.ps1:32-37` валидируют только `mod.rules, GlobalWar.dll, A_GlobalWarCore.dll, ships, strings`. → Если `mod/doodads/giants` или `mod/ships/giant_asteroid` исчезнут/не скопируются частично, скрипты пройдут, но `mod/mod.rules:41-67` будет ссылаться на отсутствующие файлы (`.../doodad_giant_*.rules`, `.../giant_asteroid.rules`) и игра получит ошибку загрузки правил; SimHarness-smoke в `build.ps1` это не ловит. → Минимальный фикс: добавить `doodads` (и/или явные 7.3 файлы) в required-check всех трёх скриптов. → Риск: низкий. → Проверка: код (скрипты) + отсутствие проверки в текущем smoke.
+
+- [quickwin] [scripts/build.ps1:26-39] — `dotnet build -o $out` оставляет в `build/mod` dev-артефакты (`A_GlobalWarCore.pdb/.deps.json`, `GlobalWar.pdb/.deps.json` присутствуют в `build/mod`, видно в листинге); скрипт удаляет только `GlobalWar.Core.dll`. `install-mod.ps1:47-55` и `prepare-test-profile.ps1:65-73` их фильтруют, поэтому профиль чистый (проверено листингом/хешами). → В `build/mod` остаётся мусор, который легко случайно упаковать вручную. → Минимальный фикс: после build удалить `*.pdb`, `*.deps.json` (кроме намеренно нужных) из `$out`. → Риск: низкий. → Проверка: код + `Get-ChildItem build/mod`.
+
+## Checked (no finding / evidence)
+
+- Патчи: `ModEntry.cs:149-153` регистрирует 5 классов; фактические `report.Ok` = 30 (Limits 5, BoostPatches 11, BoostGui 1, WarMapPatches 1, CombatPatches 12) по `src/CosmoteerGlobalWar/*.cs` (`report.Ok` count). Совпадает с `PATCHES applied=30 failed=0` в smoke-аудитах 7.2/7.3.
+- 7.3 ассеты присутствуют в `build/mod` и в установленном профиле: `doodads/giants` (8 файлов) + `ships/giant_asteroid/giant_asteroid.rules`; SHA256 совпали build==installed для `GlobalWar.dll` (`E36563FBE256...`), `A_GlobalWarCore.dll` (`A7B4A6131475...`), `mod.rules` (`AC6C065D9A66...`), giant rule/doodad sample.
+- `mod/mod.rules` локальные ссылки разрешаются: `ships/super_engine/super_engine.rules`, `ships/giant_asteroid/giant_asteroid.rules`, 8 `doodads/giants/*.rules`, builtin `ships/heavy_grid/heavy_grid.ship.png` существуют. Vanilla Data refs не проверялись файловой системой (нет распаковки Data в репо), но smoke 7.3 зафиксировал `PATCHES applied=30 failed=0`, `WORLD asteroids giant rules ok=8`, ошибок 0 (`7.3-giant-asteroids/audit.md`).
+- Строки: `mod/strings/en.rules` и `ru.rules` паритет ключей 223/223, расхождений нет (PowerShell regex key scan). Новых GlobalWar-ключей для giant doodads не требуется (используются vanilla `DescriptionKey` `Doodads/Asteroid*_XXL`).
+- `.gitignore` игнорирует `build/`, `.test-run/`, `*.log`, `*.tmp`, `*.bak`, `__pycache__/`, `*.pyc`, `globalwar.json` (`.gitignore:1-23`).
+- `AGENTS.md` = 53 строки (<=60), `Measure-Object -Line`.
+- install/prepare: чистят target перед копированием (сохраняют `globalwar.json`/`global-war.log` в install; prepare создаёт чистую копию), проверяют source до очистки, блокируют self-copy source==target.
+
+## Self-check
+
+Nested reviewer (`opencode-go/iceman-contributor-free`, session `ses_d37bd136effeVgV05F8JEJzV8H`) подтвердил выводы 1-5 по исходникам (roadmap:384, breakdown:132, Tech_Grid:47, scripts required-lists, build pdb/deps, report.Ok=30, strings 223/223, AGENTS 53). Расхождений нет; уточнение: runtime patch count 30, при этом `Limits.cs:147` — общий `report.Ok` для 2 `PatchOne` вызовов (счёт верный).

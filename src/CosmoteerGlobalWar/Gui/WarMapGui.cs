@@ -100,6 +100,15 @@ internal sealed class WarMapGui : DialogBase
     private string _selectedTitle = "";
     private MapHit _selected = MapHit.None;
     private MapHit _hover = MapHit.None;
+    // 030: hover hit-test is throttled (20 Hz or immediately on camera change) instead of every frame;
+    // the player-ship lookup is cached briefly (it scans all sim ships).
+    private long _hoverHitNextAtMs;
+    private float _hoverHitZoom = float.NaN;
+    private float _hoverHitCenterX = float.NaN;
+    private float _hoverHitCenterY = float.NaN;
+    private Ship? _playerShipCache;
+    private long _playerShipCacheMs;
+    private bool _playerShipScanned;
     private int _lastSeenVisibilityHash;
 
     private bool _dragging;
@@ -780,9 +789,18 @@ internal sealed class WarMapGui : DialogBase
 
             if (!_dragging && overMap)
             {
-                var local = new Vector2(mouse.X - mapRect.X, mouse.Y - mapRect.Y);
-                MapHit hit = MapHitTest.Hit(world, camera, new WorldVector2(local.X, local.Y));
-                _hover = hit;
+                // Long milliseconds, not float seconds: at OS uptime >= 12 days float ULP (0.125 s) swallowed the throttle.
+                long hoverNowMs = Environment.TickCount64;
+                bool cameraChanged = camera.Zoom != _hoverHitZoom || camera.CenterX != _hoverHitCenterX || camera.CenterY != _hoverHitCenterY;
+                if (cameraChanged || hoverNowMs >= _hoverHitNextAtMs)
+                {
+                    var local = new Vector2(mouse.X - mapRect.X, mouse.Y - mapRect.Y);
+                    _hover = MapHitTest.Hit(world, camera, new WorldVector2(local.X, local.Y));
+                    _hoverHitNextAtMs = hoverNowMs + 100;
+                    _hoverHitZoom = camera.Zoom;
+                    _hoverHitCenterX = camera.CenterX;
+                    _hoverHitCenterY = camera.CenterY;
+                }
             }
             else if (!_hover.IsNone)
             {
@@ -801,13 +819,33 @@ internal sealed class WarMapGui : DialogBase
         {
             return null;
         }
+        long nowMs = Environment.TickCount64;
+        if (_playerShipScanned && nowMs - _playerShipCacheMs < 150)
+        {
+            Ship? cached = _playerShipCache;
+            if (cached == null) return null; // negative cache: Observer/DevShow has no local ship
+            try
+            {
+                if (!cached.IsDisposed && cached.ExistsInSim(_game.Sim)) return cached;
+            }
+            catch
+            {
+                // fall through to a fresh scan
+            }
+        }
         foreach (Ship ship in _game.Sim.Ships)
         {
             if (ship.IsLocalPlayerShip)
             {
+                _playerShipCache = ship;
+                _playerShipCacheMs = nowMs;
+                _playerShipScanned = true;
                 return ship;
             }
         }
+        _playerShipCache = null;
+        _playerShipCacheMs = nowMs;
+        _playerShipScanned = true;
         return null;
     }
 

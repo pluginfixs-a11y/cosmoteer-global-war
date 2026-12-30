@@ -1654,13 +1654,15 @@ public class RadarTests
         Assert.True(RadarScanBudget.IsFallbackDue(longQuiet));
         Assert.False(RadarScanBudget.ShouldScanImmediate(longQuiet));
 
-        // Own, best, emitter, damage-invalidated and part-changed ships bypass the budget.
-        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(2, true, false, false, true, false, false, 0.6f)));
-        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(3, false, true, false, true, false, false, 0.6f)));
-        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(4, false, false, true, true, false, false, 0.6f)));
+        // Own, best, emitter, damage-invalidated and part-changed ships bypass the budget once their 2 s TTL elapsed.
+        Assert.Equal(2f, RadarScanBudget.PriorityTtlSeconds);
+        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(2, true, false, false, true, false, false, 2.1f)));
+        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(3, false, true, false, true, false, false, 2.1f)));
+        Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(4, false, false, true, true, false, false, 2.1f)));
         Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(5, false, false, false, true, true, false, 0.01f)));
         Assert.True(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(6, false, false, false, true, false, true, 0.01f)));
-        Assert.False(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(2, true, false, false, true, false, false, 0.3f)));
+        Assert.False(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(2, true, false, false, true, false, false, 0.6f)));
+        Assert.False(RadarScanBudget.ShouldScanImmediate(new RadarScanBudget.Request(3, false, true, false, true, false, false, 1.9f)));
 
         // Round-robin: 10 due ships, at most 4 scans per step, every ship refreshed within 3 steps.
         var seen = new HashSet<int>();

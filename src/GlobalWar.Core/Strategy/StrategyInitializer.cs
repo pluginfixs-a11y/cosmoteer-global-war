@@ -131,7 +131,8 @@ public static class StrategyInitializer
                     : i < LargeFleetsPerSide + MediumFleetsPerSide ? FleetKind.Medium
                     : FleetKind.Small;
                 StationRecord home = own[rng.NextInt(0, own.Count)];
-                WorldVector2 pos = ClampToDisk(home.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(2000f, 9000f)), maxR);
+                WorldVector2 rawFleetPos = ClampToDisk(home.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(2000f, 9000f)), maxR);
+                WorldVector2 pos = EnsureCoalitionFleetPosition(rawFleetPos, home.Position, world, maxR);
                 var fleet = new FleetRecord
                 {
                     Id = fleetId++,
@@ -172,6 +173,10 @@ public static class StrategyInitializer
         FleetRecord homeGuard = state.Fleets.First(f => f.FactionId == StrategyFactions.CoalitionA && f.Kind == FleetKind.Medium);
         StationRecord homeStationA = stationsByFaction[StrategyFactions.CoalitionA].OrderBy(s => s.Position.DistanceSquaredTo(world.HomeSpawn)).ThenBy(s => s.Id).First();
         WorldVector2 guardPos = ClampToDisk(world.HomeSpawn + WorldVector2.FromPolar(0.7f, 16000f), maxR);
+        if (!IsOpenFleetPosition(guardPos, world, maxR))
+        {
+            guardPos = FindOpenFleetPositionAround(world.HomeSpawn, world, maxR, 16000f, 60000f, 2000f);
+        }
         homeGuard.HomeStationId = homeStationA.Id;
         homeGuard.Position = guardPos;
         homeGuard.PatrolCenter = guardPos;
@@ -250,6 +255,10 @@ public static class StrategyInitializer
         // start inside the 30 km sun heat zone (HomeSpawn >= 41 km, convoy = +20 km outward).
         WorldVector2 homeRadial = world.HomeSpawn.Normalized();
         WorldVector2 convoyPos = ClampToDisk(world.HomeSpawn + homeRadial * 20000f, maxR);
+        if (!IsOpenFleetPosition(convoyPos, world, maxR))
+        {
+            convoyPos = FindOpenFleetPositionAround(world.HomeSpawn, world, maxR, 15000f, 60000f, 2500f);
+        }
         homeConvoy.FromStationId = nearHome[0].Id;
         homeConvoy.ToStationId = nearHome[^1].Id;
         homeConvoy.Position = convoyPos;
@@ -264,7 +273,13 @@ public static class StrategyInitializer
         for (int i = 0; i < PirateFleets && fieldOrder.Count > 0 && pirateBases.Count > 0; i++)
         {
             AsteroidFieldRecord field = world.AsteroidFields[fieldOrder[(i + PirateBases) % fieldOrder.Count]];
-            WorldVector2 pos = ClampToDisk(field.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(2000f, 4000f)), maxR);
+            // Pirates spawn inside their field on purpose, but never inside the giant-asteroid slot:
+            // giant center is within GiantMaxOffset of the field center, its spawn radius is 792 m,
+            // plus formation/blocking safety for fleet materialization.
+            float minDist = MathF.Max(2000f, AsteroidFieldLayout.GiantMaxOffset(field) + AsteroidFieldLayout.GiantSpawnRadiusMeters + 1600f);
+            float maxDist = MathF.Max(minDist + 500f, 4000f);
+            WorldVector2 rawPiratePos = ClampToDisk(field.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(minDist, maxDist)), maxR);
+            WorldVector2 pos = EnsurePirateFleetPosition(rawPiratePos, field, minDist, maxDist, world, maxR);
             var fleet = new FleetRecord
             {
                 Id = fleetId++,
@@ -441,6 +456,85 @@ public static class StrategyInitializer
             }
         }
         return true;
+    }
+
+    private const float FleetFieldGapMeters = 1500f;
+    private const float FleetBodyGapMeters = 1500f;
+
+    /// <summary>Open space for coalition fleets/convoys: sun-safe, inside the playable disk, clear of fields and bodies.</summary>
+    private static bool IsOpenFleetPosition(WorldVector2 pos, WorldModel world, float maxR)
+    {
+        if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y)) return false;
+        float len = pos.Length;
+        if (len < WorldGenerator.SunSafeRadiusMeters || len > maxR + 0.01f) return false;
+        for (int i = 0; i < world.CelestialBodies.Count; i++)
+        {
+            CelestialBody body = world.CelestialBodies[i];
+            if (body.Position.DistanceTo(pos) < body.RadiusMeters + FleetBodyGapMeters) return false;
+        }
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            AsteroidFieldRecord field = world.AsteroidFields[i];
+            if (field.Position.DistanceTo(pos) < field.RadiusMeters + FleetFieldGapMeters) return false;
+        }
+        return true;
+    }
+
+    private static WorldVector2 EnsureCoalitionFleetPosition(WorldVector2 preferred, WorldVector2 home, WorldModel world, float maxR)
+    {
+        if (IsOpenFleetPosition(preferred, world, maxR)) return preferred;
+        return FindOpenFleetPositionAround(home, world, maxR, 2000f, 9000f, 1000f);
+    }
+
+    /// <summary>Deterministic ring search (no rng draws) used only when the preferred start point is blocked.</summary>
+    private static WorldVector2 FindOpenFleetPositionAround(WorldVector2 center, WorldModel world, float maxR, float minDist, float maxDist, float stepDist)
+    {
+        for (float dist = minDist; dist <= maxDist + 0.01f; dist += stepDist)
+        {
+            for (int step = 0; step < 72; step++)
+            {
+                WorldVector2 candidate = ClampToDisk(center + WorldVector2.FromPolar(MathF.PI * 2f * step / 72f, dist), maxR);
+                if (IsOpenFleetPosition(candidate, world, maxR)) return candidate;
+            }
+        }
+        throw new InvalidOperationException("StrategyInitializer: no open fleet/convoy start position near " + center.X.ToString("0") + "," + center.Y.ToString("0"));
+    }
+
+    private static bool IsPirateFleetPosition(WorldVector2 pos, AsteroidFieldRecord field, float minDist, float maxDist, WorldModel world, float maxR)
+    {
+        if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y)) return false;
+        float len = pos.Length;
+        if (len < WorldGenerator.SunSafeRadiusMeters || len > maxR + 0.01f) return false;
+        float d = field.Position.DistanceTo(pos);
+        if (d < minDist - 0.01f || d > maxDist + 0.01f) return false;
+        // Never start inside another field (its own giant slot lives there) or a celestial body.
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            AsteroidFieldRecord other = world.AsteroidFields[i];
+            if (other.Id == field.Id) continue;
+            if (other.Position.DistanceTo(pos) < other.RadiusMeters + FleetFieldGapMeters) return false;
+        }
+        for (int i = 0; i < world.CelestialBodies.Count; i++)
+        {
+            CelestialBody body = world.CelestialBodies[i];
+            if (body.Position.DistanceTo(pos) < body.RadiusMeters + FleetBodyGapMeters) return false;
+        }
+        return true;
+    }
+
+    private static WorldVector2 EnsurePirateFleetPosition(WorldVector2 preferred, AsteroidFieldRecord field, float minDist, float maxDist, WorldModel world, float maxR)
+    {
+        if (IsPirateFleetPosition(preferred, field, minDist, maxDist, world, maxR)) return preferred;
+        float[] radii = { minDist, (minDist + maxDist) * 0.5f, maxDist };
+        for (int ri = 0; ri < radii.Length; ri++)
+        {
+            for (int step = 0; step < 72; step++)
+            {
+                WorldVector2 candidate = ClampToDisk(field.Position + WorldVector2.FromPolar(MathF.PI * 2f * step / 72f, radii[ri]), maxR);
+                if (IsPirateFleetPosition(candidate, field, minDist, maxDist, world, maxR)) return candidate;
+            }
+        }
+        throw new InvalidOperationException("StrategyInitializer: no pirate fleet position clear of the giant slot for field " + field.Id);
     }
 
     private static bool TrySampleBasePosition(SplitMix64 rng, AsteroidFieldRecord field, float maxR, List<StationRecord> existing, WorldModel world, out WorldVector2 result)

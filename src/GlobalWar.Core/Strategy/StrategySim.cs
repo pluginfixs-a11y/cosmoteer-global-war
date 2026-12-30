@@ -66,6 +66,10 @@ public static class StrategyConstants
     public const int MaxRealShipBudget = 200;
     public const int RealShipBudget = 200;
     public const int CriticalOverBudgetShips = MinRealShipBudget;
+    /// <summary>7.4: separate station LOD budget (never evicts fleet ships from RealShipBudget).</summary>
+    public const int StationSlotBudget = 16;
+    public const float StationMaterializeRadiusMeters = 30000f;
+    public const float StationDematerializeRadiusMeters = 35000f;
     public const int EventCapacity = 256;
     public const float LargeSpeed = 70f;
     public const float MediumSpeed = 90f;
@@ -888,8 +892,18 @@ public static class StrategySim
             {
                 continue;
             }
-            if (!stations.TryGetValue(fleet.TargetStationId, out StationRecord? station)
-                || station.DestroyedAtTick > 0
+            if (!stations.TryGetValue(fleet.TargetStationId, out StationRecord? station))
+            {
+                ResetOrder(fleet);
+                continue;
+            }
+            // 7.4: a materialized station is governed by its live ship (real siege is stage 7.5).
+            // The abstract siege/capture/destroy must not mutate the record under the live ship.
+            if (station.IsMaterialized)
+            {
+                continue;
+            }
+            if (station.DestroyedAtTick > 0
                 || station.FactionId == fleet.FactionId
                 || !WarSystem.IsHostile(state, fleet.FactionId, station.FactionId))
             {
@@ -934,7 +948,7 @@ public static class StrategySim
             {
                 if (station.Health <= 0f)
                 {
-                    DestroyStation(state, ctx.World, stations, station, fleet.FactionId, tick);
+                    DestroyStation(state, ctx.World, station, fleet.FactionId, tick);
                     ResetOrder(fleet);
                 }
             }
@@ -1042,11 +1056,26 @@ public static class StrategySim
         }
     }
 
-    private static void DestroyStation(StrategyState state, WorldModel world, Dictionary<int, StationRecord> stations, StationRecord station, int byFaction, long tick)
+    /// <summary>7.4: a live station ship was destroyed by damage; emit the same strategic transition
+    /// as the abstract path (idempotent for an already destroyed record). Stage 7.5 passes the attacker faction.</summary>
+    public static void MarkStationDestroyedByShip(StrategyState state, WorldModel world, StationRecord station, int byFaction, long tick)
+    {
+        if (state == null) throw new ArgumentNullException(nameof(state));
+        if (world == null) throw new ArgumentNullException(nameof(world));
+        if (station == null) throw new ArgumentNullException(nameof(station));
+        if (station.DestroyedAtTick > 0)
+        {
+            return;
+        }
+        DestroyStation(state, world, station, byFaction, tick);
+    }
+
+    private static void DestroyStation(StrategyState state, WorldModel world, StationRecord station, int byFaction, long tick)
     {
         int owner = station.FactionId;
         station.Health = 0f;
-        station.DestroyedAtTick = tick;
+        // DestroyedAtTick == 0 means alive (rebuild/radar/planner checks use > 0): never let tick 0 look alive.
+        station.DestroyedAtTick = tick > 0 ? tick : 1;
         string summary = "station-destroyed station=" + station.Id + " owner=" + owner + " by=" + byFaction + " tick=" + tick;
         AddEventAt(state, tick, StrategyEventKind.StationDestroyed, owner, byFaction, station.Position, summary);
         WarSystem.AddNewsAt(state, tick, WarNewsKind.StationDestroyed, owner, byFaction, station.Position, summary);

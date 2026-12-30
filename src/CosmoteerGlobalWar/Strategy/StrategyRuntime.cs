@@ -78,7 +78,10 @@ internal sealed class StrategyRuntime
         public FleetRecord? Fleet;
         public ConvoyRecord? Convoy;
         public bool IsLead;
+        public string? MaterializedUnitKey;
     }
+
+    private readonly List<string> _materializedKeys = new List<string>();
 
     private readonly Dictionary<int, Ship> _shipsByRecordId = new Dictionary<int, Ship>();
     private readonly Dictionary<int, LiveRecordBinding> _bindings = new Dictionary<int, LiveRecordBinding>();
@@ -86,6 +89,7 @@ internal sealed class StrategyRuntime
     private readonly List<WorldVector2> _anchors = new List<WorldVector2>();
     private readonly Dictionary<long, FailedMaterialization> _failedMaterializations = new Dictionary<long, FailedMaterialization>();
     private readonly RealBattleTracker _battles = new RealBattleTracker();
+    private readonly StationLodRuntime _stationLod = new StationLodRuntime();
     private readonly Dictionary<long, string> _commandTargets = new Dictionary<long, string>();
     private MaterializeJob? _matJob;
     private DematerializeJob? _dematJob;
@@ -128,12 +132,13 @@ internal sealed class StrategyRuntime
         {
             FlushJobs(_gameRef, state.Strategy);
         }
-        ResetRuntimeState();
+        ResetRuntimeState(state);
         RebuildCache(state);
     }
 
-    private void ResetRuntimeState()
+    private void ResetRuntimeState(GlobalWarSaveState? state = null)
     {
+        _stationLod.Reset(state);
         _shipsByRecordId.Clear();
         _bindings.Clear();
         _failedMaterializations.Clear();
@@ -167,7 +172,7 @@ internal sealed class StrategyRuntime
     public void OnGameStarting(GameRoot game, GlobalWarSaveState state, bool loaded)
     {
         _gameRef = game;
-        ResetRuntimeState();
+        ResetRuntimeState(state);
         // Events already present in a loaded state were logged before the save; only log new ones.
         if (state.Strategy != null)
         {
@@ -211,13 +216,19 @@ internal sealed class StrategyRuntime
             _blueprintsChecked = true;
             (int ok, int missing) = StrategyAdapter.VerifyBlueprints();
             ModEntry.Log("STRAT blueprints ok=" + ok.ToString(CultureInfo.InvariantCulture) + " missing=" + missing.ToString(CultureInfo.InvariantCulture));
+            (int stationOk, int stationMissing, bool stationAiOk) = StrategyAdapter.VerifyStationBlueprints();
+            ModEntry.Log("STRAT station blueprints ok=" + stationOk.ToString(CultureInfo.InvariantCulture)
+                + " missing=" + stationMissing.ToString(CultureInfo.InvariantCulture)
+                + " ai=" + (stationAiOk ? "1/1" : "0/1"));
         }
         // Adopt tagged ships whenever they are already present in the sim (load, world re-entry,
         // or runtime recreation without the loaded flag); AdoptExisting is idempotent via tags.
+        float maxR = state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction;
         if (loaded || SimHasStrategyTags(game))
         {
-            AdoptExisting(game, state.Strategy, state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction);
+            AdoptExisting(game, state.Strategy, maxR);
         }
+        _stationLod.OnStarting(game, state, maxR);
         RebuildCache(state);
     }
 
@@ -254,6 +265,7 @@ internal sealed class StrategyRuntime
             // until the clock catches up, so drop them (new game/load clears them there too).
             _failedMaterializations.Clear();
             _failedDematerializations.Clear();
+            _stationLod.ClearFailures();
         }
         double dt = Math.Min(Math.Max(0.0, now - _lastTickTime), 60.0);
         _lastTickTime = now;
@@ -262,7 +274,10 @@ internal sealed class StrategyRuntime
         // frame so planner/prune/retention and autopilot contacts see current fleet positions.
         // i5: LiveRevision only advances when a materialized record actually moved, so the
         // IntegrityHash cache stays valid while fleets sit still.
-        SyncLivePositions(state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction);
+        float liveMaxR = state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction;
+        SyncLivePositions(liveMaxR);
+        _stationLod.SyncLive(game, state, strategy, liveMaxR);
+        _stationLod.UpdateJobs(game, strategy, now);
         int ticks = 0;
         StrategyTickContext ctx = EnsureContext(state);
         while (_tickAccumulator >= 1.0 && ticks < 60)
@@ -355,6 +370,7 @@ internal sealed class StrategyRuntime
             // saved StateJson never keeps stale HP/crew/cargo from the moment of materialization.
             float maxR = state.World != null ? state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction : 0f;
             RefreshLiveSummaries(maxR);
+            _stationLod.RefreshSummaries(_gameRef?.Sim, maxR);
             serialized = GlobalWarStateCodec.Serialize(state);
         }
         catch (Exception ex)
@@ -389,6 +405,7 @@ internal sealed class StrategyRuntime
         PrepareBoostSnapshotsForSave(game);
         float maxR = state.World != null ? state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction : 0f;
         RefreshLiveSummaries(maxR);
+        _stationLod.RefreshSummaries(game?.Sim, maxR);
         var profile = state.Profile;
         var clone = new GlobalWarSaveState
         {
@@ -558,6 +575,10 @@ internal sealed class StrategyRuntime
                 + " convoys=" + strategy.Convoys.Count.ToString(CultureInfo.InvariantCulture)
                 + " events=" + strategy.Events.Count.ToString(CultureInfo.InvariantCulture));
         }
+        if (strategy.LastEventId <= _lastLoggedEventId)
+        {
+            return;
+        }
         for (int i = 0; i < strategy.Events.Count; i++)
         {
             StrategyEvent ev = strategy.Events[i];
@@ -685,6 +706,8 @@ internal sealed class StrategyRuntime
     {
         try
         {
+            // 7.4: station LOD is planned independently of fleets/convoys (runs even with zero fleets).
+            _stationLod.RunPass(game, state, strategy, _anchors, now);
             if (strategy.Fleets.Count == 0 && strategy.Convoys.Count == 0)
             {
                 return;
@@ -823,7 +846,8 @@ internal sealed class StrategyRuntime
         {
             return;
         }
-        var pendingSet = new HashSet<string>(strategy.PendingPairs, StringComparer.Ordinal);
+        var pendingKeys = _pendingKeyScratch;
+        BuildPendingKeySet(strategy, pendingKeys);
         double now = game.Sim.LogicalTime.Seconds;
         var nextTargets = new Dictionary<long, string>();
         for (int i = 0; i < strategy.Fleets.Count; i++)
@@ -875,7 +899,7 @@ internal sealed class StrategyRuntime
                 continue;
             }
             long key = MaterializationPlanner.Key(StrategyRecordKind.Fleet, fleet.Id);
-            bool inCombat = IsUnitInPending(pendingSet, "F", fleet.Id);
+            bool inCombat = pendingKeys.Contains(key);
             IssueMoveForPinnedUnit(game, fleet.Ships, key, RecordIdText(StrategyRecordKind.Fleet, fleet.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: true);
         }
         for (int i = 0; i < strategy.Convoys.Count; i++)
@@ -922,7 +946,7 @@ internal sealed class StrategyRuntime
                 continue;
             }
             long key = MaterializationPlanner.Key(StrategyRecordKind.Convoy, convoy.Id);
-            bool inCombat = IsUnitInPending(pendingSet, "C", convoy.Id);
+            bool inCombat = pendingKeys.Contains(key);
             IssueMoveForPinnedUnit(game, convoy.Ships, key, RecordIdText(StrategyRecordKind.Convoy, convoy.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: false);
         }
         _commandTargets.Clear();
@@ -1529,7 +1553,10 @@ internal sealed class StrategyRuntime
                 Record = rec,
                 Fleet = job.Fleet,
                 Convoy = job.Convoy,
-                IsLead = bound == 0
+                IsLead = bound == 0,
+                MaterializedUnitKey = job.Fleet != null
+                    ? RealBattleTracker.UnitKey(StrategyRecordKind.Fleet, job.Fleet.Id)
+                    : job.Convoy != null ? RealBattleTracker.UnitKey(StrategyRecordKind.Convoy, job.Convoy.Id) : null
             };
             rec.IsPinned = true;
             rec.Position = StrategyInitializer.ClampToDisk(new WorldVector2(ship.WorldCenter.X, ship.WorldCenter.Y), job.MaxR);
@@ -1578,6 +1605,7 @@ internal sealed class StrategyRuntime
     private void FlushJobs(GameRoot? game, StrategyState strategy)
     {
         if (game == null) return;
+        _stationLod.FlushJobs(game, strategy);
         int guard = 0;
         while (_dematJob != null && guard++ < 100000)
         {
@@ -1707,7 +1735,10 @@ internal sealed class StrategyRuntime
                 Record = rec,
                 Fleet = fleetRec,
                 Convoy = convoyRec,
-                IsLead = i == 0
+                IsLead = i == 0,
+                MaterializedUnitKey = fleetRec != null
+                    ? RealBattleTracker.UnitKey(StrategyRecordKind.Fleet, fleetRec.Id)
+                    : convoyRec != null ? RealBattleTracker.UnitKey(StrategyRecordKind.Convoy, convoyRec.Id) : null
             };
             if (i == 0)
             {
@@ -2078,7 +2109,10 @@ internal sealed class StrategyRuntime
                 Record = record,
                 Fleet = fleet,
                 Convoy = convoy,
-                IsLead = isLead
+                IsLead = isLead,
+                MaterializedUnitKey = fleet != null
+                    ? RealBattleTracker.UnitKey(StrategyRecordKind.Fleet, fleet.Id)
+                    : convoy != null ? RealBattleTracker.UnitKey(StrategyRecordKind.Convoy, convoy.Id) : null
             };
             if (isLead)
             {
@@ -2210,14 +2244,13 @@ internal sealed class StrategyRuntime
         List<RealBattleResolution> resolutions;
         if (_battles.ActiveCount > 0 || strategy.PendingPairs.Count > 0)
         {
-            var materializedKeys = new List<string>();
+            _materializedKeys.Clear();
             foreach (KeyValuePair<int, LiveRecordBinding> kv in _bindings)
             {
-                LiveRecordBinding b = kv.Value;
-                if (b.Fleet != null) materializedKeys.Add(RealBattleTracker.UnitKey(StrategyRecordKind.Fleet, b.Fleet.Id));
-                else if (b.Convoy != null) materializedKeys.Add(RealBattleTracker.UnitKey(StrategyRecordKind.Convoy, b.Convoy.Id));
+                string? unitKey = kv.Value.MaterializedUnitKey;
+                if (unitKey != null) _materializedKeys.Add(unitKey);
             }
-            resolutions = _battles.Sync(strategy, materializedKeys, strengthOf, factionOf);
+            resolutions = _battles.Sync(strategy, _materializedKeys, strengthOf, factionOf);
         }
         else
         {
@@ -2523,7 +2556,7 @@ internal sealed class StrategyRuntime
             List<ID<SimObjectSpawner>>? remove = null;
             foreach (ID<SimObjectSpawner> tag in ship.Tags)
             {
-                if (StrategyAdapter.TryParseTag(tag.ToString(), out _))
+                if (StrategyAdapter.TryParseTag(tag.ToString(), out _) || StrategyAdapter.TryParseStationTag(tag.ToString(), out _))
                 {
                     remove ??= new List<ID<SimObjectSpawner>>();
                     remove.Add(tag);
@@ -2604,15 +2637,14 @@ internal sealed class StrategyRuntime
 
     private void CollectBytesRecords(StrategyState strategy, ref long total, List<(long Key, int Id, float Dist, long Bytes, float Hp, bool Protected, bool Priority)> candidates)
     {
-        HashSet<string> pending = strategy.PendingPairs != null
-            ? new HashSet<string>(strategy.PendingPairs, StringComparer.Ordinal)
-            : new HashSet<string>(StringComparer.Ordinal);
+        var pending = new HashSet<long>();
+        BuildPendingKeySet(strategy, pending);
         for (int i = 0; i < strategy.Fleets.Count; i++)
         {
             FleetRecord fleet = strategy.Fleets[i];
             long key = MaterializationPlanner.Key(StrategyRecordKind.Fleet, fleet.Id);
             bool priority = fleet.FactionId == StrategyFactions.CoalitionA;
-            bool protectedRecord = StrategyRuntimeRules.IsProtectedFromPrune(StrategySim.IsPinned(fleet.Ships), IsUnitInPending(pending, "F", fleet.Id), priority);
+            bool protectedRecord = StrategyRuntimeRules.IsProtectedFromPrune(StrategySim.IsPinned(fleet.Ships), pending.Contains(MaterializationPlanner.Key(fleet)), priority);
             AddShipsBytes(fleet.Ships, key, fleet.Id, fleet.Position, protectedRecord, priority, ref total, candidates);
         }
         for (int i = 0; i < strategy.Convoys.Count; i++)
@@ -2620,7 +2652,7 @@ internal sealed class StrategyRuntime
             ConvoyRecord convoy = strategy.Convoys[i];
             long key = MaterializationPlanner.Key(StrategyRecordKind.Convoy, convoy.Id);
             bool priority = convoy.FactionId == StrategyFactions.CoalitionA;
-            bool protectedRecord = StrategyRuntimeRules.IsProtectedFromPrune(StrategySim.IsPinned(convoy.Ships), IsUnitInPending(pending, "C", convoy.Id), priority);
+            bool protectedRecord = StrategyRuntimeRules.IsProtectedFromPrune(StrategySim.IsPinned(convoy.Ships), pending.Contains(MaterializationPlanner.Key(convoy)), priority);
             AddShipsBytes(convoy.Ships, key, convoy.Id, convoy.Position, protectedRecord, priority, ref total, candidates);
         }
     }
@@ -2672,22 +2704,35 @@ internal sealed class StrategyRuntime
         }
     }
 
-    private static bool IsUnitInPending(HashSet<string> pending, string prefix, int id)
+    private readonly HashSet<long> _pendingKeyScratch = new HashSet<long>();
+
+    /// <summary>Parses PendingPairs ("F12:C34") into long unit keys without per-pair Substring allocations.</summary>
+    private static void BuildPendingKeySet(StrategyState strategy, HashSet<long> keys)
     {
-        if (pending.Count == 0) return false;
-        string unitKey = prefix + id.ToString(CultureInfo.InvariantCulture);
-        foreach (string pair in pending)
+        keys.Clear();
+        if (strategy.PendingPairs == null) return;
+        for (int i = 0; i < strategy.PendingPairs.Count; i++)
         {
+            string pair = strategy.PendingPairs[i];
             if (string.IsNullOrEmpty(pair)) continue;
             int colon = pair.IndexOf(':');
             if (colon <= 1 || colon >= pair.Length - 1) continue;
-            if (string.Equals(pair.Substring(0, colon), unitKey, StringComparison.Ordinal)
-                || string.Equals(pair.Substring(colon + 1), unitKey, StringComparison.Ordinal))
-            {
-                return true;
-            }
+            if (TryParseUnitKeyLong(pair.AsSpan(0, colon), out long keyA)) keys.Add(keyA);
+            if (TryParseUnitKeyLong(pair.AsSpan(colon + 1), out long keyB)) keys.Add(keyB);
         }
-        return false;
+    }
+
+    private static bool TryParseUnitKeyLong(ReadOnlySpan<char> text, out long key)
+    {
+        key = 0;
+        if (text.Length < 2) return false;
+        StrategyRecordKind kind;
+        if (text[0] == 'F') kind = StrategyRecordKind.Fleet;
+        else if (text[0] == 'C') kind = StrategyRecordKind.Convoy;
+        else return false;
+        if (!int.TryParse(text.Slice(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id <= 0) return false;
+        key = MaterializationPlanner.Key(kind, id);
+        return true;
     }
 
     private void AddShipsBytes(List<ShipRecord> ships, long key, int id, WorldVector2 pos, bool protectedRecord, bool priorityRecord, ref long total, List<(long Key, int Id, float Dist, long Bytes, float Hp, bool Protected, bool Priority)> candidates)

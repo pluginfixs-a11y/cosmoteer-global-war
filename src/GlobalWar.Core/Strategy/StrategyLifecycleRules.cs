@@ -42,6 +42,7 @@ public static class StrategyLifecycleRules
     {
         if (string.IsNullOrEmpty(reason)) return false;
         return reason.StartsWith("blueprint missing", StringComparison.Ordinal)
+            || reason.StartsWith("ai missing", StringComparison.Ordinal)
             || reason.StartsWith("LoadFullShip returned null", StringComparison.Ordinal)
             || reason.StartsWith("decode returned null", StringComparison.Ordinal)
             || reason.StartsWith("decode failed", StringComparison.Ordinal)

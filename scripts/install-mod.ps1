@@ -19,7 +19,7 @@ if (-not (Test-Path -LiteralPath $SaveRoot)) { throw "Save root not found: $Save
 
 # Validate the source payload BEFORE touching the target profile. Every future top-level mod asset
 # (e.g. 7.3 doodads/) is copied automatically below; only dev artifacts are skipped.
-$required = @('mod.rules', 'GlobalWar.dll', 'A_GlobalWarCore.dll', 'ships', 'strings')
+$required = @('mod.rules', 'GlobalWar.dll', 'A_GlobalWarCore.dll', 'ships', 'strings', 'doodads')
 foreach ($name in $required) {
     $src = Join-Path $ModSource $name
     if (-not (Test-Path -LiteralPath $src)) { throw "Missing build file/folder: $src (run scripts\build.ps1 first)" }

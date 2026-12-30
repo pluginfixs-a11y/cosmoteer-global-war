@@ -64,6 +64,9 @@ public sealed class RealBattleTracker
     /// whose pair left PendingPairs (or a side was dematerialized). Closing with losses or damage
     /// produces a resolution; a clean separation (no losses, no damage) is simply dropped.
     /// </summary>
+    private readonly HashSet<string> _materializedScratch = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> _pendingScratch = new HashSet<string>(StringComparer.Ordinal);
+
     public List<RealBattleResolution> Sync(
         StrategyState state,
         IReadOnlyCollection<string> materializedUnitKeys,
@@ -74,8 +77,19 @@ public sealed class RealBattleTracker
         if (materializedUnitKeys == null) throw new ArgumentNullException(nameof(materializedUnitKeys));
         if (strengthOf == null) throw new ArgumentNullException(nameof(strengthOf));
         if (factionOf == null) throw new ArgumentNullException(nameof(factionOf));
-        var materialized = new HashSet<string>(materializedUnitKeys, StringComparer.Ordinal);
-        var pending = new HashSet<string>(state.PendingPairs, StringComparer.Ordinal);
+        HashSet<string> materialized = _materializedScratch;
+        materialized.Clear();
+        foreach (string unitKey in materializedUnitKeys)
+        {
+            materialized.Add(unitKey);
+        }
+        HashSet<string> pending = _pendingScratch;
+        pending.Clear();
+        for (int i = 0; i < state.PendingPairs.Count; i++)
+        {
+            string pair = state.PendingPairs[i];
+            if (pair != null) pending.Add(pair);
+        }
         var result = new List<RealBattleResolution>();
 
         // Close battles whose pair is gone or a side is no longer materialized.
