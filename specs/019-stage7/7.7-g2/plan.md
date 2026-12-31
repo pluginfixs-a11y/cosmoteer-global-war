@@ -41,20 +41,20 @@
 
 ## Шаги
 
-- [ ] 0. Багхант: собрать 12 отчётов, `reports/INDEX.md`, сверить каждую находку с исходником, починить blocker/major + дешёвые minor/quickwin (отдельные правки/тесты), отложенные — в `specs/019-stage7/bughunt-7.6-tests/audit.md`.
-- [ ] 1. `PerfMetrics` + `Stage77Tests` (метрики) + `WorldPerfProbe` (End/Cancel-лог/перцентили/battle/long/пауза/suspend/один зонд).
-- [ ] 2. `StrategyRuntime`: battle-зонд старт/End (SyncRegistry/ApplyRealBattleResolutions), полный `Update` ms + окно avg/p99 в `STRAT tick`; `RadarRuntime.FlushPerf`.
-- [ ] 3. Core: `MaxPendingPairs`/`MaxPendingShips` в `TickContacts`, planner pending без overBudget-отказа; `Stage77Tests` (анти-deadlock 2+ пары budget=100, лимиты); проверить SimHarness хэш.
-- [ ] 4. `G2Scenario` + `StrategyRuntime.ResetForScenario` + `StationLod` reset + проводка в `GlobalWarModeManager` (загрузка `gw-scene.json` на старт/новую игру, тик в Update; без файла — тишина; `ForceSpawnsNear`, валидные домашние станции, `ValidateState`, `SCENE` логи, `SCENE done` с зондами/StateJson/StateBytes).
-- [ ] 5. `build.ps1`; быстрые SimHarness (`--quick`, `--stage7-loop`, `--observer-zones`), `--records 1000`, 50 ч `D:\Temp\gw_sim_50h_77.json`; зафиксировать хэши/инварианты (ожидание: 50 ч `39921e73e217bc60`, если лимиты не достигаются).
-- [ ] 6. Замеры `.test-run` (3 повтора × 7 сцен): `normal`, `heavy`, `stasis100`, `battle15`, `battle25`, `battle50`, `observer`; логи `D:\Temp\gw77_<scene>_r<k>.log`; сводка скриптом (худший повтор, проверка `stateJsonChars`/protected bytes); при провале `battle50` — вопрос владельцу и лестница Q143 с перемером.
-- [ ] 7. `Tech_Perf.md` (таблица/методика/лестница/бюджет/запуск), `Tech_Mode.md`/`Tech_Sim.md` (v5/30 патчей/ms/лимиты), `breakdown.md` §7.7, `AGENTS.md`, `7.7-g2/audit.md`; `bughunt-7.6-tests/{INDEX,audit}.md`.
-- [ ] 8. Ворота: Goldfish плана (2 линзы; этот файл), `reviewer` кода (`hy4-flash`), Goldfish drift-check (`hy4-flash`), финальный смоук без `gw-scene.json`, `install-mod.ps1`, коммит/push. Сценарный хук остаётся в DLL до 7.8 (тихий без `gw-scene.json`), battle-зонд штатный.
+- [x] 0. Багхант: собрать 12 отчётов, `reports/INDEX.md`, сверить каждую находку с исходником, починить blocker/major + дешёвые minor/quickwin (отдельные правки/тесты), отложенные — в `specs/019-stage7/bughunt-7.6-tests/audit.md`.
+- [x] 1. `PerfMetrics` + `Stage77Tests` (метрики) + `WorldPerfProbe` (End/Cancel-лог/перцентили/battle/long/пауза/suspend/один зонд).
+- [x] 2. `StrategyRuntime`: battle-зонд старт/End (SyncRegistry/ApplyRealBattleResolutions), полный `Update` ms + окно avg/p99 в `STRAT tick`; `RadarRuntime.FlushPerf`.
+- [x] 3. Core: `MaxPendingPairs`/`MaxPendingShips` в `TickContacts`, planner pending без overBudget-отказа; `Stage77Tests` (анти-deadlock 2+ пары budget=100, лимиты); проверить SimHarness хэш.
+- [x] 4. `G2Scenario` + `StrategyRuntime.ResetForScenario` + `StationLod` reset + проводка в `GlobalWarModeManager` (загрузка `gw-scene.json` на старт/новую игру, тик в Update; без файла — тишина; `ForceSpawnsNear`, валидные домашние станции, `ValidateState`, `SCENE` логи, `SCENE done` с зондами/StateJson/StateBytes).
+- [x] 5. `build.ps1`; быстрые SimHarness (`--quick`, `--stage7-loop`, `--observer-zones`), `--records 1000`, 50 ч `D:\Temp\gw_sim_50h_77fix2.json`; зафиксировать хэши/инварианты (50 ч `39921e73e217bc60` не изменился).
+- [x] 6. Замеры `.test-run` (3 повтора × 7 сцен): `normal`, `heavy`, `stasis100`, `battle15`, `battle25`, `battle50`, `observer`; логи `D:\Temp\gw77_<scene>.log` (последний прогон — `gw77_all3.log`, канонический сейв); сводка скриптом (худший повтор, проверка `stateJsonChars`/protected bytes); `battle50`/`observer`/`heavy` дали `fpsMin<30` — **G2 открыт до решения владельца** (`Tech_Perf.md` §7.5).
+- [x] 7. `Tech_Perf.md` (таблица/методика/лестница/бюджет/запуск), `Tech_Mode.md`/`Tech_Sim.md` (v5/30 патчей/ms/лимиты), `breakdown.md` §7.7, `AGENTS.md`, `7.7-g2/audit.md`; `bughunt-7.6-tests/{INDEX,audit}.md`.
+- [x] 8. Ворота: Goldfish плана (2 линзы; этот файл), `reviewer` кода (`hy4-flash`), Goldfish drift-check (`hy4-flash`), финальный смоук без `gw-scene.json`, `install-mod.ps1`, коммит/push. Сценарный хук остаётся в DLL до 7.8 (тихий без `gw-scene.json`), battle-зонд штатный.
 
 ## Проверки
 - xUnit (`Stage77Tests` + весь набор), `build.ps1` зелёный (3 гейта SimHarness).
 - SimHarness 50 ч / `--records 1000` / `--stage7-loop`: `DETERMINISM ok`, `invariants=0`; объяснить любое изменение 50 ч хэша от `39921e73e217bc60`.
-- Игровые логи: `SCENE start/ready/done` по каждой сцене, `validate errors=0`, `WORLD perf label=battle ... fpsP5=... end=resolved`, `STRAT tick ... ms= msAvg= msP99=`, `RADAR scene ms avg=... p99=... max=... n=...`, `observer`: `STRAT pending break` + `STRAT dematerialize` + `STRAT realbattle`, `stateJsonChars` в пределах лимита; исключений нет.
+- Игровые логи: `SCENE start/ready/done` по каждой сцене, `validate errors=0`, `WORLD perf label=battle ... fpsP5=... end=resolved`, `STRAT tick ... ms= msAvg= msP99=`, `RADAR scene ms avg=... p99=... max=... n=...`, `observer`: `STRAT pending break` + `STRAT dematerialize` + `BattleResolved`/`SCENE observer autobattle=1`, `stateJsonChars` в пределах лимита; исключений нет.
 - Смоук без `gw-scene.json`: строк `SCENE` нет, `PATCHES applied=30 failed=0`, в DLL 0 строк `DEV77`.
 
 ## Риски / открытые вопросы

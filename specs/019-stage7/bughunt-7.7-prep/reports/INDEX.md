@@ -1,5 +1,7 @@
 # Багхант 7.7-prep: индекс находок (6 агентов, база `5fa9a8f` + рабочее дерево)
 
+Примечание: 720 с / 800 с в строках 02-B2/06-DOC-01/06-DOC-03 — промежуточная сборка; в финальной сборке 1200 с / 1300 с (после замера G2, см. `specs/019-stage7/7.7-g2/audit.md`).
+
 Агенты: `opencode-go/iceman-contributor-free` (read-only, вложенный reviewer не запускался — самопроверка по исходнику). Отчёты: `reports/iceman-01..06-*.md`. Всего 34 находки: 0 blocker, **10 major**, 17 minor, 6 quickwin, 1 nit. Статусы: 34 fixed / 0 deferred / 0 false (проверка и починка `hy4-flash`, см. `../fix-report.md`; 06-DOC-05: вторая часть ссылки на `bughunt-7.6-tests/audit.md` ложная, реальная ошибка в `Tech_Sim.md` починена).
 
 | ID | Severity | Место | Суть | Статус |

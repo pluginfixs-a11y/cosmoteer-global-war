@@ -8,3 +8,5 @@
 
 Не проверено: игровые замеры G2 и тесты/сборка не запускались (задача code-only; `build.ps1`/`dotnet test` пишут в рабочее дерево). В тестах нет стенда с игровым `SimRoot` для `WorldPerfProbe` (пауза/таймаут/End/minFrames), `CommandPinnedShips` (`_commandProgress`/`_commandCursor`/boost tail), `ResetForScenario`/`G2Scenario.SetupScene`, `CommitDematerializeJob`; покрыты Core-часть (`Stage77Tests`: метрики, pending-капы, дедуп, анти-deadlock, fail-closed) и BoostMath-политика.
 Прочитано: все перечисленные изменённые/новые файлы, diffs к `5fa9a8f`, `PerfMetrics.cs`, `Stage77Tests.cs`, `StrategyAdapter.CaptureSummary`, `SimShipsManager.Remove` (декломпил), `GlobalWarState.ValidateStrategy`, `Tech_Perf.md`/`Tech_Sim.md`/`Tech_Mode.md`/`Tech_Combat.md`, `7.7-g2/requirements.md`, `plan.md`, `fix-report.md`, `bughunt-7.6-tests/audit.md`, тестовые diff'ы.
+
+Примечание: упоминания 720 с / 800 с относятся к промежуточной сборке; в финальной сборке после замера G2 - 1200 с / 1300 с (goldfish-drift.md, Tech_Perf.md §7.4-7.5).
