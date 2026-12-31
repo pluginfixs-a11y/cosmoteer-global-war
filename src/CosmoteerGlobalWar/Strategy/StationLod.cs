@@ -175,6 +175,7 @@ internal sealed class StationLodRuntime
                 if (wreckRecord != null && wreckRecord.DestroyedAtTick <= 0)
                 {
                     MarkStationDestroyedSafe(strategy, world, wreckRecord, stationId, "adopt junk", ship);
+                    OnRecordMutated?.Invoke();
                 }
                 StripStationTags(ship);
                 continue;
@@ -190,6 +191,7 @@ internal sealed class StationLodRuntime
                 if (record != null && record.DestroyedAtTick <= 0 && record.Health <= 0f)
                 {
                     MarkStationDestroyedSafe(strategy, world, record, stationId, "adopt dead", ship);
+                    OnRecordMutated?.Invoke();
                 }
                 cleanup.Add(ship);
                 continue;
@@ -244,6 +246,15 @@ internal sealed class StationLodRuntime
             if (!ship.ExistsInSim(game.Sim)) continue;
             try
             {
+                try
+                {
+                    double cleanupNow = game.Sim.LogicalTime.Seconds;
+                    BoostManager.PrepareForSnapshot(ship, cleanupNow);
+                }
+                catch (Exception boostEx)
+                {
+                    ModEntry.LogOnce("STRAT station adopt cleanup boost error: " + boostEx.GetType().Name + ": " + boostEx.Message);
+                }
                 game.Sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
                 stale++;
             }
@@ -279,6 +290,7 @@ internal sealed class StationLodRuntime
                 if (record.DestroyedAtTick <= 0)
                 {
                     MarkStationDestroyedSafe(strategy, state.World, record, id, "despawn", ship);
+                    OnRecordMutated?.Invoke();
                 }
                 Unbind(id, removeShip: true, game.Sim);
                 ModEntry.LogOnce("STRAT station despawn record=S" + id.ToString(CultureInfo.InvariantCulture) + " reason=destroyed");
@@ -289,9 +301,11 @@ internal sealed class StationLodRuntime
             {
                 alive = ship != null && !ship.IsDisposed && ship.ExistsInSim(game.Sim) && !SafeIsJunk(ship);
             }
-            catch
+            catch (Exception aliveEx)
             {
-                alive = false;
+                // 7.5.1: a transient sim query failure must never be treated as station death.
+                ModEntry.LogOnce("STRAT station alive check error record=S" + id.ToString(CultureInfo.InvariantCulture) + ": " + aliveEx.GetType().Name + ": " + aliveEx.Message);
+                continue;
             }
             if (!alive)
             {
@@ -305,6 +319,7 @@ internal sealed class StationLodRuntime
                 // Mark before unbind: even if event/territory bookkeeping throws, the helper fail-closes the record
                 // (Health=0, DestroyedAtTick>=1) so the planner cannot spawn a duplicate station next to the wreck.
                 MarkStationDestroyedSafe(strategy, state.World, record, id, "destroyed", ship);
+                OnRecordMutated?.Invoke();
                 Unbind(id, removeShip: false, game.Sim);
                 ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
                 continue;
@@ -326,6 +341,7 @@ internal sealed class StationLodRuntime
                     // does not heal the live ship to full; the ship-wins branch then pulls real health.
                     record.Health = 1f;
                     binding.LastHealth = record.Health;
+                    OnRecordMutated?.Invoke();
                 }
                 if (MathF.Abs(record.Health - binding.LastHealth) > HealthSyncEpsilon)
                 {
@@ -347,6 +363,7 @@ internal sealed class StationLodRuntime
                 if (record.Health <= 0f)
                 {
                     MarkStationDestroyedSafe(strategy, state.World, record, id, "zero health", ship);
+                    OnRecordMutated?.Invoke();
                     Unbind(id, removeShip: true, game.Sim);
                     ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
                 }
@@ -410,6 +427,17 @@ internal sealed class StationLodRuntime
             var busyIds = new List<int>(2);
             if (_matJob != null) busyIds.Add(_matJob.Id);
             if (_dematJob != null) busyIds.Add(_dematJob.Id);
+            // 7.5.1: a station in a pending real battle is busy for the planner too; otherwise the
+            // planner evicts it while RunPass skips its demat and a new candidate overflows the budget.
+            for (int i = 0; i < strategy.Stations.Count; i++)
+            {
+                StationRecord pendingStation = strategy.Stations[i];
+                if (pendingStation != null
+                    && FleetCommandRules.IsUnitInPendingPair(strategy, StrategyUnitKey.Text(StrategyRecordKind.Station, pendingStation.Id)))
+                {
+                    busyIds.Add(pendingStation.Id);
+                }
+            }
             StationMaterializationPlan plan = StationMaterializationPlanner.Plan(strategy.Stations, anchors, busyIds);
             for (int i = 0; i < plan.ToDematerialize.Count; i++)
             {
@@ -744,15 +772,17 @@ internal sealed class StationLodRuntime
         }
         StationRecord record = binding.Record;
         Ship ship = binding.Ship;
-        double now = game.Sim != null ? game.Sim.LogicalTime.Seconds : 0.0;
+        double now = 0.0;
         try
         {
+            now = game.Sim != null ? game.Sim.LogicalTime.Seconds : 0.0;
             float hp = StrategyAdapter.CaptureStationHealth(ship);
             if (float.IsFinite(hp) && hp > 0f && record.Health != hp)
             {
                 record.Health = hp;
                 OnRecordMutated?.Invoke();
             }
+            try { BoostManager.PrepareForSnapshot(ship, now); } catch (Exception boostEx) { ModEntry.LogOnce("STRAT station demat boost error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + boostEx.GetType().Name + ": " + boostEx.Message); }
             game.Sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
             Unbind(stationId, removeShip: false, game.Sim);
             record.IsMaterialized = false;
@@ -788,7 +818,11 @@ internal sealed class StationLodRuntime
                 ModEntry.LogOnce("STRAT station demat removed record=S" + stationId.ToString(CultureInfo.InvariantCulture) + " " + ex.GetType().Name + ": " + ex.Message);
             }
         }
-        _dematJob = null;
+        finally
+        {
+            // 7.5.1: always clear the one-shot job so a failed demat retries after backoff instead of sticking.
+            _dematJob = null;
+        }
     }
 
     private void Unbind(int stationId, bool removeShip, SimRoot? sim)
@@ -802,6 +836,15 @@ internal sealed class StationLodRuntime
                     Ship ship = binding.Ship;
                     if (sim != null && ship != null && ship.ExistsInSim(sim))
                     {
+                        try
+                        {
+                            double now = sim.LogicalTime.Seconds;
+                            BoostManager.PrepareForSnapshot(ship, now);
+                        }
+                        catch (Exception boostEx)
+                        {
+                            ModEntry.LogOnce("STRAT station unbind boost error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + boostEx.GetType().Name + ": " + boostEx.Message);
+                        }
                         sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
                     }
                 }
@@ -962,6 +1005,8 @@ internal sealed class StationLodRuntime
         {
             record.DestroyedAtTick = strategy.Tick > 0 ? strategy.Tick : 1;
         }
+        // 7.5.1: fail-closed destruction must not leave an orphan S<id> pending pair behind.
+        try { StrategySim.RemovePendingPairsForStation(strategy, stationId); } catch { }
     }
 
     private static StationRecord? FindStation(StrategyState strategy, int stationId)

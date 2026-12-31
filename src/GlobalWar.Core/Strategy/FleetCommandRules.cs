@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using GlobalWar.Core.War;
 using GlobalWar.Core.World;
 
@@ -40,6 +41,46 @@ public static class FleetCommandRules
         for (int i = 0; i < state.PendingPairs.Count; i++)
         {
             if (string.Equals(state.PendingPairs[i], expected, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 7.5: true when <paramref name="unitKey"/> participates in any pending pair other than the
+    /// pair with <paramref name="otherUnitKey"/>. Used to keep a fleet already fighting a real battle
+    /// from simultaneously opening/capturing a station pair.
+    /// </summary>
+    public static bool HasOtherPendingPair(StrategyState state, string? unitKey, string? otherUnitKey)
+    {
+        if (state?.PendingPairs == null || string.IsNullOrEmpty(unitKey))
+        {
+            return false;
+        }
+        return HasOtherPendingPair(state.PendingPairs, unitKey!, otherUnitKey);
+    }
+
+    public static bool HasOtherPendingPair(IEnumerable<string>? pairs, string? unitKey, string? otherUnitKey)
+    {
+        if (pairs == null || string.IsNullOrEmpty(unitKey))
+        {
+            return false;
+        }
+        string excluded = string.IsNullOrEmpty(otherUnitKey) ? "" : CanonicalPair(unitKey!, otherUnitKey!);
+        foreach (string? raw in pairs)
+        {
+            string pair = raw ?? "";
+            if (pair.Length == 0)
+            {
+                continue;
+            }
+            if (excluded.Length > 0 && string.Equals(pair, excluded, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if (PairContains(pair, unitKey!))
             {
                 return true;
             }

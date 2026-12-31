@@ -101,6 +101,7 @@ public sealed class RealBattleTracker
             }
         }
         toClose.Sort(StringComparer.Ordinal);
+        var capturedStations = new HashSet<int>();
         for (int i = 0; i < toClose.Count; i++)
         {
             string pairKey = toClose[i];
@@ -112,10 +113,24 @@ public sealed class RealBattleTracker
             float sB = strengthOf(keyB);
             int factionNowA = factionOf(keyA);
             int factionNowB = factionOf(keyB);
-            // 7.5: a materialized station captured through the real siege changes owner and resets health
-            // to 1 before Sync runs; the owner change is the battle outcome (the capturing fleet won).
-            bool stationCaptured = (b.KindA == StrategyRecordKind.Station && factionNowA != b.FactionA)
-                || (b.KindB == StrategyRecordKind.Station && factionNowB != b.FactionB);
+            // 7.5: a materialized station captured through the real siege changes owner to the attacking
+            // fleet's faction and resets health to 1 before Sync runs. Only that owner change is a
+            // "captured" outcome for this pair: a third-party capture or a capitulation conversion to
+            // pirates is not a victory of one of the original sides. A station captured once resolves
+            // only its first canonical pair; sibling battles with the same station close without a
+            // second RealBattleResolved/cooldown/territory.
+            bool stationSideA = b.KindA == StrategyRecordKind.Station;
+            bool stationSideB = b.KindB == StrategyRecordKind.Station;
+            int stationId = stationSideA ? b.IdA : stationSideB ? b.IdB : 0;
+            int stationNewFaction = -1;
+            if (stationSideA && factionNowA != b.FactionA) stationNewFaction = factionNowA;
+            else if (stationSideB && factionNowB != b.FactionB) stationNewFaction = factionNowB;
+            int otherFaction = stationSideA ? b.FactionB : b.FactionA;
+            bool stationCaptured = stationNewFaction >= 0 && stationNewFaction == otherFaction;
+            if (stationCaptured && !capturedStations.Add(stationId))
+            {
+                continue; // sibling battle of an already resolved capture: close silently
+            }
             bool damaged = stationCaptured
                 || sA < b.StartStrengthA - StrategyRuntimeRules.PendingPairDamageEpsilon
                 || sB < b.StartStrengthB - StrategyRuntimeRules.PendingPairDamageEpsilon;
@@ -127,7 +142,7 @@ public sealed class RealBattleTracker
             string reason;
             if (stationCaptured)
             {
-                winner = b.KindA == StrategyRecordKind.Station && factionNowA != b.FactionA ? factionNowA : factionNowB;
+                winner = stationNewFaction;
                 reason = "captured";
             }
             else

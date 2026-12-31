@@ -515,6 +515,9 @@ internal static class StrategyAdapter
                 return null;
             }
             ship.WorldCenter = spawnPos;
+            // 7.5.1: a legacy snapshot may still contain a confirmed AttackCommand (and its target
+            // graph); sanitize it after the spawn position is known so the fallback Move goes to spawnPos.
+            try { ClearAttackTargetForSnapshot(ship); } catch (Exception ex) { ModEntry.LogOnce("STRAT fleet snapshot command sanitize error record=" + record.Id + ": " + ex.GetType().Name + ": " + ex.Message); }
             ship.Tags ??= new HashSet<ID<SimObjectSpawner>>();
             ship.Tags.Add(new ID<SimObjectSpawner>(TagFor(record.Id)));
             game.Sim.Ships.Add(ship, giveDefaultCommand: false, reseedShipRand: false);

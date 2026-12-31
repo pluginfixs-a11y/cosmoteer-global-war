@@ -717,7 +717,8 @@ internal sealed class StrategyRuntime
                 return;
             }
             float maxR = state.World!.RadiusMeters * StrategyInitializer.MaxPositionFraction;
-            HashSet<long> pendingKeys = CollectPendingKeys(strategy);
+            HashSet<long> pendingKeys = _runPassPendingScratch;
+            BuildPendingKeySet(strategy, pendingKeys);
             var records = new List<PlannerRecord>(strategy.Fleets.Count + strategy.Convoys.Count);
             var pinned = new HashSet<long>();
             for (int i = 0; i < strategy.Fleets.Count; i++)
@@ -898,12 +899,24 @@ internal sealed class StrategyRuntime
                 target = fleet.PatrolCenter;
                 mode = "patrol";
             }
-            if (!target.HasValue)
-            {
-                continue;
-            }
             long key = MaterializationPlanner.Key(StrategyRecordKind.Fleet, fleet.Id);
             bool inCombat = pendingKeys.Contains(key);
+            if (!target.HasValue)
+            {
+                if (inCombat)
+                {
+                    // 7.5.1: a fleet in a real battle must still get commands toward the live pair target
+                    // even when its strategic target vanished (destroyed station etc.).
+                    target = fleet.Position;
+                    mode = fleet.State == FleetState.Attack ? "attack" : fleet.State == FleetState.Retreat ? "retreat" : "move";
+                }
+                else
+                {
+                    // No strategic target: still run the Q113 AI-boost guard before skipping commands.
+                    CancelAiBoostWithoutTarget(game, fleet.Ships, now);
+                    continue;
+                }
+            }
             int preferredStationId = fleet.State == FleetState.Attack ? fleet.TargetStationId : 0;
             IssueMoveForPinnedUnit(game, strategy, fleet.Ships, key, RecordIdText(StrategyRecordKind.Fleet, fleet.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: true, preferredStationId);
         }
@@ -946,18 +959,39 @@ internal sealed class StrategyRuntime
                     mode = "mine-home";
                 }
             }
-            if (!target.HasValue)
-            {
-                continue;
-            }
             long key = MaterializationPlanner.Key(StrategyRecordKind.Convoy, convoy.Id);
             bool inCombat = pendingKeys.Contains(key);
+            if (!target.HasValue)
+            {
+                CancelAiBoostWithoutTarget(game, convoy.Ships, now);
+                continue;
+            }
             IssueMoveForPinnedUnit(game, strategy, convoy.Ships, key, RecordIdText(StrategyRecordKind.Convoy, convoy.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: false, preferredStationId: 0);
         }
         _commandTargets.Clear();
         foreach (KeyValuePair<long, string> kv in nextTargets)
         {
             _commandTargets[kv.Key] = kv.Value;
+        }
+    }
+
+    /// <summary>7.5.1: a pinned unit without a valid strategic target never gets a Move/Attack command,
+    /// but an active AI boost still must be cancelled (Q113: boost is only for retreat/move).</summary>
+    private void CancelAiBoostWithoutTarget(GameRoot game, List<ShipRecord> ships, double now)
+    {
+        if (ships == null || game.Sim == null) return;
+        for (int s = 0; s < ships.Count; s++)
+        {
+            if (!_shipsByRecordId.TryGetValue(ships[s].Id, out Ship? ship) || ship == null) continue;
+            try
+            {
+                if (ship.IsDisposed || !ship.ExistsInSim(game.Sim) || IsJunkShip(ship)) continue;
+                BoostManager.CancelAiBoost(ship, now);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT boost no-target error ship=" + ships[s].Id.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+            }
         }
     }
 
@@ -1057,7 +1091,30 @@ internal sealed class StrategyRuntime
             }
             else
             {
-                currentMatches = current is MoveCommand move && move.IsValid();
+                MoveCommand? move = current as MoveCommand;
+                currentMatches = move != null && move.IsValid();
+                if (currentMatches && hasTarget && move != null)
+                {
+                    // 7.5.1: the cache key for a live target omits the destination (so Attack does not
+                    // reissue every pass); for the Move fallback compare the issued MoveCommand.Location
+                    // with the live target's current formation point so a moving target is followed.
+                    currentMatches = false;
+                    try
+                    {
+                        Vector2 expected = StrategyAdapter.FormationPosition(moveTarget, i, maxR);
+                        if (move.Location.HasValue)
+                        {
+                            Vector2 loc = move.Location.Value;
+                            float dx = loc.X - expected.X;
+                            float dy = loc.Y - expected.Y;
+                            currentMatches = dx * dx + dy * dy <= 100f * 100f;
+                        }
+                    }
+                    catch
+                    {
+                        currentMatches = false;
+                    }
+                }
             }
             if (FleetCommandRules.NeedsCommand(cacheChanged, currentMatches))
             {
@@ -1158,9 +1215,19 @@ internal sealed class StrategyRuntime
         {
             if (_stationLod.TryGetLiveShip(id, out Ship? stationShip) && stationShip != null && !stationShip.IsDisposed)
             {
-                ship = stationShip;
-                liveKey = unitKeyText;
-                return true;
+                try
+                {
+                    if (stationShip.ExistsInSim(game.Sim) && !IsJunkShip(stationShip))
+                    {
+                        ship = stationShip;
+                        liveKey = unitKeyText;
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // disposed/removed station ship
+                }
             }
             return false;
         }
@@ -1223,22 +1290,6 @@ internal sealed class StrategyRuntime
             return false;
         }
         return false;
-    }
-
-    private HashSet<long> CollectPendingKeys(StrategyState strategy)
-    {
-        var keys = new HashSet<long>();
-        for (int i = 0; i < strategy.PendingPairs.Count; i++)
-        {
-            string pair = strategy.PendingPairs[i] ?? "";
-            if (!StrategySim.TryParsePairKey(pair, out StrategyRecordKind kindA, out int idA, out StrategyRecordKind kindB, out int idB))
-            {
-                continue;
-            }
-            keys.Add(MaterializationPlanner.Key(kindA, idA));
-            keys.Add(MaterializationPlanner.Key(kindB, idB));
-        }
-        return keys;
     }
 
     private void AddPlannerRecord(
@@ -2900,6 +2951,7 @@ internal sealed class StrategyRuntime
 
     private readonly HashSet<long> _pendingKeyScratch = new HashSet<long>();
     private readonly HashSet<long> _collectPendingKeysScratch = new HashSet<long>();
+    private readonly HashSet<long> _runPassPendingScratch = new HashSet<long>();
 
     /// <summary>Parses PendingPairs ("F12:C34") into long unit keys without per-pair Substring allocations.</summary>
     private static void BuildPendingKeySet(StrategyState strategy, HashSet<long> keys)
@@ -2926,6 +2978,7 @@ internal sealed class StrategyRuntime
         else if (text[0] == 'C') kind = StrategyRecordKind.Convoy;
         else if (text[0] == 'S') kind = StrategyRecordKind.Station;
         else return false;
+        if (text.Length > 2 && text[1] == '0') return false; // 7.5.1: canonical keys only (no leading zeros)
         if (!int.TryParse(text.Slice(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id <= 0) return false;
         key = MaterializationPlanner.Key(kind, id);
         return true;

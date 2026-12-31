@@ -792,6 +792,16 @@ public static class StrategySim
                 {
                     continue;
                 }
+                if (tick < fleet.NextBattleTick)
+                {
+                    continue; // 7.5.1: station pairs respect the fleet real-battle cooldown
+                }
+                string stationKeyText = StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id);
+                string fleetKeyText = StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id);
+                if (FleetCommandRules.HasOtherPendingPair(pending, fleetKeyText, stationKeyText))
+                {
+                    continue; // 7.5.1: a fleet already in another real battle does not open a station pair
+                }
                 if (station.Position.DistanceSquaredTo(fleet.Position) > contactSq)
                 {
                     continue;
@@ -903,6 +913,15 @@ public static class StrategySim
                 {
                     continue;
                 }
+                // 7.5.1: a fleet already in another real battle must not keep a station pair open.
+                if (ua.IsStation && HasOtherPendingPair(pending, ub, ua))
+                {
+                    continue;
+                }
+                if (ub.IsStation && HasOtherPendingPair(pending, ua, ub))
+                {
+                    continue;
+                }
                 nearPairs.Add(pair);
             }
         }
@@ -924,6 +943,14 @@ public static class StrategySim
             return unit.Station != null && unit.Station.IsMaterialized;
         }
         return IsPinned(ShipsOf(unit));
+    }
+
+    private static bool HasOtherPendingPair(HashSet<string> pending, UnitRef fleet, UnitRef station)
+    {
+        if (!fleet.IsFleet || fleet.Fleet == null) return false;
+        string fleetKey = StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id);
+        string stationKey = StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id);
+        return FleetCommandRules.HasOtherPendingPair(pending, fleetKey, stationKey);
     }
 
     private static bool StationPairAttacking(StationRecord station, UnitRef other)
@@ -1009,16 +1036,23 @@ public static class StrategySim
                     || station.FactionId == fleet.FactionId
                     || !WarSystem.IsHostile(state, fleet.FactionId, station.FactionId))
                 {
-                    if (!stationPair)
-                    {
-                        ResetOrder(fleet);
-                    }
+                    // 7.5.1: an invalid station target always drops the attack order, even if a stale
+                    // station pair is still present for this tick.
+                    ResetOrder(fleet);
                     continue;
                 }
                 if (!stationPair)
                 {
                     // Fleet is busy in another real battle (iceman-03) or not yet in contact with the station.
                     continue;
+                }
+                if (tick < fleet.NextBattleTick)
+                {
+                    continue; // 7.5.1: no capture/siege through the fleet real-battle cooldown
+                }
+                if (FleetCommandRules.HasOtherPendingPair(state, fleetKey, stationKey))
+                {
+                    continue; // 7.5.1: fleet is fighting another real battle simultaneously
                 }
                 if (fleet.Position.DistanceSquaredTo(station.Position) > siegeRangeSq)
                 {
@@ -1141,7 +1175,6 @@ public static class StrategySim
             return false;
         }
         CaptureStation(state, world, station, fleet, tick);
-        RemovePendingForUnit(state, stationKey);
         ResetOrder(fleet);
         return true;
     }
@@ -1260,6 +1293,9 @@ public static class StrategySim
         // DestroyedAtTick == 0 means alive (rebuild/radar/planner checks use > 0): never let tick 0 look alive.
         station.DestroyedAtTick = tick > 0 ? tick : 1;
         station.IsMaterialized = false;
+        // 7.5.1: clear S<id> pairs before events/territory so a throwing bookkeeping step cannot
+        // leave an orphan pending pair for a dead station.
+        RemovePendingForUnit(state, StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id));
         string summary = "station-destroyed station=" + station.Id + " owner=" + owner + " by=" + byFaction + " tick=" + tick;
         AddEventAt(state, tick, StrategyEventKind.StationDestroyed, owner, byFaction, station.Position, summary);
         WarSystem.AddNewsAt(state, tick, WarNewsKind.StationDestroyed, owner, byFaction, station.Position, summary);
@@ -1267,7 +1303,6 @@ public static class StrategySim
         war.Stats ??= new WarStats();
         war.Stats.StationsDestroyed++;
         TerritoryState.OnStationDestroyed(state, world, station, byFaction, tick);
-        RemovePendingForUnit(state, StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id));
 
         // Keep fleet home / convoy endpoint references valid: retarget to the nearest living station of the same faction.
         RetargetStationReferences(state, station, owner);
@@ -1862,6 +1897,13 @@ public static class StrategySim
             total += ships[i].Supplies;
         }
         return total / ships.Count;
+    }
+
+    /// <summary>7.5.1: public cleanup used by the runtime fail-closed station destruction path.</summary>
+    public static void RemovePendingPairsForStation(StrategyState state, int stationId)
+    {
+        if (state == null || stationId <= 0) return;
+        RemovePendingForUnit(state, StrategyUnitKey.Text(StrategyRecordKind.Station, stationId));
     }
 
     private static void RemovePendingForUnit(StrategyState state, string unitKey)

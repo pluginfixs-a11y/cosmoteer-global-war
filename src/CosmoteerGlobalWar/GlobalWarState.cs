@@ -213,12 +213,14 @@ public static class GlobalWarStateRules
             pointIds.Add(world.StrategicPoints[i].Id);
         }
         var stationIds = new HashSet<int>();
+        var livingStationIds = new HashSet<int>();
         int maxStationId = 0;
         for (int i = 0; i < strategy.Stations.Count; i++)
         {
             StationRecord station = strategy.Stations[i];
             if (station == null) { errors.Add("strategy.stations[" + i + "] is null"); continue; }
             if (!stationIds.Add(station.Id)) errors.Add("strategy.stations duplicate id " + station.Id);
+            if (station.DestroyedAtTick <= 0 && station.Health > 0f) livingStationIds.Add(station.Id);
             if (station.Id > maxStationId) maxStationId = station.Id;
             if (i > 0 && strategy.Stations[i - 1] != null && strategy.Stations[i - 1].Id >= station.Id) errors.Add("strategy.stations not sorted by id at " + station.Id);
             if (station.StrategicPointId.HasValue && !pointIds.Contains(station.StrategicPointId.Value)) errors.Add("strategy.stations[" + station.Id + "] unknown strategicPointId " + station.StrategicPointId.Value);
@@ -303,8 +305,8 @@ public static class GlobalWarStateRules
             string left = pair.Substring(0, colon);
             string right = pair.Substring(colon + 1);
             if (string.CompareOrdinal(left, right) >= 0) errors.Add("strategy.pendingPairs[" + i + "] units not ordered " + pair);
-            if (!ValidPendingUnit(left, fleetIds, convoyIds, stationIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + left);
-            if (!ValidPendingUnit(right, fleetIds, convoyIds, stationIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + right);
+            if (!ValidPendingUnit(left, fleetIds, convoyIds, livingStationIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + left);
+            if (!ValidPendingUnit(right, fleetIds, convoyIds, livingStationIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + right);
         }
         long prevEventId = long.MinValue;
         for (int i = 0; i < strategy.Events.Count; i++)
@@ -409,12 +411,14 @@ public static class GlobalWarStateRules
         }
     }
 
-    private static bool ValidPendingUnit(string key, HashSet<int> fleetIds, HashSet<int> convoyIds, HashSet<int> stationIds)
+    private static bool ValidPendingUnit(string key, HashSet<int> fleetIds, HashSet<int> convoyIds, HashSet<int> livingStationIds)
     {
         if (!StrategyUnitKey.TryParse(key, out StrategyRecordKind kind, out int id)) return false;
+        // 7.5.1: canonical key only (no leading zeros like F01); TryParsePairKey requires the same.
+        if (!string.Equals(key, StrategyUnitKey.Text(kind, id), StringComparison.Ordinal)) return false;
         if (kind == StrategyRecordKind.Fleet) return fleetIds.Contains(id);
         if (kind == StrategyRecordKind.Convoy) return convoyIds.Contains(id);
-        return stationIds.Contains(id);
+        return livingStationIds.Contains(id);
     }
 
     /// <summary>
@@ -446,7 +450,8 @@ public static class GlobalWarStateRules
         {
             for (int i = 0; i < strategy.Stations.Count; i++)
             {
-                if (strategy.Stations[i] != null) stationIds.Add(strategy.Stations[i].Id);
+                StationRecord? station = strategy.Stations[i];
+                if (station != null && station.DestroyedAtTick <= 0 && station.Health > 0f) stationIds.Add(station.Id);
             }
         }
         return strategy.PendingPairs.RemoveAll(pair =>

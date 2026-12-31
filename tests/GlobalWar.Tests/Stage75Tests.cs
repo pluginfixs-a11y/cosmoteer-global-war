@@ -767,15 +767,291 @@ public class Stage75Tests
                 float dist = nearest!.Position.DistanceTo(fleet.Position);
                 Assert.InRange(dist, minDist - 0.5f, maxDist + 0.5f); // near its field, clear of the giant slot
                 Assert.True(fleet.Position.Length >= WorldGenerator.SunSafeRadiusMeters - 0.5f, "pirate inside sun-safe radius: " + fleet.Position.Length);
+                foreach (StationRecord st in state.Stations)
+                {
+                    Assert.True(st.Position.DistanceTo(fleet.Position) >= StrategyInitializer.PirateStationGapMeters - 0.5f,
+                        "pirate fleet too close to station " + st.Id + " dist=" + st.Position.DistanceTo(fleet.Position) + " radius=" + radius);
+                }
                 Assert.True(usedFields.Add(nearest.Id), "two pirate fleets share field " + nearest.Id);
             }
             Assert.Equal(StrategyInitializer.PirateFleets, usedFields.Count);
             float maxR = radius * StrategyInitializer.MaxPositionFraction;
             for (int i = 0; i < world.AsteroidFields.Count; i++)
             {
-                Assert.True(StrategyInitializer.TryFindPirateFleetPosition(world.AsteroidFields[i], world, maxR, out _),
+                Assert.True(StrategyInitializer.TryFindPirateFleetPosition(world.AsteroidFields[i], world, maxR, out _, 0, state.Stations),
                     "no pirate fleet slot for field " + world.AsteroidFields[i].Id + " radius=" + radius);
             }
         }
+    }
+
+    // ---------- 7.5.1 regression fixes ----------
+
+    [Fact]
+    public void TickContacts_StationPairRespectsFleetCooldown()
+    {
+        StrategyState state = BaseState();
+        state.Tick = 10;
+        StationRecord station = Station(1, FactionModel.CoalitionB, new WorldVector2(0f, 0f));
+        station.IsMaterialized = true;
+        state.Stations.Add(station);
+        FleetRecord fleet = Fleet(1, FactionModel.CoalitionA, new WorldVector2(3000f, 0f), pinned: true);
+        fleet.State = FleetState.Attack;
+        fleet.TargetStationId = 1;
+        fleet.NextBattleTick = 50;
+        state.Fleets.Add(fleet);
+        StrategySim.Tick(state, Ctx());
+        Assert.DoesNotContain("F1:S1", state.PendingPairs);
+
+        fleet.NextBattleTick = 0;
+        state.Tick = 10;
+        StrategySim.Tick(state, Ctx());
+        Assert.Contains("F1:S1", state.PendingPairs);
+    }
+
+    [Fact]
+    public void TickStationSieges_MaterializedStation_SkipsCaptureWhenFleetInOtherPendingPair()
+    {
+        StrategyState state = BaseState();
+        state.Tick = 20;
+        StationRecord station = Station(1, FactionModel.CoalitionB, new WorldVector2(0f, 0f));
+        station.IsMaterialized = true;
+        station.Health = 0.2f;
+        state.Stations.Add(station);
+        FleetRecord fleet = Fleet(1, FactionModel.CoalitionA, new WorldVector2(1000f, 0f), pinned: true);
+        fleet.State = FleetState.Attack;
+        fleet.TargetStationId = 1;
+        state.Fleets.Add(fleet);
+        FleetRecord other = Fleet(2, FactionModel.CoalitionB, new WorldVector2(2000f, 0f), pinned: true);
+        state.Fleets.Add(other);
+        state.PendingPairs.Add("F1:F2");
+        state.PendingPairs.Add("F1:S1");
+
+        StrategySim.Tick(state, Ctx());
+
+        Assert.Equal(FactionModel.CoalitionB, station.FactionId);
+        Assert.Equal(0.2f, station.Health);
+        Assert.Contains("F1:F2", state.PendingPairs);
+        Assert.DoesNotContain("F1:S1", state.PendingPairs);
+    }
+
+    [Fact]
+    public void RealBattleTracker_CapturedSiblingFleets_SingleResolution()
+    {
+        StrategyState state = BaseState();
+        state.Tick = 20;
+        StationRecord station = Station(1, FactionModel.Pirates, new WorldVector2(0f, 0f));
+        station.IsMaterialized = true;
+        station.Health = 0.2f;
+        state.Stations.Add(station);
+        FleetRecord f1 = Fleet(1, FactionModel.CoalitionA, new WorldVector2(3000f, 0f), pinned: true);
+        f1.State = FleetState.Attack;
+        f1.TargetStationId = 1;
+        state.Fleets.Add(f1);
+        FleetRecord f2 = Fleet(2, FactionModel.CoalitionA, new WorldVector2(4000f, 0f), pinned: true);
+        f2.State = FleetState.Attack;
+        f2.TargetStationId = 1;
+        state.Fleets.Add(f2);
+        state.PendingPairs.Add("F1:S1");
+        state.PendingPairs.Add("F2:S1");
+
+        var tracker = new RealBattleTracker();
+        var materialized = new List<string> { "F1", "F2", "S1" };
+        Func<string, float> strengthOf = key => key == "S1"
+            ? StrategyRuntimeRules.StationBattleStrength(station.Health, station.DestroyedAtTick)
+            : AutoBattle.RawStrength(key == "F1" ? f1.Ships : f2.Ships);
+        Func<string, int> factionOf = key => key == "S1" ? station.FactionId : key == "F1" ? f1.FactionId : f2.FactionId;
+        Assert.Empty(tracker.Sync(state, materialized, strengthOf, factionOf));
+        Assert.Equal(2, tracker.ActiveCount);
+
+        long tick = 22;
+        Assert.True(StrategySim.CaptureStationByShip(state, World.Value, station, f1, tick));
+        Assert.Equal(FactionModel.CoalitionA, station.FactionId);
+
+        List<RealBattleResolution> resolutions = tracker.Sync(state, materialized, strengthOf, factionOf);
+        Assert.Single(resolutions);
+        RealBattleResolution r = resolutions[0];
+        Assert.Equal("F1:S1", r.PairKey);
+        Assert.Equal("captured", r.Reason);
+        Assert.Equal(FactionModel.CoalitionA, r.WinnerFaction);
+        Assert.Equal(FactionModel.Pirates, r.FactionB);
+        Assert.True(StrategySim.ResolveRealBattle(state, World.Value, r.KindA, r.IdA, r.KindB, r.IdB, r.WinnerFaction, tick, r.LostA, r.LostB, r.FactionA, r.FactionB));
+        Assert.Single(state.Events, e => e.Kind == StrategyEventKind.RealBattleResolved);
+        Assert.Equal(0, tracker.ActiveCount);
+    }
+
+    [Fact]
+    public void RealBattleTracker_StationOwnerChangeToThirdParty_NotCaptured()
+    {
+        StrategyState state = BaseState();
+        state.Tick = 20;
+        StationRecord station = Station(1, FactionModel.Pirates, new WorldVector2(0f, 0f));
+        station.IsMaterialized = true;
+        station.Health = 0.2f;
+        state.Stations.Add(station);
+        FleetRecord f1 = Fleet(1, FactionModel.CoalitionA, new WorldVector2(3000f, 0f), pinned: true);
+        f1.State = FleetState.Attack;
+        f1.TargetStationId = 1;
+        state.Fleets.Add(f1);
+        state.PendingPairs.Add("F1:S1");
+        var tracker = new RealBattleTracker();
+        var materialized = new List<string> { "F1", "S1" };
+        Func<string, float> strengthOf = key => key == "S1"
+            ? StrategyRuntimeRules.StationBattleStrength(station.Health, station.DestroyedAtTick)
+            : AutoBattle.RawStrength(f1.Ships);
+        Func<string, int> factionOf = key => key == "S1" ? station.FactionId : f1.FactionId;
+        Assert.Empty(tracker.Sync(state, materialized, strengthOf, factionOf));
+        Assert.Equal(1, tracker.ActiveCount);
+
+        // A third party (CoalitionB) takes the station: not a victory of the original pair sides (Pirates vs A).
+        station.FactionId = FactionModel.CoalitionB;
+        station.Health = 1f;
+        state.PendingPairs.Remove("F1:S1");
+        List<RealBattleResolution> resolutions = tracker.Sync(state, materialized, strengthOf, factionOf);
+        Assert.Empty(resolutions);
+        Assert.Equal(0, tracker.ActiveCount);
+    }
+
+    [Fact]
+    public void RealBattleTracker_CapitulationStationConvertedToPirates_NotCaptured()
+    {
+        StrategyState state = BaseState();
+        state.Tick = 20;
+        StationRecord station = Station(1, FactionModel.CoalitionB, new WorldVector2(0f, 0f));
+        station.IsMaterialized = true;
+        state.Stations.Add(station);
+        FleetRecord f1 = Fleet(1, FactionModel.CoalitionA, new WorldVector2(3000f, 0f), pinned: true);
+        f1.State = FleetState.Attack;
+        f1.TargetStationId = 1;
+        state.Fleets.Add(f1);
+        state.PendingPairs.Add("F1:S1");
+        var tracker = new RealBattleTracker();
+        var materialized = new List<string> { "F1", "S1" };
+        Func<string, float> strengthOf = key => key == "S1"
+            ? StrategyRuntimeRules.StationBattleStrength(station.Health, station.DestroyedAtTick)
+            : AutoBattle.RawStrength(f1.Ships);
+        Func<string, int> factionOf = key => key == "S1" ? station.FactionId : f1.FactionId;
+        Assert.Empty(tracker.Sync(state, materialized, strengthOf, factionOf));
+        Assert.Equal(1, tracker.ActiveCount);
+
+        station.FactionId = FactionModel.Pirates;
+        state.PendingPairs.Remove("F1:S1");
+        List<RealBattleResolution> resolutions = tracker.Sync(state, materialized, strengthOf, factionOf);
+        Assert.Empty(resolutions);
+        Assert.Equal(0, tracker.ActiveCount);
+    }
+
+    [Fact]
+    public void StationMaterializationPlanner_PendingStationBusy_NotEvicted()
+    {
+        var stations = new List<StationRecord>();
+        for (int i = 1; i <= 17; i++)
+        {
+            StationRecord st = Station(i, FactionModel.CoalitionA, new WorldVector2(i * 1000f, 0f));
+            st.IsMaterialized = true;
+            stations.Add(st);
+        }
+        var anchors = new List<WorldVector2> { new WorldVector2(0f, 0f) };
+        StationMaterializationPlan plan = StationMaterializationPlanner.Plan(stations, anchors, new[] { 17 });
+        Assert.DoesNotContain(plan.ToDematerialize, s => s.Id == 17);
+        Assert.Contains(plan.ToDematerialize, s => s.Id == 16);
+    }
+
+    [Fact]
+    public void RemovePendingPairsForStation_ClearsOnlyStationPairs()
+    {
+        StrategyState state = BaseState();
+        state.PendingPairs.Add("F1:F2");
+        state.PendingPairs.Add("F1:S1");
+        state.PendingPairs.Add("F2:S1");
+        StrategySim.RemovePendingPairsForStation(state, 1);
+        Assert.Equal(new[] { "F1:F2" }, state.PendingPairs);
+    }
+
+    [Fact]
+    public void ConvertToPirates_DeadPirateStation_NotUsedAsHomeOrEndpoint()
+    {
+        var state = new StrategyState
+        {
+            Version = 1,
+            Seed = Seed,
+            Factions = FactionState.CreateInitial(),
+            Tuning = new StrategyTuning { CapitulationHoldTicks = 1, MinCapitulationTick = 0 },
+            War = new WarState()
+        };
+        int q = 0;
+        for (int i = 0; i < 2; i++) state.Sectors.Add(new SectorState { Q = q++, R = 0, OwnerFactionId = 0, ControlA = 100f, ControlB = 0f });
+        for (int i = 0; i < 8; i++) state.Sectors.Add(new SectorState { Q = q++, R = 0, OwnerFactionId = 1, ControlA = 0f, ControlB = 100f });
+        StationRecord pinnedHome = Station(1, FactionModel.CoalitionA, new WorldVector2(0f, 0f));
+        StationRecord convertedA = Station(3, FactionModel.CoalitionA, new WorldVector2(50_000f, 0f));
+        StationRecord convertedB = Station(4, FactionModel.CoalitionA, new WorldVector2(60_000f, 0f));
+        StationRecord deadPirate = Station(5, FactionModel.Pirates, new WorldVector2(2500f, 0f));
+        deadPirate.DestroyedAtTick = 5;
+        deadPirate.Health = 0f;
+        state.Stations.Add(pinnedHome);
+        state.Stations.Add(Station(2, FactionModel.CoalitionB, new WorldVector2(200_000f, 0f)));
+        state.Stations.Add(convertedA);
+        state.Stations.Add(convertedB);
+        state.Stations.Add(deadPirate);
+        FleetRecord pinned = Fleet(1, FactionModel.CoalitionA, new WorldVector2(1000f, 0f), pinned: true, kind: FleetKind.Large);
+        pinned.HomeStationId = 1;
+        state.Fleets.Add(pinned);
+        FleetRecord unpinned = Fleet(2, FactionModel.CoalitionA, new WorldVector2(2_000f, 0f), kind: FleetKind.Medium);
+        unpinned.HomeStationId = 1;
+        state.Fleets.Add(unpinned);
+        state.Convoys.Add(new ConvoyRecord
+        {
+            Id = 10000,
+            Kind = ConvoyKind.Trade,
+            FactionId = FactionModel.CoalitionA,
+            FromStationId = 1,
+            ToStationId = 5,
+            State = ConvoyState.EnRoute,
+            Position = new WorldVector2(3_000f, 0f),
+            Ships = { Ship(100500, FactionModel.CoalitionA, ShipClass.Small) }
+        });
+
+        StrategySim.Tick(state, new StrategyTickContext { World = World.Value });
+
+        Assert.True(state.War.CoalitionACapitulated);
+        Assert.Equal(FactionModel.Pirates, unpinned.FactionId);
+        Assert.Equal(convertedA.Id, unpinned.HomeStationId);
+        ConvoyRecord convoy = state.Convoys[0];
+        Assert.Equal(FactionModel.Pirates, convoy.FactionId);
+        Assert.Equal(convertedA.Id, convoy.FromStationId);
+        Assert.NotEqual(deadPirate.Id, convoy.ToStationId);
+        Assert.Equal(convertedB.Id, convoy.ToStationId);
+    }
+
+    [Fact]
+    public void PirateRespawnRules_CapturedBaseExcluded()
+    {
+        WorldModel world = World.Value;
+        StrategyState state = PirateState(out StationRecord baseA, out StationRecord baseB);
+        baseA.FactionId = FactionModel.CoalitionA;
+        baseB.DestroyedAtTick = 5;
+        Assert.False(PirateRespawnRules.Tick(state, world, 1800));
+    }
+
+    [Fact]
+    public void PirateRespawnRules_PrefersUnoccupiedField()
+    {
+        WorldModel world = World.Value;
+        StrategyState state = PirateState(out StationRecord baseA, out StationRecord baseB);
+        state.Stations.Remove(baseB);
+        AsteroidFieldRecord field0 = world.AsteroidFields[0];
+        FleetRecord existing = Fleet(1000, FactionModel.Pirates, field0.Position, kind: FleetKind.Pirate);
+        state.Fleets.Add(existing);
+        Assert.True(PirateRespawnRules.Tick(state, world, 1800));
+        FleetRecord spawned = state.Fleets.First(f => f.Id != existing.Id);
+        AsteroidFieldRecord? nearest = null;
+        float best = float.MaxValue;
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            float d = world.AsteroidFields[i].Position.DistanceSquaredTo(spawned.Position);
+            if (d < best) { best = d; nearest = world.AsteroidFields[i]; }
+        }
+        Assert.NotNull(nearest);
+        Assert.NotEqual(field0.Id, nearest!.Id);
+        Assert.Equal(baseA.Id, spawned.HomeStationId);
     }
 }

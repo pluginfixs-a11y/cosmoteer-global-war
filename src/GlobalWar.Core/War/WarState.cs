@@ -386,7 +386,8 @@ public static class WarSystem
                 fleet.TargetStationId = 0;
                 fleet.HuntPlayer = false;
                 fleet.LastOrderTick = 0;
-                if (stationById.TryGetValue(fleet.HomeStationId, out StationRecord? home) && home.FactionId != fleet.FactionId)
+                if (stationById.TryGetValue(fleet.HomeStationId, out StationRecord? home)
+                    && (home.FactionId != fleet.FactionId || home.DestroyedAtTick > 0 || home.Health <= 0f))
                 {
                     StationRecord? nextHome = NearestLivingStation(pirateStations, fleet.Position, excludeId: 0);
                     if (nextHome != null)
@@ -421,8 +422,10 @@ public static class WarSystem
             {
                 convoy.FactionId = FactionModel.Pirates;
             }
-            bool fromValid = stationById.TryGetValue(convoy.FromStationId, out StationRecord? fromStation) && fromStation.FactionId == convoy.FactionId;
-            bool toValid = stationById.TryGetValue(convoy.ToStationId, out StationRecord? toStation) && toStation.FactionId == convoy.FactionId;
+            bool fromValid = stationById.TryGetValue(convoy.FromStationId, out StationRecord? fromStation)
+                && fromStation.FactionId == convoy.FactionId && fromStation.DestroyedAtTick == 0 && fromStation.Health > 0f;
+            bool toValid = stationById.TryGetValue(convoy.ToStationId, out StationRecord? toStation)
+                && toStation.FactionId == convoy.FactionId && toStation.DestroyedAtTick == 0 && toStation.Health > 0f;
             if (!fromValid)
             {
                 StationRecord? nextFrom = NearestLivingStation(pirateStations, convoy.Position, excludeId: toValid ? convoy.ToStationId : 0);

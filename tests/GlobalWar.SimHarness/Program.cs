@@ -749,6 +749,7 @@ internal static class Program
     {
         if (state.Tick < 0) invariants = true;
         int maxFleetId = 0;
+        int pirateRaids = 0;
         int maxConvoyId = 0;
         int maxStationId = 0;
         int maxShipId = 0;
@@ -775,6 +776,14 @@ internal static class Program
             {
                 WorldVector2 t = fleet.TargetPosition.Value;
                 if (float.IsNaN(t.X) || float.IsNaN(t.Y) || t.Length > maxR) outside = true;
+            }
+            // 7.5.1: pirate raid fleets (Kind=Pirate; converted capitulation fleets keep their original
+            // Kind) stay within the cap and pirate faction. Spawn placement (field/giant/sun/station gap)
+            // is checked by Stage75Tests and PirateRespawnRules tests at the moment of creation.
+            if (fleet.Kind == FleetKind.Pirate)
+            {
+                pirateRaids++;
+                if (fleet.FactionId != FactionModel.Pirates) invariants = true;
             }
             int prevShipId = int.MinValue;
             foreach (ShipRecord ship in fleet.Ships)
@@ -831,6 +840,7 @@ internal static class Program
         {
             invariants = true;
         }
+        if (pirateRaids > StrategyInitializer.PirateFleets) invariants = true;
         if (state.Events.Count > StrategyConstants.EventCapacity) invariants = true;
         long prevEventId = 0;
         long maxEventId = 0;

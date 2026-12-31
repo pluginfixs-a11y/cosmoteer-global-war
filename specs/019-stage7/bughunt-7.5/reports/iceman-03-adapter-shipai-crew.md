@@ -1,0 +1,25 @@
+# Bughunt 7.5 — iceman-03 (adapter/shipai/crew/snapshot)
+
+Scope: `src/CosmoteerGlobalWar/Strategy/StrategyAdapter.cs` (full, 700 lines), Core `Strategy/StrategyRecords.cs`, `Strategy/StrategyRuntimeRules.cs`, `Strategy/StrategyInitializer.cs` (NewShip/TryFindPirateFleetPosition). Decompiled refs: `Cosmoteer.Ships.AI/ShipAI.cs` (RemoveModule/Dispose/Origin/AI setter), `Ships/Ship.cs:396-414` (AI setter detaches only), `Ships.Commands/CommandManager.cs` (EnqueueCommand/ClearConfirmed/RefreshCanExecuteCommands:1242 private+IsActive-gated), `AttackCommand.cs` (ctor/IsValid/serialized target), `MoveCommand.cs`, `Ships.Crew/ShipCrewManager.cs` (Assigned/DeleteRandomAssigned). Context read: `7.5-fleets/{requirements,plan,audit}.md`, `bughunt-7.5-prewave/{audit,INDEX}.md`. No code changed.
+
+## Findings
+
+[minor] [src/CosmoteerGlobalWar/Strategy/StrategyAdapter.cs:317] — `CaptureSummary` mutates record in place then does `record.Cargo.Clear()` and refills. -> Any unexpected exception after clear (parts/crew/position/resource edge outside `ResourceTotal` catch) leaves mixed snapshot (new HP/crew/pos, cleared/partial cargo). -> Build cargo into a local `SortedDictionary` and assign at end (or commit fields after full success). -> Low; changes only capture ordering. -> Code read; partial-mutation path is structural (hypothesis on trigger frequency).
+
+[minor] [src/CosmoteerGlobalWar/Strategy/StrategyAdapter.cs:469] — `CreateShip` decodes `StateBytes` but does not sanitize confirmed commands after restore. -> Pre-7.5/legacy snapshot containing a confirmed `AttackCommand` deserializes with its serialized target graph; until runtime overwrites, ship may carry invalid/ghost-target attack command (runtime later issues Move/Attack). -> After successful decode, if `CurConfirmedCommand is AttackCommand` call `ClearAttackTargetForSnapshot(ship)` (or enqueue neutral Move) before `Ships.Add`. -> Low; may drop a stale restored command for one pass. -> Code read + `AttackCommand` serializes target (`Ship? _target`); ClearAttackTargetForSnapshot exists but only demat path uses it (StrategyRuntime.cs:1991).
+
+[minor] [src/CosmoteerGlobalWar/Strategy/StrategyAdapter.cs:160] — `ClearAttackTargetForSnapshot` replaces via `EnqueueCommand(..., append:false, confirmed:true)`. -> `CommandManager.EnqueueCommand` clears all confirmed commands first (`ClearConfirmed`), so any extra confirmed queue entries are dropped, not only current AttackCommand. -> Acceptable for snapshot; if queue preservation ever matters, remove only the AttackCommand. -> Low. -> Code read + decompiled `CommandManager.cs:439-445,593-601`.
+
+[quickwin] [src/CosmoteerGlobalWar/Strategy/StrategyAdapter.cs:393] — `ApplySummaryFallback` trims crew only when `record.CrewFromShip && record.Crew >= 0`; `Crew=0` explicit removes all assigned crew. -> A real captured summary with 0 crew rematerializes as an inert ship (can’t execute commands) on blueprint fallback. -> Intended for faithful restore; consider clamping minimum to 1 only for non-destroyed combat ships, or document as known. -> Medium gameplay risk if applied blindly. -> Code read (`DeleteRandomAssigned`, `CrewToRemove`).
+
+[hypothesis][minor] [src/CosmoteerGlobalWar/Strategy/StrategyAdapter.cs:555] — `RefreshCanExecuteCommands()` is called after `Ships.Add`. -> Decompiled `CommandManager.RefreshCanExecuteCommands` (`D:\Temp\decomp\cosmoteer\Cosmoteer.Ships.Commands\CommandManager.cs:1242`) is `private` and returns early when `!IsActive`; if the real build has same `IsActive` gate, refresh may be a no-op before activation and CanExecuteCommands stays false until next provider event. -> Verify actual API visibility/activation timing; if gated, also refresh on activation tick or after command-provider init. -> Low/unknown (build passes; decompile may differ). -> Decompile read; not runtime-verified.
+
+## Checked / no finding
+
+- Crew semantics: `NewShip` sets `Crew=-1`, no `CrewFromShip` (StrategyInitializer.cs:466-487); old v4 save (`Crew=60`, missing `CrewFromShip` default false) skips trim — matches audit. `CaptureSummary` sets `Crew=Assigned.Count` and `CrewFromShip=true` (Adapter.cs:317-325).
+- AttachFleetAi replaces decoded AI, removes strategy modules on a fresh un-attached AI, resets Origin, disposes old AI after `ship.AI=null` (matches Ship.AI setter detach-only, Ship.cs:396-414). Removed new modules not disposed (tiny leak hypothesis, not evidenced).
+- CreateShip: verifies AI preflight, decode exception => permanent `"decode failed..."`; null decode => error; blueprint missing => error; attach fail disposes ship. Owner synced after restore. Sun-heat/asteroid/0.9R clamp applied.
+- Snapshot: demat path clears AttackCommand before EncodeShipState (StrategyRuntime.cs:1990-1992); StateBytes budget/prune present (Runtime.cs:30/2752+). No size enforcement inside Adapter.
+- Station crew N/A (StationRecord has health, not ShipRecord crew); StationLod refreshes CanExecuteCommands separately.
+
+Counts: 0 blocker, 0 major, 3 minor, 1 quickwin, 1 hypothesis(minor).

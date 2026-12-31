@@ -867,6 +867,39 @@ public class GlobalWarStateTests
     }
 
     [Fact]
+    public void PendingPairs_DeadStationAndLeadingZero_RejectedAndPruned()
+    {
+        GlobalWarSaveState state = NewMain();
+        StrategyState strategy = state.Strategy!;
+        StationRecord station = strategy.Stations[0];
+        FleetRecord fleet = strategy.Fleets[0];
+        string canonical = "F" + fleet.Id.ToString() + ":S" + station.Id.ToString();
+
+        // 7.5.1: a pending pair with a destroyed station is invalid and pruned.
+        station.DestroyedAtTick = 1;
+        station.Health = 0f;
+        strategy.PendingPairs.Clear();
+        strategy.PendingPairs.Add(canonical);
+        var errors = new List<string>();
+        GlobalWarStateRules.ValidateStrategy(strategy, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("unknown unit S" + station.Id.ToString()));
+        Assert.Equal(1, GlobalWarStateRules.PruneUnknownPendingPairs(strategy));
+        Assert.Empty(strategy.PendingPairs);
+
+        // 7.5.1: non-canonical key (leading zero) is invalid and pruned.
+        station.DestroyedAtTick = 0;
+        station.Health = 1f;
+        string nonCanonical = "F0" + fleet.Id.ToString() + ":S" + station.Id.ToString();
+        strategy.PendingPairs.Clear();
+        strategy.PendingPairs.Add(nonCanonical);
+        errors.Clear();
+        GlobalWarStateRules.ValidateStrategy(strategy, state.Seed, state.World!, errors);
+        Assert.Contains(errors, e => e.Contains("unknown unit F0" + fleet.Id.ToString()));
+        Assert.Equal(1, GlobalWarStateRules.PruneUnknownPendingPairs(strategy));
+        Assert.Empty(strategy.PendingPairs);
+    }
+
+    [Fact]
     public void Serialize_WrongSchemaVersion_ThrowsWithoutMutating()
     {
         GlobalWarSaveState state = NewMain();

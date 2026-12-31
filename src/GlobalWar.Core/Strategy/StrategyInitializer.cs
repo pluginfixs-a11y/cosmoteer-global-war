@@ -280,7 +280,7 @@ public static class StrategyInitializer
             float minDist = MathF.Max(2000f, AsteroidFieldLayout.GiantMaxOffset(field) + AsteroidFieldLayout.GiantSpawnRadiusMeters + 1600f);
             float maxDist = MathF.Max(minDist + 500f, 4000f);
             WorldVector2 rawPiratePos = ClampToDisk(field.Position + WorldVector2.FromPolar(rng.NextFloat(0f, MathF.PI * 2f), rng.NextFloat(minDist, maxDist)), maxR);
-            WorldVector2 pos = EnsurePirateFleetPosition(rawPiratePos, field, minDist, maxDist, world, maxR);
+            WorldVector2 pos = EnsurePirateFleetPosition(rawPiratePos, field, minDist, maxDist, world, maxR, state.Stations);
             var fleet = new FleetRecord
             {
                 Id = fleetId++,
@@ -500,13 +500,23 @@ public static class StrategyInitializer
         throw new InvalidOperationException("StrategyInitializer: no open fleet/convoy start position near " + center.X.ToString("0") + "," + center.Y.ToString("0"));
     }
 
-    private static bool IsPirateFleetPosition(WorldVector2 pos, AsteroidFieldRecord field, float minDist, float maxDist, WorldModel world, float maxR)
+    private static bool IsPirateFleetPosition(WorldVector2 pos, AsteroidFieldRecord field, float minDist, float maxDist, WorldModel world, float maxR, IReadOnlyList<StationRecord>? stations = null)
     {
         if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y)) return false;
         float len = pos.Length;
         if (len < WorldGenerator.SunSafeRadiusMeters || len > maxR + 0.01f) return false;
         float d = field.Position.DistanceTo(pos);
         if (d < minDist - 0.01f || d > maxDist + 0.01f) return false;
+        // 7.5.1: never place a pirate fleet on top of a living station/base (100k rings overlap).
+        if (stations != null)
+        {
+            for (int i = 0; i < stations.Count; i++)
+            {
+                StationRecord station = stations[i];
+                if (station == null || station.DestroyedAtTick > 0 || station.Health <= 0f) continue;
+                if (station.Position.DistanceTo(pos) < PirateStationGapMeters) return false;
+            }
+        }
         // Never start inside another field (its own giant slot lives there) or a celestial body.
         for (int i = 0; i < world.AsteroidFields.Count; i++)
         {
@@ -522,18 +532,22 @@ public static class StrategyInitializer
         return true;
     }
 
-    private static WorldVector2 EnsurePirateFleetPosition(WorldVector2 preferred, AsteroidFieldRecord field, float minDist, float maxDist, WorldModel world, float maxR)
+    private static WorldVector2 EnsurePirateFleetPosition(WorldVector2 preferred, AsteroidFieldRecord field, float minDist, float maxDist, WorldModel world, float maxR, IReadOnlyList<StationRecord>? stations = null)
     {
-        if (IsPirateFleetPosition(preferred, field, minDist, maxDist, world, maxR)) return preferred;
-        if (TryFindPirateFleetPosition(field, world, maxR, out WorldVector2 pos)) return pos;
+        if (IsPirateFleetPosition(preferred, field, minDist, maxDist, world, maxR, stations)) return preferred;
+        if (TryFindPirateFleetPosition(field, world, maxR, out WorldVector2 pos, 0, stations)) return pos;
         throw new InvalidOperationException("StrategyInitializer: no pirate fleet position clear of the giant slot for field " + field.Id);
     }
 
+    /// <summary>7.5.1: minimum gap between a pirate fleet spawn slot and a living station/base.</summary>
+    public const float PirateStationGapMeters = 2000f;
+
     /// <summary>
     /// 7.5: deterministic ring search around a field for a pirate fleet slot (sun-safe, clear of the
-    /// giant slot, other fields and celestial bodies). Used by the initializer and PirateRespawnRules.
+    /// giant slot, other fields, celestial bodies and optionally stations/occupied points). Used by
+    /// the initializer and PirateRespawnRules.
     /// </summary>
-    public static bool TryFindPirateFleetPosition(AsteroidFieldRecord field, WorldModel world, float maxR, out WorldVector2 pos, int stepOffset = 0)
+    public static bool TryFindPirateFleetPosition(AsteroidFieldRecord field, WorldModel world, float maxR, out WorldVector2 pos, int stepOffset = 0, IReadOnlyList<StationRecord>? stations = null, Func<WorldVector2, bool>? isFree = null)
     {
         pos = default;
         if (field == null || world == null) return false;
@@ -554,7 +568,8 @@ public static class StrategyInitializer
             {
                 int stepIndex = (step + shift) % 72;
                 WorldVector2 candidate = ClampToDisk(field.Position + WorldVector2.FromPolar(MathF.PI * 2f * stepIndex / 72f, radii[ri]), maxR);
-                if (IsPirateFleetPosition(candidate, field, minDist, maxDist, world, maxR))
+                if (isFree != null && !isFree(candidate)) continue;
+                if (IsPirateFleetPosition(candidate, field, minDist, maxDist, world, maxR, stations))
                 {
                     pos = candidate;
                     return true;

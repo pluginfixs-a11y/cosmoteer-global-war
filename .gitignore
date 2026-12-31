@@ -18,3 +18,5 @@ globalwar.json
 *.zip
 __pycache__/
 *.pyc
+# local opencode service data
+.opencode/
