@@ -17,6 +17,8 @@ public sealed class AutoBattleResult
     public float RawPowerA { get; set; }
     public float RawPowerB { get; set; }
     public string Summary { get; set; } = "";
+    /// <summary>8.2: ships removed by this abstract battle (for salvage/lost accounting; no events).</summary>
+    public List<ShipRecord> LostShips { get; } = new List<ShipRecord>();
 }
 
 public static class AutoBattle
@@ -109,8 +111,11 @@ public static class AutoBattle
         int loserLost = loser.Count == 0 ? 0 : Math.Clamp((int)MathF.Round(loserLossFrac * loser.Count), 0, loser.Count);
         int winnerLost = Math.Clamp((int)MathF.Round(winnerLossFrac * winner.Count), 0, winner.Count);
 
-        RemoveShips(winner, winnerLost);
-        RemoveShips(loser, loserLost);
+        List<ShipRecord> lostFromWinner = RemoveShips(winner, winnerLost);
+        List<ShipRecord> lostFromLoser = RemoveShips(loser, loserLost);
+        for (int i = 0; i < lostFromWinner.Count; i++) result.LostShips.Add(lostFromWinner[i]);
+        for (int i = 0; i < lostFromLoser.Count; i++) result.LostShips.Add(lostFromLoser[i]);
+        result.LostShips.Sort((a, b) => a.Id.CompareTo(b.Id));
 
         float winnerDamage = 0.15f * winnerLossFrac;
         for (int i = 0; i < winner.Count; i++)
@@ -158,11 +163,12 @@ public static class AutoBattle
         }
     }
 
-    private static void RemoveShips(List<ShipRecord> ships, int count)
+    private static List<ShipRecord> RemoveShips(List<ShipRecord> ships, int count)
     {
+        var lost = new List<ShipRecord>();
         if (count <= 0 || ships.Count == 0)
         {
-            return;
+            return lost;
         }
         var ordered = new List<ShipRecord>(ships);
         ordered.Sort((a, b) =>
@@ -180,7 +186,9 @@ public static class AutoBattle
         for (int i = 0; i < count && i < ordered.Count; i++)
         {
             killed.Add(ordered[i].Id);
+            lost.Add(ordered[i]);
         }
         ships.RemoveAll(s => killed.Contains(s.Id));
+        return lost;
     }
 }

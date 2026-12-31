@@ -239,6 +239,15 @@ public static class GlobalWarStateRules
             if (!ValidPosition(station.Position, maxR)) errors.Add("strategy.stations[" + station.Id + "] position outside 0.9R");
             if (station.Inventory == null) errors.Add("strategy.stations[" + station.Id + "].inventory is null");
             else if (!ValidCargo(station.Inventory)) errors.Add("strategy.stations[" + station.Id + "].inventory has negative/NaN");
+            if (station.InsuranceInventory != null)
+            {
+                if (station.DestroyedAtTick <= 0) errors.Add("strategy.stations[" + station.Id + "].insuranceInventory is only allowed on a destroyed station");
+                if (!ValidCargo(station.InsuranceInventory)) errors.Add("strategy.stations[" + station.Id + "].insuranceInventory has negative/NaN");
+                foreach (string key in station.InsuranceInventory.Keys)
+                {
+                    if (!ResourceCatalog.IsKnown(key)) errors.Add("strategy.stations[" + station.Id + "].insuranceInventory unknown resource " + key);
+                }
+            }
         }
         var shipIds = new HashSet<int>();
         var fleetIds = new HashSet<int>();
@@ -478,6 +487,31 @@ public static class GlobalWarStateRules
                 errors.Add("strategy.economy.deposits must cover every world asteroid field (" + seen.Count + "/" + fieldById.Count + ")");
             }
         }
+        if (economy.Stats == null)
+        {
+            errors.Add("strategy.economy.stats is null");
+        }
+        else
+        {
+            foreach (KeyValuePair<string, ResourceFlow?> kv in economy.Stats)
+            {
+                if (!ResourceCatalog.IsKnown(kv.Key)) errors.Add("strategy.economy.stats unknown resource " + kv.Key);
+                else if (kv.Value == null) errors.Add("strategy.economy.stats[" + kv.Key + "] is null");
+                else if (!kv.Value.IsValid()) errors.Add("strategy.economy.stats[" + kv.Key + "] negative/not finite");
+            }
+        }
+        if (economy.ShipsBuilt < 0) errors.Add("strategy.economy.shipsBuilt must be >= 0");
+        ValidateFlowMap(economy.ShipyardBuiltByFaction, "shipyardBuiltByFaction", errors);
+        if (economy.ShipyardBuiltByFaction != null && strategy.Tuning != null && strategy.Tuning.ShipyardMaxNewShipsPerFaction > 0)
+        {
+            foreach (KeyValuePair<int, int> kv in economy.ShipyardBuiltByFaction)
+            {
+                if (kv.Value > strategy.Tuning.ShipyardMaxNewShipsPerFaction) errors.Add("strategy.economy.shipyardBuiltByFaction[" + kv.Key + "] exceeds shipyardMaxNewShipsPerFaction");
+            }
+        }
+        ValidateFlowMap(economy.TradeRevenue, "tradeRevenue", errors);
+        ValidateFlowMap(economy.TradeCost, "tradeCost", errors);
+        ValidateFlowMap(economy.ShipyardSpend, "shipyardSpend", errors);
         if (economy.ShipOrders == null)
         {
             errors.Add("strategy.economy.shipOrders is null");
@@ -630,6 +664,26 @@ public static class GlobalWarStateRules
         return !float.IsNaN(value) && !float.IsInfinity(value);
     }
 
+    private static void ValidateFlowMap(SortedDictionary<int, int>? map, string name, List<string> errors)
+    {
+        if (map == null) { errors.Add("strategy.economy." + name + " is null"); return; }
+        foreach (KeyValuePair<int, int> kv in map)
+        {
+            if (!FactionModel.IsKnown(kv.Key)) errors.Add("strategy.economy." + name + " unknown faction " + kv.Key);
+            if (kv.Value < 0) errors.Add("strategy.economy." + name + "[" + kv.Key + "] must be >= 0");
+        }
+    }
+
+    private static void ValidateFlowMap(SortedDictionary<int, float>? map, string name, List<string> errors)
+    {
+        if (map == null) { errors.Add("strategy.economy." + name + " is null"); return; }
+        foreach (KeyValuePair<int, float> kv in map)
+        {
+            if (!FactionModel.IsKnown(kv.Key)) errors.Add("strategy.economy." + name + " unknown faction " + kv.Key);
+            if (!Finite(kv.Value) || kv.Value < 0f) errors.Add("strategy.economy." + name + "[" + kv.Key + "] negative/not finite");
+        }
+    }
+
     private static void ValidateTuning(StrategyTuning t, List<string> errors)
     {
         if (!Finite(t.CapitulationControlShare) || t.CapitulationControlShare < 0f || t.CapitulationControlShare > 1f) errors.Add("strategy.tuning.capitulationControlShare invalid");
@@ -670,6 +724,16 @@ public static class GlobalWarStateRules
         if (t.ShipyardBuildTicksSmall <= 0) errors.Add("strategy.tuning.shipyardBuildTicksSmall must be > 0");
         if (t.ShipyardBuildTicksMedium <= 0) errors.Add("strategy.tuning.shipyardBuildTicksMedium must be > 0");
         if (t.ShipyardBuildTicksLarge <= 0) errors.Add("strategy.tuning.shipyardBuildTicksLarge must be > 0");
+        // 8.2 fields.
+        if (!Finite(t.StationDestroyLossFraction) || t.StationDestroyLossFraction < 0f || t.StationDestroyLossFraction > 1f) errors.Add("strategy.tuning.stationDestroyLossFraction invalid");
+        if (!Finite(t.StationDestroyInsuranceFraction) || t.StationDestroyInsuranceFraction < 0f || t.StationDestroyInsuranceFraction > 1f) errors.Add("strategy.tuning.stationDestroyInsuranceFraction invalid");
+        if (Finite(t.StationDestroyLossFraction) && Finite(t.StationDestroyInsuranceFraction) && t.StationDestroyLossFraction + t.StationDestroyInsuranceFraction > 1.0001f) errors.Add("strategy.tuning.stationDestroy loss+insurance must be <= 1");
+        if (!Finite(t.StationRebuildReturnFraction) || t.StationRebuildReturnFraction < 0f || t.StationRebuildReturnFraction > 1f) errors.Add("strategy.tuning.stationRebuildReturnFraction invalid");
+        if (t.ShipyardMaxNewShipsPerFaction <= 0) errors.Add("strategy.tuning.shipyardMaxNewShipsPerFaction must be > 0");
+        if (t.ShipyardOrderIntervalTicks <= 0) errors.Add("strategy.tuning.shipyardOrderIntervalTicks must be > 0");
+        if (!Finite(t.FactoryRateFactor) || t.FactoryRateFactor <= 0f) errors.Add("strategy.tuning.factoryRateFactor invalid");
+        if (t.FactoryPeriodTicks <= 0) errors.Add("strategy.tuning.factoryPeriodTicks must be > 0");
+        if (t.PricePeriodTicks <= 0) errors.Add("strategy.tuning.pricePeriodTicks must be > 0");
     }
 
     private static void ValidateFactions(FactionState factions, List<string> errors)
@@ -914,6 +978,15 @@ public static class GlobalWarStateMigrations
         if (t.ShipyardBuildTicksSmall <= 0) t.ShipyardBuildTicksSmall = d.ShipyardBuildTicksSmall;
         if (t.ShipyardBuildTicksMedium <= 0) t.ShipyardBuildTicksMedium = d.ShipyardBuildTicksMedium;
         if (t.ShipyardBuildTicksLarge <= 0) t.ShipyardBuildTicksLarge = d.ShipyardBuildTicksLarge;
+        if (!float.IsFinite(t.StationDestroyLossFraction) || t.StationDestroyLossFraction < 0f || t.StationDestroyLossFraction > 1f) t.StationDestroyLossFraction = d.StationDestroyLossFraction;
+        if (!float.IsFinite(t.StationDestroyInsuranceFraction) || t.StationDestroyInsuranceFraction < 0f || t.StationDestroyInsuranceFraction > 1f) t.StationDestroyInsuranceFraction = d.StationDestroyInsuranceFraction;
+        if (t.StationDestroyLossFraction + t.StationDestroyInsuranceFraction > 1.0001f) { t.StationDestroyLossFraction = d.StationDestroyLossFraction; t.StationDestroyInsuranceFraction = d.StationDestroyInsuranceFraction; }
+        if (!float.IsFinite(t.StationRebuildReturnFraction) || t.StationRebuildReturnFraction < 0f || t.StationRebuildReturnFraction > 1f) t.StationRebuildReturnFraction = d.StationRebuildReturnFraction;
+        if (t.ShipyardMaxNewShipsPerFaction <= 0) t.ShipyardMaxNewShipsPerFaction = d.ShipyardMaxNewShipsPerFaction;
+        if (t.ShipyardOrderIntervalTicks <= 0) t.ShipyardOrderIntervalTicks = d.ShipyardOrderIntervalTicks;
+        if (!float.IsFinite(t.FactoryRateFactor) || t.FactoryRateFactor <= 0f) t.FactoryRateFactor = d.FactoryRateFactor;
+        if (t.FactoryPeriodTicks <= 0) t.FactoryPeriodTicks = d.FactoryPeriodTicks;
+        if (t.PricePeriodTicks <= 0) t.PricePeriodTicks = d.PricePeriodTicks;
         strategy.Economy ??= new EconomyState();
         DepositRules.EnsureDeposits(strategy, world, t);
     }
@@ -1283,12 +1356,26 @@ public static class GlobalWarStateCodec
         {
             state.Strategy.Tuning.StationCaptureHealth = 0.85f;
         }
+        // 8.2 (schema v6 without bump): a v6 save written by 8.1 lacks Stats/ShipyardBuiltByFaction/Trade*;
+        // create only missing containers/keys (corrupt values are still rejected by ValidateState).
+        if (state.Strategy != null)
+        {
+            NormalizeEconomyV6(state.Strategy);
+        }
         var errors = GlobalWarStateRules.ValidateState(state);
         if (errors.Count > 0)
         {
             throw new InvalidDataException("Invalid state: " + string.Join("; ", errors));
         }
         return state;
+    }
+
+    /// <summary>8.2: fills missing economy containers/keys for current v6 saves (does not repair corrupt values).</summary>
+    public static void NormalizeEconomyV6(StrategyState strategy)
+    {
+        if (strategy == null) return;
+        if (strategy.Economy == null) return;
+        EconomyRules.EnsureEconomy(strategy.Economy);
     }
 
     public static int IntegrityHash(GlobalWarSaveState state)

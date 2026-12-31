@@ -113,6 +113,8 @@ public sealed class StationRecord
     public float RadiusMeters { get; set; }
     public float Health { get; set; } = 1f;
     public SortedDictionary<string, float> Inventory { get; set; } = new SortedDictionary<string, float>(System.StringComparer.Ordinal);
+    /// <summary>8.2 (schema v6): insured part of the stock held while the station is destroyed (null when alive).</summary>
+    public SortedDictionary<string, float>? InsuranceInventory { get; set; }
     public long LastProductionTick { get; set; }
     /// <summary>Station defense rating; destroyed stations are rebuilt with a higher defense (Q174.3).</summary>
     public float Defense { get; set; } = StrategyTuning.DefaultStationDefense;
@@ -328,6 +330,7 @@ public sealed class StrategyState
                     RadiusMeters = s.RadiusMeters,
                     Health = s.Health,
                     Inventory = s.Inventory == null ? new SortedDictionary<string, float>(System.StringComparer.Ordinal) : new SortedDictionary<string, float>(s.Inventory, System.StringComparer.Ordinal),
+                    InsuranceInventory = s.InsuranceInventory == null ? null : new SortedDictionary<string, float>(s.InsuranceInventory, System.StringComparer.Ordinal),
                     LastProductionTick = s.LastProductionTick,
                     Defense = s.Defense,
                     DestroyedAtTick = s.DestroyedAtTick,
@@ -426,6 +429,18 @@ public sealed class StrategyState
     {
         var clone = new EconomyState();
         clone.NextOrderId = economy.NextOrderId;
+        clone.ShipsBuilt = economy.ShipsBuilt;
+        if (economy.Stats != null)
+        {
+            foreach (KeyValuePair<string, ResourceFlow> kv in economy.Stats)
+            {
+                clone.Stats[kv.Key] = kv.Value == null ? new ResourceFlow() : kv.Value.Clone();
+            }
+        }
+        if (economy.ShipyardBuiltByFaction != null) clone.ShipyardBuiltByFaction = new SortedDictionary<int, int>(economy.ShipyardBuiltByFaction);
+        if (economy.TradeRevenue != null) clone.TradeRevenue = new SortedDictionary<int, float>(economy.TradeRevenue);
+        if (economy.TradeCost != null) clone.TradeCost = new SortedDictionary<int, float>(economy.TradeCost);
+        if (economy.ShipyardSpend != null) clone.ShipyardSpend = new SortedDictionary<int, float>(economy.ShipyardSpend);
         if (economy.Deposits != null)
         {
             for (int i = 0; i < economy.Deposits.Count; i++)
@@ -500,7 +515,15 @@ public sealed class StrategyState
             PriceTargetStock = t.PriceTargetStock,
             ShipyardBuildTicksSmall = t.ShipyardBuildTicksSmall,
             ShipyardBuildTicksMedium = t.ShipyardBuildTicksMedium,
-            ShipyardBuildTicksLarge = t.ShipyardBuildTicksLarge
+            ShipyardBuildTicksLarge = t.ShipyardBuildTicksLarge,
+            StationDestroyLossFraction = t.StationDestroyLossFraction,
+            StationDestroyInsuranceFraction = t.StationDestroyInsuranceFraction,
+            StationRebuildReturnFraction = t.StationRebuildReturnFraction,
+            ShipyardMaxNewShipsPerFaction = t.ShipyardMaxNewShipsPerFaction,
+            ShipyardOrderIntervalTicks = t.ShipyardOrderIntervalTicks,
+            FactoryRateFactor = t.FactoryRateFactor,
+            FactoryPeriodTicks = t.FactoryPeriodTicks,
+            PricePeriodTicks = t.PricePeriodTicks
         };
     }
 

@@ -14,6 +14,10 @@ namespace GlobalWar.Core.Strategy;
 public sealed class StrategyTickContext
 {
     public WorldModel World { get; init; } = null!;
+    /// <summary>8.2: runtime-only Q75 price snapshot cache (rebuilt every PricePeriodTicks), not serialized.</summary>
+    public Dictionary<int, SortedDictionary<string, float>>? PriceCache { get; set; }
+    public long PriceCacheTick { get; set; } = long.MinValue;
+    public StrategyState? PriceCacheState { get; set; }
     public List<WorldVector2> PlayerAnchors { get; init; } = new List<WorldVector2>();
     public float MaterializeRadius { get; init; } = StrategyConstants.MaterializeRadiusMeters;
     public float DematerializeRadius { get; init; } = StrategyConstants.DematerializeRadiusMeters;
@@ -136,9 +140,11 @@ public static class StrategySim
         ctx.ResetScratch();
         state.Tick++;
         long tick = state.Tick;
+        EnsureSortedLists(state);
         WarSystem.Initialize(state);
         StrategyTuning tuning = state.Tuning ??= new StrategyTuning();
         DepositRules.EnsureDeposits(state, world, tuning);
+        EconomyRules.EnsureEconomy(state.Economy);
         Dictionary<int, DepositState> deposits = DepositRules.BuildIndex(state.Economy);
 
         var stations = new Dictionary<int, StationRecord>();
@@ -164,6 +170,16 @@ public static class StrategySim
         PirateRespawnRules.Tick(state, world, tick);
         TerritoryState.Tick(state, world, tick);
         WarSystem.Tick(state, world, tick);
+
+        // 8.2: shipyard cycle runs at the very end of the tick, after contacts and sieges, so new
+        // fleets never fight in the tick they were built (they join next tick's passes).
+        EconomyCycle.CompleteOrders(state, stations, tick, tuning);
+        int orderInterval = tuning.ShipyardOrderIntervalTicks > 0 ? tuning.ShipyardOrderIntervalTicks : 1;
+        if (tick % orderInterval == 0)
+        {
+            Dictionary<int, SortedDictionary<string, float>> prices = EconomyCycle.Prices(state, ctx, tick, tuning);
+            EconomyCycle.TryOrderShips(state, ctx.OrderedStationsScratch, prices, tick, tuning);
+        }
 
         // Drop any fleet/convoy whose ships were all lost (order independent: sort by id first).
         var destroyedFleets = new List<FleetRecord>();
@@ -202,6 +218,41 @@ public static class StrategySim
         }
     }
 
+    /// <summary>8.2: state lists are canonically sorted by Id; re-sort in place if a caller shuffled them.</summary>
+    private static void EnsureSortedLists(StrategyState state)
+    {
+        // Fail closed: null entries in a corrupt state are rejected instead of being silently dropped.
+        for (int i = 0; i < state.Stations.Count; i++) if (state.Stations[i] == null) throw new InvalidOperationException("strategy state contains a null station record");
+        for (int i = 0; i < state.Fleets.Count; i++) if (state.Fleets[i] == null) throw new InvalidOperationException("strategy state contains a null fleet record");
+        for (int i = 0; i < state.Convoys.Count; i++) if (state.Convoys[i] == null) throw new InvalidOperationException("strategy state contains a null convoy record");
+        if (!IsSorted(state.Stations, s => s.Id)) state.Stations.Sort((a, b) => a.Id.CompareTo(b.Id));
+        if (!IsSorted(state.Fleets, f => f.Id)) state.Fleets.Sort((a, b) => a.Id.CompareTo(b.Id));
+        if (!IsSorted(state.Convoys, c => c.Id)) state.Convoys.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int i = 0; i < state.Fleets.Count; i++)
+        {
+            List<ShipRecord>? ships = state.Fleets[i].Ships;
+            if (ships == null) continue;
+            for (int s = 0; s < ships.Count; s++) if (ships[s] == null) throw new InvalidOperationException("strategy state contains a null ship record");
+            if (!IsSorted(ships, s => s.Id)) ships.Sort((a, b) => a.Id.CompareTo(b.Id));
+        }
+        for (int i = 0; i < state.Convoys.Count; i++)
+        {
+            List<ShipRecord>? ships = state.Convoys[i].Ships;
+            if (ships == null) continue;
+            for (int s = 0; s < ships.Count; s++) if (ships[s] == null) throw new InvalidOperationException("strategy state contains a null ship record");
+            if (!IsSorted(ships, s => s.Id)) ships.Sort((a, b) => a.Id.CompareTo(b.Id));
+        }
+    }
+
+    private static bool IsSorted<T>(List<T> list, Func<T, int> id)
+    {
+        for (int i = 1; i < list.Count; i++)
+        {
+            if (id(list[i - 1]) > id(list[i])) return false;
+        }
+        return true;
+    }
+
     private static void TickStations(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, long tick)
     {
         StrategyTuning tuning = state.Tuning ?? new StrategyTuning();
@@ -221,6 +272,22 @@ public static class StrategySim
                     station.Health = 1f;
                     station.Defense = MathF.Min(tuning.MaxStationDefense, station.Defense + tuning.StationRebuildDefenseBonus);
                     station.Inventory = StrategyInitializer.NewStationInventory();
+                    // 8.2: return the contractual share of the insured stock on rebuild (recycled metric).
+                    if (station.InsuranceInventory != null)
+                    {
+                        float returnFraction = float.IsFinite(tuning.StationRebuildReturnFraction) ? Math.Clamp(tuning.StationRebuildReturnFraction, 0f, 1f) : 0f;
+                        foreach (KeyValuePair<string, float> kv in station.InsuranceInventory)
+                        {
+                            if (InsuredEntryInvalid(kv.Key, kv.Value)) continue;
+                            float returned = EconomyRules.Round3(kv.Value * returnFraction);
+                            float added = returned > 0f ? EconomyRules.AddStock(station, kv.Key, returned, EconomyRules.OverflowCap) : 0f;
+                            if (added > 0f) EconomyRules.RecordRecycled(state.Economy, kv.Key, added);
+                            // Unreturned insurance share (and any overflow) is written off as lost.
+                            float writtenOff = EconomyRules.Round3(kv.Value - added);
+                            if (writtenOff > 0f) EconomyRules.RecordLost(state.Economy, kv.Key, writtenOff);
+                        }
+                        station.InsuranceInventory = null;
+                    }
                     station.LastProductionTick = tick;
                     string summary = "station-built station=" + station.Id + " faction=" + station.FactionId + " defense=" + station.Defense.ToString("0.0", CultureInfo.InvariantCulture) + " tick=" + tick;
                     AddEventAt(state, tick, StrategyEventKind.StationBuilt, station.FactionId, -1, station.Position, summary);
@@ -231,8 +298,14 @@ public static class StrategySim
                 }
                 continue;
             }
-            ProduceStation(station, tick);
+            // 8.2: base production (produced metrics) + factories every FactoryPeriodTicks (consumed/produced).
+            EconomyCycle.ApplyStationTick(state, station, tick, tuning);
         }
+    }
+
+    private static bool InsuredEntryInvalid(string key, float value)
+    {
+        return !ResourceCatalog.IsKnown(key) || !float.IsFinite(value) || value <= 0f;
     }
 
     private static void ResetOrder(FleetRecord fleet)
@@ -243,11 +316,6 @@ public static class StrategySim
         fleet.HuntPlayer = false;
     }
 
-    private static void ProduceStation(StationRecord station, long tick)
-    {
-        // 8.1: production lives in Core Economy (single implementation shared with EconomyTests).
-        EconomyRules.ApplyStationProduction(station, tick);
-    }
 
     private static void TickFleets(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, float maxR, long tick)
     {
@@ -369,7 +437,7 @@ public static class StrategySim
                     AddEvent(state, StrategyEventKind.StationResupplied, fleet.FactionId, -1, home.Position,
                         string.Format(CultureInfo.InvariantCulture, "station-resupplied station={0} fleet={1} tick={2}", home.Id, fleet.Id, tick));
                 }
-                float avgSupplies = ResupplyAndRepair(home, fleet.Ships, state.Tuning ?? new StrategyTuning());
+                float avgSupplies = ResupplyAndRepair(state, home, fleet.Ships, state.Tuning ?? new StrategyTuning());
                 if (avgSupplies < 99f && fleet.State != FleetState.Attack && !fleet.HuntPlayer)
                 {
                     // Stay docked until fully supplied (an active attack/hunt order is kept until its target changes).
@@ -410,17 +478,17 @@ public static class StrategySim
             bool pinned = IsPinned(convoy.Ships);
             if (convoy.Kind == ConvoyKind.Trade)
             {
-                TickTradeConvoy(convoy, pinned, stations, maxR);
+                TickTradeConvoy(state, ctx, convoy, pinned, stations, maxR, tick, tuning);
             }
             else
             {
-                TickMiningConvoy(convoy, pinned, stations, fields, deposits, maxR, tick, tuning);
+                TickMiningConvoy(state, convoy, pinned, stations, fields, deposits, maxR, tick, tuning);
             }
             convoy.Position = StrategyInitializer.ClampToDisk(convoy.Position, maxR);
         }
     }
 
-    private static void TickTradeConvoy(ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, float maxR)
+    private static void TickTradeConvoy(StrategyState state, StrategyTickContext ctx, ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, float maxR, long tick, StrategyTuning tuning)
     {
         if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? from) || !stations.TryGetValue(convoy.ToStationId, out StationRecord? to))
         {
@@ -442,7 +510,7 @@ public static class StrategySim
                 convoy.StateTicks++;
                 if (convoy.StateTicks >= StrategyConstants.LoadTicks)
                 {
-                    LoadCargo(convoy, from);
+                    LoadCargo(state, ctx, convoy, from, tick, tuning);
                     convoy.State = ConvoyState.EnRoute;
                     convoy.StateTicks = 0;
                 }
@@ -460,7 +528,7 @@ public static class StrategySim
                 convoy.StateTicks++;
                 if (convoy.StateTicks >= StrategyConstants.UnloadTicks)
                 {
-                    UnloadCargo(convoy, to);
+                    UnloadCargo(state, ctx, convoy, to, tick, tuning);
                     convoy.State = ConvoyState.Returning;
                     convoy.StateTicks = 0;
                 }
@@ -480,7 +548,7 @@ public static class StrategySim
         }
     }
 
-    private static void TickMiningConvoy(ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, Dictionary<int, DepositState> deposits, float maxR, long tick, StrategyTuning tuning)
+    private static void TickMiningConvoy(StrategyState state, ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, Dictionary<int, DepositState> deposits, float maxR, long tick, StrategyTuning tuning)
     {
         if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? home) || !fields.TryGetValue(convoy.FieldId, out AsteroidFieldRecord? field))
         {
@@ -521,9 +589,18 @@ public static class StrategySim
                 {
                     ore = 0f;
                 }
-                // 8.1: ore comes from the field deposit (depletes, regenerates); no deposit -> 0 gain.
+                // 8.2: ore comes from the field deposit (depletes, regenerates); produced=ore mined,
+                // transported=ore actually loaded (bounded by the hold).
                 float gain = DepositRules.MineOre(deposit, StrategyConstants.MinerRatePerTransport * transports, tick, tuning);
-                ore = MathF.Min(capacity, ore + gain);
+                if (gain > 0f)
+                {
+                    float added = MathF.Min(gain, MathF.Max(0f, capacity - ore));
+                    ore = MathF.Min(capacity, ore + added);
+                    EconomyRules.RecordProduced(state.Economy, ResourceKind.Ore, gain);
+                    EconomyRules.RecordTransported(state.Economy, ResourceKind.Ore, added);
+                    float spilled = EconomyRules.Round3(gain - added);
+                    if (spilled > 0f) EconomyRules.RecordLost(state.Economy, ResourceKind.Ore, spilled);
+                }
                 convoy.Cargo[ResourceKind.Ore] = ore;
                 if (ore >= capacity - 0.001f || convoy.StateTicks >= StrategyConstants.MiningMaxTicks)
                 {
@@ -546,8 +623,11 @@ public static class StrategySim
                 {
                     if (convoy.Cargo.TryGetValue(ResourceKind.Ore, out float oreUnload))
                     {
-                        string oreKey = deposit != null ? deposit.Ore : DepositRules.OreForField(field);
-                        EconomyRules.AddStock(home, oreKey, oreUnload, EconomyRules.OverflowCap);
+                        // 8.2: raw ore goes to the home stock (smelt factory converts ore -> iron);
+                        // anything above the overflow cap is lost, not silently dropped.
+                        float addedOre = EconomyRules.AddStock(home, ResourceKind.Ore, oreUnload, EconomyRules.OverflowCap);
+                        float lostOre = EconomyRules.Round3(oreUnload - addedOre);
+                        if (lostOre > 0f) EconomyRules.RecordLost(state.Economy, ResourceKind.Ore, lostOre);
                     }
                     convoy.Cargo.Clear();
                     convoy.State = ConvoyState.EnRoute;
@@ -560,7 +640,7 @@ public static class StrategySim
         }
     }
 
-    private static void LoadCargo(ConvoyRecord convoy, StationRecord from)
+    private static void LoadCargo(StrategyState state, StrategyTickContext ctx, ConvoyRecord convoy, StationRecord from, long tick, StrategyTuning tuning)
     {
         int transports = 0;
         for (int i = 0; i < convoy.Ships.Count; i++)
@@ -571,10 +651,11 @@ public static class StrategySim
             }
         }
         float capacity = 40f * Math.Max(1, transports);
-        string[] goods = StrategyInitializer.Goods;
+        Dictionary<int, SortedDictionary<string, float>> prices = EconomyCycle.Prices(state, ctx, tick, tuning);
+        string[] goods = StrategyInitializer.TradeGoods;
         string goodA = goods[(int)((uint)convoy.Id % (uint)goods.Length)];
         string goodB = goods[(int)(((uint)convoy.Id + 3u) % (uint)goods.Length)];
-        LoadGood(convoy, from, goodA, capacity);
+        LoadGood(state, convoy, from, goodA, capacity, prices);
         if (goodB != goodA)
         {
             // 8.1: the total hold is capacity (40 * transports), not 40*N + 20*N.
@@ -582,7 +663,7 @@ public static class StrategySim
             float remaining = capacity - used;
             if (remaining > 0f)
             {
-                LoadGood(convoy, from, goodB, MathF.Min(capacity * 0.5f, remaining));
+                LoadGood(state, convoy, from, goodB, MathF.Min(capacity * 0.5f, remaining), prices);
             }
         }
     }
@@ -597,7 +678,7 @@ public static class StrategySim
         return total;
     }
 
-    private static void LoadGood(ConvoyRecord convoy, StationRecord from, string good, float capacity)
+    private static void LoadGood(StrategyState state, ConvoyRecord convoy, StationRecord from, string good, float capacity, Dictionary<int, SortedDictionary<string, float>> prices)
     {
         if (capacity <= 0f || !float.IsFinite(capacity)) return;
         from.Inventory.TryGetValue(good, out float available);
@@ -614,17 +695,31 @@ public static class StrategySim
         float taken = EconomyRules.TakeStock(from, good, take);
         if (taken <= 0f) return;
         convoy.Cargo[good] = EconomyRules.Round3(current + taken);
+        EconomyRules.RecordTransported(state.Economy, good, taken);
+        // 8.2: the source station sells the cargo at its Q75 price.
+        if (state.Economy != null)
+        {
+            EconomyCycle.AddTradeCost(state.Economy, convoy.FactionId, EconomyRules.Round2(taken * EconomyCycle.PriceAt(prices, from.Id, good)));
+        }
     }
 
-    private static void UnloadCargo(ConvoyRecord convoy, StationRecord to)
+    private static void UnloadCargo(StrategyState state, StrategyTickContext ctx, ConvoyRecord convoy, StationRecord to, long tick, StrategyTuning tuning)
     {
+        Dictionary<int, SortedDictionary<string, float>> prices = EconomyCycle.Prices(state, ctx, tick, tuning);
         foreach (KeyValuePair<string, float> kv in convoy.Cargo)
         {
-            EconomyRules.AddStock(to, kv.Key, kv.Value, EconomyRules.OverflowCap);
+            if (!float.IsFinite(kv.Value) || kv.Value <= 0f) continue;
+            float added = EconomyRules.AddStock(to, kv.Key, kv.Value, EconomyRules.OverflowCap);
+            // 8.2: the destination station pays only for what it actually accepted (overflow is lost).
+            if (state.Economy != null)
+            {
+                if (added > 0f) EconomyCycle.AddTradeRevenue(state.Economy, convoy.FactionId, EconomyRules.Round2(added * EconomyCycle.PriceAt(prices, to.Id, kv.Key)));
+                float lost = EconomyRules.Round3(kv.Value - added);
+                if (lost > 0f) EconomyRules.RecordLost(state.Economy, kv.Key, lost);
+            }
         }
         convoy.Cargo.Clear();
     }
-
     private sealed class UnitRef
     {
         public bool IsFleet;
@@ -971,6 +1066,8 @@ public static class StrategySim
                 continue;
             }
             AutoBattleResult result = AutoBattle.Resolve(shipsA, a.Faction, shipsB, b.Faction, state.Seed, tick, a.Id, b.Id);
+            // 8.2: abstract battle losses are salvaged/lost without adding new ShipLost events.
+            EconomyCycle.RecordBattleLosses(state, result.LostShips, state.Tuning ?? new StrategyTuning());
             if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle; else a.Convoy!.NextBattleTick = nextBattle;
             if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle; else b.Convoy!.NextBattleTick = nextBattle;
             AddEvent(state, StrategyEventKind.BattleResolved, a.Faction, b.Faction, mid, result.Summary);
@@ -1570,11 +1667,49 @@ public static class StrategySim
 
     private static void DestroyStation(StrategyState state, WorldModel world, StationRecord station, int byFaction, long tick)
     {
+        // 8.2: idempotent guard - two besiegers in the same tick must not destroy/loot the station twice.
+        if (station.DestroyedAtTick > 0) return;
         int owner = station.FactionId;
         station.Health = 0f;
         // DestroyedAtTick == 0 means alive (rebuild/radar/planner checks use > 0): never let tick 0 look alive.
         station.DestroyedAtTick = tick > 0 ? tick : 1;
         station.IsMaterialized = false;
+        // 8.2: part of the stock is lost, the insured part is held until rebuild (exact split, no rounding leak).
+        EconomyState? economy = state.Economy;
+        if (economy != null) EconomyRules.EnsureEconomy(economy);
+        StrategyTuning tuning = state.Tuning ?? new StrategyTuning();
+        float lossFraction = float.IsFinite(tuning.StationDestroyLossFraction) ? Math.Clamp(tuning.StationDestroyLossFraction, 0f, 1f) : 0f;
+        float insuranceFraction = float.IsFinite(tuning.StationDestroyInsuranceFraction) ? Math.Clamp(tuning.StationDestroyInsuranceFraction, 0f, 1f) : 0f;
+        if (station.Inventory != null && station.Inventory.Count > 0)
+        {
+            var insured = new SortedDictionary<string, float>(StringComparer.Ordinal);
+            var keys = new List<string>(station.Inventory.Keys);
+            keys.Sort(StringComparer.Ordinal);
+            bool insuranceCoversRest = insuranceFraction >= 1f - lossFraction - 1e-5f;
+            for (int i = 0; i < keys.Count; i++)
+            {
+                string key = keys[i];
+                float stock = station.Inventory[key];
+                if (!float.IsFinite(stock) || stock <= 0f) continue;
+                float lost = lossFraction <= 0f ? 0f : EconomyRules.Round3(stock * lossFraction);
+                if (lost > stock) lost = stock;
+                float keep = EconomyRules.Round3(stock - lost);
+                float ins = insuranceCoversRest ? keep : EconomyRules.Round3(stock * insuranceFraction);
+                if (ins > keep) ins = keep;
+                if (lost > 0f) EconomyRules.RecordLost(economy, key, lost);
+                float uninsured = EconomyRules.Round3(keep - ins);
+                if (uninsured > 0f) EconomyRules.RecordLost(economy, key, uninsured);
+                if (ins > 0f) insured[key] = ins;
+            }
+            station.Inventory.Clear();
+            station.InsuranceInventory = insured.Count > 0 ? insured : null;
+        }
+        // 8.2: a destroyed yard cannot finish its orders - cancel them (resources stay consumed, no refund)
+        // so dead yards never block the faction shipyard cap until ReadyTick.
+        if (state.Economy?.ShipOrders != null && state.Economy.ShipOrders.Count > 0)
+        {
+            state.Economy.ShipOrders.RemoveAll(o => o != null && o.StationId == station.Id);
+        }
         // 7.5.1: clear S<id> pairs before events/territory so a throwing bookkeeping step cannot
         // leave an orphan pending pair for a dead station.
         RemovePendingForUnit(state, StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id));
@@ -1978,6 +2113,9 @@ public static class StrategySim
         {
             return 0;
         }
+        // 8.2: events/removal keep the caller's order (batch == sequential single calls); the salvage
+        // pass below sorts the lost ships by ShipRecordId so recycled/lost distribution is deterministic.
+        var lostShips = new List<ShipRecord>();
         var index = new Dictionary<int, (FleetRecord? Fleet, ConvoyRecord? Convoy, ShipRecord Ship)>();
         for (int i = 0; i < state.Fleets.Count; i++)
         {
@@ -2012,6 +2150,7 @@ public static class StrategySim
                 continue;
             }
             index.Remove(loss.ShipId);
+            if (entry.Ship != null) lostShips.Add(entry.Ship);
             long eventTick = tick >= 0 ? tick : state.Tick;
             if (entry.Fleet != null)
             {
@@ -2043,6 +2182,12 @@ public static class StrategySim
                         string.Format(CultureInfo.InvariantCulture, "convoy-lost faction={0} id={1}", convoy.FactionId, convoy.Id));
                 }
             }
+        }
+        // 8.2: lost ships are salvaged into the nearest living station (recycled) and the remainder is lost.
+        if (state.Economy != null && lostShips.Count > 0)
+        {
+            lostShips.Sort((x, y) => x.Id.CompareTo(y.Id));
+            EconomyCycle.RecordShipLosses(state, lostShips, state.Tuning ?? new StrategyTuning());
         }
         return removed;
     }
@@ -2165,9 +2310,15 @@ public static class StrategySim
         }
     }
 
-    private static float ResupplyAndRepair(StationRecord home, List<ShipRecord> ships, StrategyTuning tuning)
+    private static float ResupplyAndRepair(StrategyState state, StationRecord home, List<ShipRecord> ships, StrategyTuning tuning)
     {
+        float suppliesBefore = 0f;
+        if (home.Inventory != null && home.Inventory.TryGetValue(ResourceKind.Supplies, out float sb) && float.IsFinite(sb) && sb > 0f) suppliesBefore = sb;
         ResupplyAndRepairInternal(home, ships, tuning);
+        float suppliesAfter = 0f;
+        if (home.Inventory != null && home.Inventory.TryGetValue(ResourceKind.Supplies, out float sa) && float.IsFinite(sa) && sa > 0f) suppliesAfter = sa;
+        float spent = EconomyRules.Round3(suppliesBefore - suppliesAfter);
+        if (spent > 0f) EconomyRules.RecordConsumed(state.Economy, ResourceKind.Supplies, spent);
         return AverageSupplies(ships);
     }
 

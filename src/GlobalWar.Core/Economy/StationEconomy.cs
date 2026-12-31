@@ -5,9 +5,8 @@ using GlobalWar.Core.Strategy;
 namespace GlobalWar.Core.Economy;
 
 /// <summary>
-/// 8.1: Core station economy building blocks. Reuses StrategyConstants limits and the existing
-/// ProduceStation/repair formulas; all writes to station stock go through AddStock/TakeStock so
-/// values stay finite, non-negative and rounded deterministically.
+/// 8.1/8.2: Core station economy building blocks. Reuses StrategyConstants limits; all writes to
+/// station stock go through AddStock/TakeStock so values stay finite, non-negative and rounded.
 /// </summary>
 public static class EconomyRules
 {
@@ -16,30 +15,112 @@ public static class EconomyRules
     public const float OverflowCap = StrategyConstants.StationCap * 4f;
     public const float PriceSpread = 0.05f;
 
-    /// <summary>Q75 factory recipes (8.2 integrates them into the tick; 8.1 defines and tests them).</summary>
+    /// <summary>8.2 factory recipes (multi-input/output; applied in StrategySim by EconomyCycle).</summary>
     public static readonly IReadOnlyList<ProductionRecipe> Recipes = new[]
     {
-        new ProductionRecipe("ore-to-iron", ResourceKind.Ore, 1.0f, ResourceKind.Iron, 1.0f),
-        new ProductionRecipe("iron-to-supplies", ResourceKind.Iron, 0.01f, ResourceKind.Supplies, 0.005f),
-        new ProductionRecipe("supplies-to-ammo", ResourceKind.Supplies, 0.01f, ResourceKind.Ammo, 0.005f)
+        new ProductionRecipe("smelt", new[] { (ResourceKind.Ore, 0.02f) }, new[] { (ResourceKind.Iron, 0.02f) }),
+        new ProductionRecipe("supplies", new[] { (ResourceKind.Iron, 0.02f) }, new[] { (ResourceKind.Supplies, 0.01f) }),
+        new ProductionRecipe("ammo", new[] { (ResourceKind.Supplies, 0.01f), (ResourceKind.Copper, 0.005f) }, new[] { (ResourceKind.Ammo, 0.01f) }),
+        new ProductionRecipe("fuel", new[] { (ResourceKind.Supplies, 0.01f), (ResourceKind.Carbon, 0.005f) }, new[] { (ResourceKind.Fuel, 0.01f) })
     };
 
     public static float Round3(float value)
     {
-        if (!float.IsFinite(value))
-        {
-            return 0f;
-        }
+        if (!float.IsFinite(value)) return 0f;
         return MathF.Round(value, StockDecimals, MidpointRounding.AwayFromZero);
+    }
+
+    public static float Round2(float value)
+    {
+        if (!float.IsFinite(value)) return 0f;
+        return MathF.Round(value, 2, MidpointRounding.AwayFromZero);
+    }
+
+    /// <summary>Adds a non-negative flow amount (Round3); NaN/negative/overflow never lowers or corrupts the counter.</summary>
+    public static float SafeAdd(float current, float amount)
+    {
+        if (!float.IsFinite(current) || current < 0f) current = 0f;
+        if (!float.IsFinite(amount) || amount <= 0f) return Round3(current);
+        float next = Round3(current + amount);
+        if (!float.IsFinite(next) || next < current) return current;
+        return next;
     }
 
     private static float Current(SortedDictionary<string, float> stock, string resource)
     {
-        if (stock.TryGetValue(resource, out float value) && float.IsFinite(value) && value > 0f)
-        {
-            return value;
-        }
+        if (stock.TryGetValue(resource, out float value) && float.IsFinite(value) && value > 0f) return value;
         return 0f;
+    }
+
+    /// <summary>8.2: creates missing Stats containers/keys (12 catalog ids) without touching existing values.</summary>
+    public static void EnsureEconomy(EconomyState economy)
+    {
+        if (economy == null) throw new ArgumentNullException(nameof(economy));
+        economy.Stats ??= new SortedDictionary<string, ResourceFlow>(StringComparer.Ordinal);
+        for (int i = 0; i < ResourceCatalog.Ids.Count; i++)
+        {
+            string id = ResourceCatalog.Ids[i];
+            if (!economy.Stats.ContainsKey(id) || economy.Stats[id] == null) economy.Stats[id] = new ResourceFlow();
+        }
+        economy.ShipyardBuiltByFaction ??= new SortedDictionary<int, int>();
+        economy.TradeRevenue ??= new SortedDictionary<int, float>();
+        economy.TradeCost ??= new SortedDictionary<int, float>();
+        economy.ShipyardSpend ??= new SortedDictionary<int, float>();
+    }
+
+    public static void RecordProduced(EconomyState? economy, string resource, float amount)
+    {
+        if (economy?.Stats == null || amount <= 0f || !float.IsFinite(amount) || !ResourceCatalog.IsKnown(resource)) return;
+        if (!economy.Stats.TryGetValue(resource, out ResourceFlow? flow) || flow == null)
+        {
+            flow = new ResourceFlow();
+            economy.Stats[resource] = flow;
+        }
+        flow.AddProduced(amount);
+    }
+
+    public static void RecordConsumed(EconomyState? economy, string resource, float amount)
+    {
+        if (economy?.Stats == null || amount <= 0f || !float.IsFinite(amount) || !ResourceCatalog.IsKnown(resource)) return;
+        if (!economy.Stats.TryGetValue(resource, out ResourceFlow? flow) || flow == null)
+        {
+            flow = new ResourceFlow();
+            economy.Stats[resource] = flow;
+        }
+        flow.AddConsumed(amount);
+    }
+
+    public static void RecordTransported(EconomyState? economy, string resource, float amount)
+    {
+        if (economy?.Stats == null || amount <= 0f || !float.IsFinite(amount) || !ResourceCatalog.IsKnown(resource)) return;
+        if (!economy.Stats.TryGetValue(resource, out ResourceFlow? flow) || flow == null)
+        {
+            flow = new ResourceFlow();
+            economy.Stats[resource] = flow;
+        }
+        flow.AddTransported(amount);
+    }
+
+    public static void RecordLost(EconomyState? economy, string resource, float amount)
+    {
+        if (economy?.Stats == null || amount <= 0f || !float.IsFinite(amount) || !ResourceCatalog.IsKnown(resource)) return;
+        if (!economy.Stats.TryGetValue(resource, out ResourceFlow? flow) || flow == null)
+        {
+            flow = new ResourceFlow();
+            economy.Stats[resource] = flow;
+        }
+        flow.AddLost(amount);
+    }
+
+    public static void RecordRecycled(EconomyState? economy, string resource, float amount)
+    {
+        if (economy?.Stats == null || amount <= 0f || !float.IsFinite(amount) || !ResourceCatalog.IsKnown(resource)) return;
+        if (!economy.Stats.TryGetValue(resource, out ResourceFlow? flow) || flow == null)
+        {
+            flow = new ResourceFlow();
+            economy.Stats[resource] = flow;
+        }
+        flow.AddRecycled(amount);
     }
 
     /// <summary>Adds to the station stock; never drops an already over-cap value; NaN/negative amount adds 0.</summary>
@@ -83,60 +164,90 @@ public static class EconomyRules
     }
 
     /// <summary>
-    /// Existing ProduceStation logic (StrategySim.ProduceStation): supplies/ammo/fuel at
-    /// StationProductionPerTick, the other StationStock keys at half rate, cap max(StationCap, current).
+    /// 8.2 station base production: every catalog resource except ore. supplies/ammo/fuel at
+    /// StationProductionPerTick (0.02/s), the other 8 materials at half rate (0.01/s); cap max(StationCap, current).
+    /// Returns the amount actually added per resource (for the produced counter).
     /// </summary>
-    public static void ApplyStationProduction(StationRecord station, long tick)
+    public static SortedDictionary<string, float> ApplyStationProduction(StationRecord station, long tick)
     {
         if (station == null) throw new ArgumentNullException(nameof(station));
+        var added = new SortedDictionary<string, float>(StringComparer.Ordinal);
         station.LastProductionTick = tick;
-        for (int i = 0; i < StrategyInitializer.StationStock.Length; i++)
+        station.Inventory ??= new SortedDictionary<string, float>(StringComparer.Ordinal);
+        for (int i = 0; i < ResourceCatalog.All.Count; i++)
         {
-            string key = StrategyInitializer.StationStock[i];
+            string key = ResourceCatalog.All[i].Id;
+            if (key == ResourceKind.Ore) continue;
             float add = key is ResourceKind.Supplies or ResourceKind.Ammo or ResourceKind.Fuel
                 ? StrategyConstants.StationProductionPerTick
                 : StrategyConstants.StationProductionPerTick * 0.5f;
-            float cur = Current(station.Inventory ??= new SortedDictionary<string, float>(StringComparer.Ordinal), key);
+            float cur = Current(station.Inventory, key);
             float cap = MathF.Max(StrategyConstants.StationCap, cur);
-            AddStock(station, key, add, cap);
+            float delta = AddStock(station, key, add, cap);
+            if (delta > 0f) added[key] = delta;
         }
-    }
-
-    /// <summary>
-    /// Applies a factory recipe for the given ticks. Atomic: returns 0 and consumes nothing when the
-    /// input stock cannot cover inputPerTick * ticks. Returns the rounded output produced.
-    /// </summary>
-    public static float ApplyRecipe(StationRecord station, ProductionRecipe recipe, int ticks)
-    {
-        if (station == null) throw new ArgumentNullException(nameof(station));
-        if (recipe == null) throw new ArgumentNullException(nameof(recipe));
-        if (ticks <= 0) return 0f;
-        if (!ResourceCatalog.IsKnown(recipe.Input) || !ResourceCatalog.IsKnown(recipe.Output)) return 0f;
-        float inputNeed = recipe.InputPerTick * ticks;
-        float output = recipe.OutputPerTick * ticks;
-        if (!float.IsFinite(inputNeed) || inputNeed <= 0f || !float.IsFinite(output) || output <= 0f) return 0f;
-        SortedDictionary<string, float> inv = station.Inventory ??= new SortedDictionary<string, float>(StringComparer.Ordinal);
-        float have = Current(inv, recipe.Input);
-        if (have + 0.0001f < inputNeed) return 0f;
-        // Atomic output check: if the output stock cannot take the whole output (overflow cap), do nothing.
-        float curOut = Current(inv, recipe.Output);
-        float outCap = MathF.Max(OverflowCap, curOut);
-        float outputRounded = Round3(output);
-        if (Round3(outCap - curOut) + 0.0001f < outputRounded) return 0f;
-        float taken = TakeStock(station, recipe.Input, inputNeed);
-        if (taken + 0.0001f < inputNeed)
-        {
-            AddStock(station, recipe.Input, taken, OverflowCap);
-            return 0f;
-        }
-        float added = AddStock(station, recipe.Output, output, OverflowCap);
-        if (added <= 0f) AddStock(station, recipe.Input, taken, OverflowCap);
         return added;
     }
 
     /// <summary>
+    /// 8.2 multi-input/output factory recipe. Atomic: if any input is short or any output lacks
+    /// headroom up to OverflowCap, returns empty and changes nothing. Inputs and outputs scale with
+    /// ticks * tuning.FactoryRateFactor. Records consumed/produced in state.Economy when provided.
+    /// Returns the actually added outputs.
+    /// </summary>
+    public static SortedDictionary<string, float> ApplyRecipe(StrategyState? state, StationRecord station, ProductionRecipe recipe, int ticks, StrategyTuning? tuning = null)
+    {
+        var produced = new SortedDictionary<string, float>(StringComparer.Ordinal);
+        if (station == null) throw new ArgumentNullException(nameof(station));
+        if (recipe == null) throw new ArgumentNullException(nameof(recipe));
+        if (ticks <= 0 || recipe.Inputs == null || recipe.Outputs == null || recipe.Inputs.Length == 0 || recipe.Outputs.Length == 0) return produced;
+        float factor = tuning != null ? tuning.FactoryRateFactor : 1f;
+        if (!float.IsFinite(factor) || factor <= 0f) factor = 1f;
+        float scale = ticks * factor;
+        if (!float.IsFinite(scale) || scale <= 0f) return produced;
+        SortedDictionary<string, float> inv = station.Inventory ??= new SortedDictionary<string, float>(StringComparer.Ordinal);
+
+        for (int i = 0; i < recipe.Inputs.Length; i++)
+        {
+            (string inputId, float perTick) = recipe.Inputs[i];
+            if (!ResourceCatalog.IsKnown(inputId) || !float.IsFinite(perTick) || perTick <= 0f) return produced;
+            float need = perTick * scale;
+            if (!float.IsFinite(need) || Current(inv, inputId) + 0.0001f < need) return produced;
+        }
+        for (int i = 0; i < recipe.Outputs.Length; i++)
+        {
+            (string outputId, float perTick) = recipe.Outputs[i];
+            if (!ResourceCatalog.IsKnown(outputId) || !float.IsFinite(perTick) || perTick <= 0f) return produced;
+            float outAmount = perTick * scale;
+            float roundOut = Round3(outAmount);
+            if (!float.IsFinite(roundOut) || roundOut <= 0f) return produced;
+            float curOut = Current(inv, outputId);
+            float outCap = MathF.Max(OverflowCap, curOut);
+            if (Round3(outCap - curOut) + 0.0001f < roundOut) return produced;
+        }
+
+        for (int i = 0; i < recipe.Inputs.Length; i++)
+        {
+            (string inputId, float perTick) = recipe.Inputs[i];
+            float taken = TakeStock(station, inputId, perTick * scale);
+            RecordConsumed(state?.Economy, inputId, taken);
+        }
+        for (int i = 0; i < recipe.Outputs.Length; i++)
+        {
+            (string outputId, float perTick) = recipe.Outputs[i];
+            float added = AddStock(station, outputId, perTick * scale, OverflowCap);
+            if (added > 0f)
+            {
+                produced[outputId] = added;
+                RecordProduced(state?.Economy, outputId, added);
+            }
+        }
+        return produced;
+    }
+
+    /// <summary>
     /// Paid repair at a station: 1 tick = 1 s, +RepairPerTick HealthFraction, costs RepairSupplyPerTick
-    /// of station supplies. Returns the applied HealthFraction delta (0 when no supplies/dead/full).
+    /// of station supplies. Returns the applied HealthFraction delta (0 when no supplies/dead/full/NaN).
     /// </summary>
     public static float RepairStep(StationRecord station, ShipRecord ship, StrategyTuning tuning)
     {
@@ -167,7 +278,7 @@ public static class EconomyRules
         return Math.Max(1, (int)MathF.Ceiling(missing / StrategyConstants.RepairPerTick - 0.0001f));
     }
 
-    /// <summary>Resource cost of a ship (abstract shipyard, no physical part until 11b).</summary>
+    /// <summary>Resource cost of a ship including all 11 non-ore catalog resources (abstract shipyard).</summary>
     public static ShipCost GetShipCost(ShipClass shipClass, ShipRole role, StrategyTuning tuning)
     {
         tuning ??= new StrategyTuning();
@@ -195,9 +306,18 @@ public static class EconomyRules
                 break;
         }
         float roleFactor = RoleCostFactor(role);
-        cost.Resources[ResourceKind.Iron] = Round3(20f * scale * roleFactor);
-        cost.Resources[ResourceKind.Copper] = Round3(10f * scale * roleFactor);
-        cost.Resources[ResourceKind.Carbon] = Round3(5f * scale * roleFactor);
+        float f = scale * roleFactor;
+        cost.Resources[ResourceKind.Iron] = Round3(20f * f);
+        cost.Resources[ResourceKind.Copper] = Round3(10f * f);
+        cost.Resources[ResourceKind.Carbon] = Round3(5f * f);
+        cost.Resources[ResourceKind.Gold] = Round3(2f * f);
+        cost.Resources[ResourceKind.Tritanium] = Round3(1f * f);
+        cost.Resources[ResourceKind.Sulfur] = Round3(1f * f);
+        cost.Resources[ResourceKind.Uranium] = Round3(1f * f);
+        cost.Resources[ResourceKind.Hyperium] = Round3(0.5f * f);
+        cost.Resources[ResourceKind.Ammo] = Round3(2f * f);
+        cost.Resources[ResourceKind.Fuel] = Round3(2f * f);
+        cost.Resources[ResourceKind.Supplies] = Round3(5f * f);
         long ticks = (long)MathF.Round(baseTicks * roleFactor, MidpointRounding.AwayFromZero);
         cost.BuildTicks = Math.Max(1L, ticks);
         return cost;
@@ -272,7 +392,8 @@ public static class EconomyRules
         }
         foreach (KeyValuePair<string, float> kv in cost.Resources)
         {
-            TakeStock(station, kv.Key, kv.Value);
+            float taken = TakeStock(station, kv.Key, kv.Value);
+            EconomyRules.RecordConsumed(state.Economy, kv.Key, taken);
         }
         long readyTick = tick > long.MaxValue - cost.BuildTicks ? long.MaxValue : tick + cost.BuildTicks;
         var order = new ShipOrderRecord
@@ -320,8 +441,8 @@ public static class EconomyRules
     }
 
     /// <summary>
-    /// 8.1 recycling abstraction: recovers SalvageFraction of a ship's material cost into the station
-    /// stock. Called by 8.2 when a ship is lost; returns the recovered resources.
+    /// 8.1/8.2 recycling abstraction: recovers SalvageFraction of a ship's material cost into the
+    /// station stock. Returns the recovered resources.
     /// </summary>
     public static SortedDictionary<string, float> SalvageShip(ShipRecord? ship, StationRecord station, StrategyTuning tuning)
     {

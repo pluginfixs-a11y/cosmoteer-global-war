@@ -114,27 +114,49 @@ public class EconomyTests
     [Fact]
     public void Recipes_AreAtomicAndScaleWithTicks()
     {
-        ProductionRecipe recipe = EconomyRules.Recipes.Single(r => r.Id == "iron-to-supplies");
+        ProductionRecipe recipe = EconomyRules.Recipes.Single(r => r.Id == "supplies");
         StationRecord station = Station(iron: 1000f, supplies: 10f);
-        Assert.Equal(0.5f, EconomyRules.ApplyRecipe(station, recipe, 100));
-        Assert.Equal(999f, station.Inventory[ResourceKind.Iron]);
-        Assert.Equal(10.5f, station.Inventory[ResourceKind.Supplies]);
+        SortedDictionary<string, float> produced = EconomyRules.ApplyRecipe(null, station, recipe, 100);
+        Assert.Equal(1f, produced[ResourceKind.Supplies]);
+        Assert.Equal(998f, station.Inventory[ResourceKind.Iron]);
+        Assert.Equal(11f, station.Inventory[ResourceKind.Supplies]);
 
         StationRecord poor = Station(iron: 0.5f, supplies: 10f);
-        Assert.Equal(0f, EconomyRules.ApplyRecipe(poor, recipe, 100));
+        Assert.Empty(EconomyRules.ApplyRecipe(null, poor, recipe, 100));
         Assert.Equal(0.5f, poor.Inventory[ResourceKind.Iron]);
         Assert.Equal(10f, poor.Inventory[ResourceKind.Supplies]);
-        Assert.Equal(0f, EconomyRules.ApplyRecipe(poor, recipe, 0));
-        Assert.Equal(3, EconomyRules.Recipes.Count);
+        Assert.Empty(EconomyRules.ApplyRecipe(null, poor, recipe, 0));
+        Assert.Equal(4, EconomyRules.Recipes.Count);
+
+        // Multi-input recipe (ammo: supplies + copper) consumes both inputs and produces ammo.
+        ProductionRecipe ammo = EconomyRules.Recipes.Single(r => r.Id == "ammo");
+        StationRecord ammoStation = Station(supplies: 10f, copper: 10f);
+        SortedDictionary<string, float> ammoOut = EconomyRules.ApplyRecipe(null, ammoStation, ammo, 100);
+        Assert.Equal(1f, ammoOut[ResourceKind.Ammo]);
+        Assert.Equal(9f, ammoStation.Inventory[ResourceKind.Supplies]);
+        Assert.Equal(9.5f, ammoStation.Inventory[ResourceKind.Copper]);
 
         // Output full (overflow cap) -> atomic: input is not consumed.
         StationRecord fullOut = Station(iron: 10f);
         fullOut.Inventory[ResourceKind.Supplies] = EconomyRules.OverflowCap;
-        Assert.Equal(0f, EconomyRules.ApplyRecipe(fullOut, recipe, 1));
+        Assert.Empty(EconomyRules.ApplyRecipe(null, fullOut, recipe, 1));
         Assert.Equal(10f, fullOut.Inventory[ResourceKind.Iron]);
         Assert.Equal(EconomyRules.OverflowCap, fullOut.Inventory[ResourceKind.Supplies]);
-    }
 
+        // FactoryRateFactor scales both inputs and outputs; consumed/produced counters are recorded.
+        StrategyState st = NewState();
+        EconomyRules.EnsureEconomy(st.Economy);
+        StationRecord stStation = Station(supplies: 100f, copper: 100f);
+        stStation.Id = st.Stations[0].Id;
+        var tuning2 = new StrategyTuning { FactoryRateFactor = 2f };
+        EconomyRules.ApplyRecipe(st, stStation, ammo, 10, tuning2);
+        Assert.Equal(0.2f, stStation.Inventory[ResourceKind.Ammo]);
+        Assert.Equal(99.8f, stStation.Inventory[ResourceKind.Supplies]);
+        Assert.Equal(99.9f, stStation.Inventory[ResourceKind.Copper]);
+        Assert.Equal(0.2f, st.Economy.Stats[ResourceKind.Supplies].Consumed);
+        Assert.Equal(0.1f, st.Economy.Stats[ResourceKind.Copper].Consumed);
+        Assert.Equal(0.2f, st.Economy.Stats[ResourceKind.Ammo].Produced);
+    }
     // ---------- Repair / salvage / shipyard ----------
 
     [Fact]
@@ -194,6 +216,9 @@ public class EconomyTests
         Assert.Equal(20f, small.Resources[ResourceKind.Iron]);
         Assert.Equal(10f, small.Resources[ResourceKind.Copper]);
         Assert.Equal(5f, small.Resources[ResourceKind.Carbon]);
+        Assert.Equal(2f, small.Resources[ResourceKind.Gold]);
+        Assert.Equal(0.5f, small.Resources[ResourceKind.Hyperium]);
+        Assert.Equal(5f, small.Resources[ResourceKind.Supplies]);
         Assert.Equal(600, small.BuildTicks);
         Assert.Equal(1800, EconomyRules.GetShipCost(ShipClass.Medium, ShipRole.Combat, tuning).BuildTicks);
         Assert.Equal(5400, EconomyRules.GetShipCost(ShipClass.Large, ShipRole.Combat, tuning).BuildTicks);
@@ -206,10 +231,19 @@ public class EconomyTests
         station.Inventory[ResourceKind.Iron] = 100f;
         station.Inventory[ResourceKind.Copper] = 50f;
         station.Inventory[ResourceKind.Carbon] = 30f;
+        foreach (string key in StrategyInitializer.TradeGoods) { if (key != ResourceKind.Iron && key != ResourceKind.Copper && key != ResourceKind.Carbon) station.Inventory[key] = 100f; }
         Assert.True(EconomyRules.TryPlaceOrder(state, station, "blueprint.small", ShipRole.Combat, ShipClass.Small, 100, tuning, out string error), error);
         Assert.Equal(80f, station.Inventory[ResourceKind.Iron]);
         Assert.Equal(40f, station.Inventory[ResourceKind.Copper]);
         Assert.Equal(25f, station.Inventory[ResourceKind.Carbon]);
+        Assert.Equal(98f, station.Inventory[ResourceKind.Gold]);
+        Assert.Equal(99f, station.Inventory[ResourceKind.Tritanium]);
+        Assert.Equal(99f, station.Inventory[ResourceKind.Sulfur]);
+        Assert.Equal(99f, station.Inventory[ResourceKind.Uranium]);
+        Assert.Equal(99.5f, station.Inventory[ResourceKind.Hyperium]);
+        Assert.Equal(98f, station.Inventory[ResourceKind.Ammo]);
+        Assert.Equal(98f, station.Inventory[ResourceKind.Fuel]);
+        Assert.Equal(95f, station.Inventory[ResourceKind.Supplies]);
         ShipOrderRecord order = Assert.Single(state.Economy.ShipOrders);
         Assert.Equal(1, order.Id);
         Assert.Equal(700, order.ReadyTick);
@@ -235,6 +269,7 @@ public class EconomyTests
         station.Inventory[ResourceKind.Iron] = 100f;
         station.Inventory[ResourceKind.Copper] = 50f;
         station.Inventory[ResourceKind.Carbon] = 30f;
+        foreach (string key in StrategyInitializer.TradeGoods) { if (key != ResourceKind.Iron && key != ResourceKind.Copper && key != ResourceKind.Carbon) station.Inventory[key] = 100f; }
         state.Economy.NextOrderId = int.MaxValue;
         Assert.False(EconomyRules.TryPlaceOrder(state, station, "blueprint.small", ShipRole.Combat, ShipClass.Small, 100, tuning, out string overflowErr));
         Assert.Contains("overflow", overflowErr);
@@ -401,7 +436,7 @@ public class EconomyTests
         DepositState deposit = state.Economy.Deposits.Single(d => d.FieldId == convoy.FieldId);
         deposit.Remaining = 5f;
         deposit.LastMinedTick = 0;
-        home.Inventory[deposit.Ore] = 100f;
+        home.Inventory[ResourceKind.Ore] = 0f;
         convoy.Cargo.Clear();
         convoy.State = ConvoyState.Loading;
         convoy.StateTicks = StrategyConstants.MiningMaxTicks - 1;
@@ -418,7 +453,7 @@ public class EconomyTests
         for (int i = 0; i < StrategyConstants.UnloadTicks; i++) StrategySim.Tick(state, Ctx());
         Assert.Equal(ConvoyState.EnRoute, convoy.State);
         Assert.Empty(convoy.Cargo);
-        Assert.Equal(100f + mined, home.Inventory[deposit.Ore], 2);
+        Assert.Equal(mined, home.Inventory[ResourceKind.Ore], 2);
     }
 
     // ---------- Trade cargo capacity (8.1 minor bugfix) ----------
@@ -432,7 +467,7 @@ public class EconomyTests
         convoy.Ships.Clear();
         convoy.Ships.Add(transport);
         StationRecord from = state.Stations.Single(s => s.Id == convoy.FromStationId);
-        string[] goods = StrategyInitializer.Goods;
+        string[] goods = StrategyInitializer.TradeGoods;
         string goodA = goods[(int)((uint)convoy.Id % (uint)goods.Length)];
         string goodB = goods[(int)(((uint)convoy.Id + 3u) % (uint)goods.Length)];
         from.Inventory[goodA] = 5000f;
@@ -505,9 +540,7 @@ public class EconomyTests
         DepositRules.MineOre(deposit, 12.5f, 7, s.Tuning);
         s.Tick = 10;
         StationRecord station = s.Stations.First(st => st.FactionId == StrategyFactions.CoalitionA && st.DestroyedAtTick == 0);
-        station.Inventory[ResourceKind.Iron] = 100f;
-        station.Inventory[ResourceKind.Copper] = 50f;
-        station.Inventory[ResourceKind.Carbon] = 30f;
+        station.Inventory = StrategyInitializer.NewStationInventory();
         Assert.True(EconomyRules.TryPlaceOrder(s, station, "blueprint.small", ShipRole.Combat, ShipClass.Small, 10, s.Tuning, out _));
         string json = GlobalWarStateCodec.Serialize(migrated);
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(json);
@@ -591,9 +624,7 @@ public class EconomyTests
         StrategyState s = save.Strategy!;
         s.Tick = 10;
         StationRecord station = s.Stations.First(st => st.FactionId == StrategyFactions.CoalitionA && st.DestroyedAtTick == 0);
-        station.Inventory[ResourceKind.Iron] = 100f;
-        station.Inventory[ResourceKind.Copper] = 50f;
-        station.Inventory[ResourceKind.Carbon] = 30f;
+        station.Inventory = StrategyInitializer.NewStationInventory();
         Assert.True(EconomyRules.TryPlaceOrder(s, station, "blueprint.small", ShipRole.Combat, ShipClass.Small, 10, s.Tuning, out _));
         DepositRules.MineOre(s.Economy.Deposits[0], 3.5f, 10, s.Tuning);
         s.Tuning.DepositRegenPerTick = 0.33f;

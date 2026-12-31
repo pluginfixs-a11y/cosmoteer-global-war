@@ -361,6 +361,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             UpdateWorldVisibility();
             _asteroidLod.Tick(Game, State);
             _strategy.Update(Game, State);
+            // 8.2: the strategy runtime applies Main trade/expense deltas to PlayerState.Money, so the
+            // cached save-header money must be refreshed after it (not only before it).
+            _cachedMoney = State.Profile.Money;
             _radar.Update(Game, State);
         }
         catch (Exception ex)

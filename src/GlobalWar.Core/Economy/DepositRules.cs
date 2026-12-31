@@ -60,6 +60,7 @@ public static class DepositRules
         tuning ??= state.Tuning ?? new StrategyTuning();
         state.Economy ??= new EconomyState();
         EconomyState economy = state.Economy;
+        EconomyRules.EnsureEconomy(economy);
         economy.ShipOrders ??= new List<ShipOrderRecord>();
         float maxOre = MaxOre(tuning);
         var valid = new Dictionary<int, AsteroidFieldRecord>();

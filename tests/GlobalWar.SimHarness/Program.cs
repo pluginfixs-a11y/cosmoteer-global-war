@@ -277,6 +277,24 @@ internal static class Program
             negative ? 1 : 0, nan ? 1 : 0, outside ? 1 : 0, invariants ? 1 : 0, avg, p50, p99, max, per1000Avg, per1000P99, hash,
             stationsBuilt, stationsDestroyed, stationsCaptured, sectorCaptures, resettles, capitulations, capitulationTick, winner, newsCount, lastNewsId, maxFullControlTicks, fronts, shareA, shareB, capA ? 1 : 0, capB ? 1 : 0, playerThreat, playerActions);
         Console.WriteLine(line);
+        // 8.2: economy totals (console summary; the SIM line above keeps its format).
+        if (state.Economy?.Stats != null)
+        {
+            float pTot = 0f, cTot = 0f, tTot = 0f, lTot = 0f, rTot = 0f;
+            foreach (ResourceFlow flow in state.Economy.Stats.Values)
+            {
+                if (flow == null) continue;
+                pTot += flow.Produced;
+                cTot += flow.Consumed;
+                tTot += flow.Transported;
+                lTot += flow.Lost;
+                rTot += flow.Recycled;
+            }
+            Console.WriteLine(string.Format(
+                CultureInfo.InvariantCulture,
+                "ECON producedTotal={0:0.###} consumedTotal={1:0.###} transportedTotal={2:0.###} lostTotal={3:0.###} recycledTotal={4:0.###} shipsBuilt={5} stationsBuilt={6} stationsDestroyed={7}",
+                pTot, cTot, tTot, lTot, rTot, state.Economy.ShipsBuilt, stationsBuilt, stationsDestroyed));
+        }
         if (determinism)
         {
             // Second independent run with the same seed/world: state hash and counts must match.
@@ -353,6 +371,10 @@ internal static class Program
                 ["economyDepositOre"] = state.Economy?.Deposits?.Sum(d => d != null && float.IsFinite(d.Remaining) ? d.Remaining : 0f) ?? 0f,
                 ["economyDepositsDepleted"] = state.Economy?.Deposits?.Count(d => d != null && d.Remaining <= 0f) ?? 0,
                 ["economyShipOrders"] = state.Economy?.ShipOrders?.Count ?? 0,
+                ["resourceFlows"] = ResourceFlows(state),
+                ["shipsBuilt"] = state.Economy?.ShipsBuilt ?? 0,
+                ["stationsDestroyed"] = state.War?.Stats?.StationsDestroyed ?? 0,
+                ["stationsRebuilt"] = state.War?.Stats?.StationsBuilt ?? 0,
                 ["bucketMinutes"] = bucketMinutes,
                 ["bucketBattles"] = bucketBattles,
                 ["bucketPending"] = bucketPending,
@@ -1303,6 +1325,61 @@ internal static class Program
             if (order.StartTick < 0 || order.ReadyTick < order.StartTick) invariants = true;
         }
         if (economy.NextOrderId <= maxOrderId || economy.NextOrderId <= 0) invariants = true;
+        if (economy.Stats == null || economy.Stats.Count != ResourceCatalog.Ids.Count) invariants = true;
+        else
+        {
+            foreach (string id in ResourceCatalog.Ids)
+            {
+                if (!economy.Stats.TryGetValue(id, out ResourceFlow? flow) || flow == null || !flow.IsValid()) invariants = true;
+            }
+            foreach (string key in economy.Stats.Keys) if (!ResourceCatalog.IsKnown(key)) invariants = true;
+        }
+        if (economy.ShipsBuilt < 0) invariants = true;
+        if (economy.ShipyardBuiltByFaction == null || economy.TradeRevenue == null || economy.TradeCost == null || economy.ShipyardSpend == null) invariants = true;
+        else
+        {
+            int fleetCap = state.Tuning != null && state.Tuning.ShipyardMaxNewShipsPerFaction > 0 ? state.Tuning.ShipyardMaxNewShipsPerFaction : 0;
+            foreach (KeyValuePair<int, int> kv in economy.ShipyardBuiltByFaction)
+            {
+                if (!FactionModel.IsKnown(kv.Key) || kv.Value < 0) invariants = true;
+                if (fleetCap > 0 && kv.Value > fleetCap) invariants = true;
+            }
+            foreach (SortedDictionary<int, float> map in new[] { economy.TradeRevenue, economy.TradeCost, economy.ShipyardSpend })
+            {
+                foreach (KeyValuePair<int, float> kv in map)
+                {
+                    if (!FactionModel.IsKnown(kv.Key) || float.IsNaN(kv.Value) || float.IsInfinity(kv.Value) || kv.Value < 0f) invariants = true;
+                }
+            }
+        }
+        foreach (StationRecord station in state.Stations)
+        {
+            if (station.InsuranceInventory == null) continue;
+            if (station.DestroyedAtTick <= 0) invariants = true;
+            foreach (KeyValuePair<string, float> kv in station.InsuranceInventory)
+            {
+                if (!ResourceCatalog.IsKnown(kv.Key) || float.IsNaN(kv.Value) || float.IsInfinity(kv.Value) || kv.Value < 0f) invariants = true;
+            }
+        }
+    }
+
+    private static SortedDictionary<string, Dictionary<string, float>> ResourceFlows(StrategyState state)
+    {
+        var flows = new SortedDictionary<string, Dictionary<string, float>>(StringComparer.Ordinal);
+        foreach (string id in ResourceCatalog.Ids)
+        {
+            ResourceFlow? flow = null;
+            state.Economy?.Stats?.TryGetValue(id, out flow);
+            flows[id] = new Dictionary<string, float>
+            {
+                ["produced"] = flow?.Produced ?? 0f,
+                ["consumed"] = flow?.Consumed ?? 0f,
+                ["transported"] = flow?.Transported ?? 0f,
+                ["lost"] = flow?.Lost ?? 0f,
+                ["recycled"] = flow?.Recycled ?? 0f
+            };
+        }
+        return flows;
     }
 
     private static SortedDictionary<string, float> ResourceTotals(StrategyState state)

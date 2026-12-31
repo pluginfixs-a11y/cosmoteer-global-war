@@ -8,6 +8,7 @@ using Cosmoteer.Generators.Simulation;
 using Cosmoteer.Ships;
 using Cosmoteer.Ships.Commands;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.Economy;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Halfling.Geometry;
@@ -137,6 +138,10 @@ internal sealed class StrategyRuntime
     // timeout/cancel) the same battle must not silently re-arm a new probe every frame.
     private int _battleProbeBaseline = -1;
     private bool _battleProbeLatched;
+    // 8.2: economy money flow baselines for the Main player (coalition A), reset on Bind/load.
+    private float _moneyBaselineRevenue;
+    private float _moneyBaselineCost;
+    private float _moneyBaselineSpend;
 
     public string CachedStateJson => _cachedStateJson;
 
@@ -144,6 +149,71 @@ internal sealed class StrategyRuntime
     public long LiveRevision => _liveRevision;
 
     public IReadOnlyDictionary<int, Ship> MaterializedShips => _shipsByRecordId;
+
+    /// <summary>8.2: resets money flow baselines on bind/load so past trade never pays out retroactively.</summary>
+    private void ResetMoneyBaselines(GlobalWarSaveState? state)
+    {
+        EconomyState? economy = state?.Strategy?.Economy;
+        int faction = StrategyFactions.CoalitionA;
+        float rev = 0f, cost = 0f, spend = 0f;
+        if (economy != null)
+        {
+            economy.TradeRevenue?.TryGetValue(faction, out rev);
+            economy.TradeCost?.TryGetValue(faction, out cost);
+            economy.ShipyardSpend?.TryGetValue(faction, out spend);
+        }
+        _moneyBaselineRevenue = float.IsFinite(rev) ? rev : 0f;
+        _moneyBaselineCost = float.IsFinite(cost) ? cost : 0f;
+        _moneyBaselineSpend = float.IsFinite(spend) ? spend : 0f;
+    }
+
+    /// <summary>
+    /// 8.2: in Main mode trade revenue/expenses of coalition A are applied to PlayerState.Money (the
+    /// manager mirrors it into Profile.Money on the next frame). Observer/DevShow are never touched.
+    /// </summary>
+    private void ApplyPlayerMoneyFromEconomy(GameRoot game, GlobalWarSaveState state)
+    {
+        if (game == null || state == null || state.PlayMode != GlobalWarPlayMode.Main) return;
+        EconomyState? economy = state.Strategy?.Economy;
+        if (economy == null) return;
+        int faction = StrategyFactions.CoalitionA;
+        float rev = 0f, cost = 0f, spend = 0f;
+        economy.TradeRevenue?.TryGetValue(faction, out rev);
+        economy.TradeCost?.TryGetValue(faction, out cost);
+        economy.ShipyardSpend?.TryGetValue(faction, out spend);
+        if (!float.IsFinite(rev)) rev = _moneyBaselineRevenue;
+        if (!float.IsFinite(cost)) cost = _moneyBaselineCost;
+        if (!float.IsFinite(spend)) spend = _moneyBaselineSpend;
+        float pendingRev = MathF.Max(0f, rev - _moneyBaselineRevenue);
+        float pendingCost = MathF.Max(0f, cost - _moneyBaselineCost);
+        float pendingSpend = MathF.Max(0f, spend - _moneyBaselineSpend);
+        if (pendingRev <= 0f && pendingCost <= 0f && pendingSpend <= 0f) return;
+        // Only whole units are applied; fractional remainders stay pending in the baseline so
+        // sub-unit trade flows are not lost to rounding on every frame.
+        float applyRev = pendingRev >= 0.5f ? MathF.Round(pendingRev, MidpointRounding.AwayFromZero) : 0f;
+        float applyCost = pendingCost >= 0.5f ? MathF.Round(pendingCost, MidpointRounding.AwayFromZero) : 0f;
+        float applySpend = pendingSpend >= 0.5f ? MathF.Round(pendingSpend, MidpointRounding.AwayFromZero) : 0f;
+        if (applyRev <= 0f && applyCost <= 0f && applySpend <= 0f) return;
+        PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
+        int money = ps.Money;
+        if (applyRev > 0f)
+        {
+            money = PlayerMoneyRules.ApplyIncome(money, applyRev);
+            _moneyBaselineRevenue += applyRev;
+        }
+        if (applyCost > 0f)
+        {
+            money = PlayerMoneyRules.ApplyExpense(money, applyCost);
+            _moneyBaselineCost += applyCost;
+        }
+        if (applySpend > 0f)
+        {
+            money = PlayerMoneyRules.ApplyExpense(money, applySpend);
+            _moneyBaselineSpend += applySpend;
+        }
+        if (money != ps.Money) ps.Money = Math.Max(0, money);
+        state.Profile.Money = ps.Money;
+    }
 
     public void Bind(GlobalWarSaveState state)
     {
@@ -154,6 +224,7 @@ internal sealed class StrategyRuntime
             FlushJobs(_gameRef, state.Strategy);
         }
         ResetRuntimeState(state);
+        ResetMoneyBaselines(state);
         RebuildCache(state);
     }
 
@@ -205,6 +276,7 @@ internal sealed class StrategyRuntime
         // iceman-05: live station health/position sync mutates saved strategy state; bump the hash-cache key.
         _stationLod.OnRecordMutated = () => _liveRevision++;
         ResetRuntimeState(state);
+        ResetMoneyBaselines(state);
         // Events already present in a loaded state were logged before the save; only log new ones.
         if (state.Strategy != null)
         {
@@ -354,6 +426,7 @@ internal sealed class StrategyRuntime
             float maxR = state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction;
             RefreshLiveSummaries(maxR);
             _liveRevision++;
+            ApplyPlayerMoneyFromEconomy(game, state);
         }
         if (_tickAccumulator > 60.0)
         {

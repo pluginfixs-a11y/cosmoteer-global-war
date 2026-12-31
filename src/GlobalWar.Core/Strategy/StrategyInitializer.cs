@@ -22,6 +22,8 @@ public static class StrategyInitializer
     public const float MaxPositionFraction = 0.9f;
     public static readonly string[] Goods = { "iron", "copper", "carbon", "gold", "tritanium", "sulfur", "uranium", "hyperium" };
     public static readonly string[] StationStock = { "supplies", "ammo", "fuel", "iron", "copper", "carbon" };
+    /// <summary>8.2 (Q68 D): trade convoys carry all station stock categories: supplies/ammo/fuel + 8 goods (11 keys).</summary>
+    public static readonly string[] TradeGoods = { "supplies", "ammo", "fuel", "iron", "copper", "carbon", "gold", "tritanium", "sulfur", "uranium", "hyperium" };
 
     public static StrategyState Create(ulong seed, float radius, WorldModel world)
     {

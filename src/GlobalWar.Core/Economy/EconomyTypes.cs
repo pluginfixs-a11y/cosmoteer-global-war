@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using GlobalWar.Core.Strategy;
 
@@ -25,18 +26,42 @@ public sealed class ShipOrderRecord
     public long ReadyTick { get; set; }
 }
 
-/// <summary>8.1: Core economy state stored in StrategyState.Economy (schema v6).</summary>
+/// <summary>8.1/8.2: Core economy state stored in StrategyState.Economy (schema v6).</summary>
 public sealed class EconomyState
 {
     public List<DepositState> Deposits { get; set; } = new List<DepositState>();
     public List<ShipOrderRecord> ShipOrders { get; set; } = new List<ShipOrderRecord>();
     public int NextOrderId { get; set; } = 1;
+    /// <summary>8.2: per-resource flow counters (keys from ResourceCatalog.Ids).</summary>
+    public SortedDictionary<string, ResourceFlow> Stats { get; set; } = new SortedDictionary<string, ResourceFlow>(StringComparer.Ordinal);
+    public int ShipsBuilt { get; set; }
+    public SortedDictionary<int, int> ShipyardBuiltByFaction { get; set; } = new SortedDictionary<int, int>();
+    /// <summary>8.2: cumulative trade/shipyard money flows per faction (valued at PriceTable).</summary>
+    public SortedDictionary<int, float> TradeRevenue { get; set; } = new SortedDictionary<int, float>();
+    public SortedDictionary<int, float> TradeCost { get; set; } = new SortedDictionary<int, float>();
+    public SortedDictionary<int, float> ShipyardSpend { get; set; } = new SortedDictionary<int, float>();
 }
 
-public sealed record ProductionRecipe(string Id, string Input, float InputPerTick, string Output, float OutputPerTick);
+/// <summary>
+/// 8.2: multi-input/multi-output factory recipe. 8.1's single-input recipe was extended instead of
+/// adding a second recipe type; inputs and outputs scale with ticks * FactoryRateFactor.
+/// </summary>
+public sealed class ProductionRecipe
+{
+    public string Id { get; }
+    public (string Resource, float PerTick)[] Inputs { get; }
+    public (string Resource, float PerTick)[] Outputs { get; }
+
+    public ProductionRecipe(string id, (string Resource, float PerTick)[] inputs, (string Resource, float PerTick)[] outputs)
+    {
+        Id = id;
+        Inputs = inputs;
+        Outputs = outputs;
+    }
+}
 
 public sealed class ShipCost
 {
-    public SortedDictionary<string, float> Resources { get; } = new SortedDictionary<string, float>(System.StringComparer.Ordinal);
+    public SortedDictionary<string, float> Resources { get; } = new SortedDictionary<string, float>(StringComparer.Ordinal);
     public long BuildTicks { get; set; }
 }

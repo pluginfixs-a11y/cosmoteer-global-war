@@ -58,5 +58,15 @@ public sealed class StrategyTuning
     public int ShipyardBuildTicksMedium { get; set; } = 1800;
     public int ShipyardBuildTicksLarge { get; set; } = 5400;
 
+    // 8.2 (schema v6): production cycle, station loss/insurance, shipyard cap, Q75 price period.
+    public float StationDestroyLossFraction { get; set; } = 0.5f;
+    public float StationDestroyInsuranceFraction { get; set; } = 0.5f;
+    public float StationRebuildReturnFraction { get; set; } = 0.3f;
+    public int ShipyardMaxNewShipsPerFaction { get; set; } = 12;
+    public int ShipyardOrderIntervalTicks { get; set; } = 60;
+    public float FactoryRateFactor { get; set; } = 1.0f;
+    public int FactoryPeriodTicks { get; set; } = 5;
+    public int PricePeriodTicks { get; set; } = 600;
+
     public const float DefaultStationDefense = 1f;
 }
