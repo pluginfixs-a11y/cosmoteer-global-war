@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.War;
 
@@ -228,6 +229,8 @@ public sealed class StrategyState
     public StrategyTuning Tuning { get; set; } = new StrategyTuning();
     /// <summary>Stage 6: capitulation, mother-ship losses, news feed and war statistics.</summary>
     public WarState War { get; set; } = new WarState();
+    /// <summary>8.1 (schema v6): Core economy state - ore deposits, shipyard orders.</summary>
+    public EconomyState Economy { get; set; } = new EconomyState();
 
     /// <summary>
     /// H4-M4: deep copy of the strategy state (no JSON) taken on the main thread before a
@@ -245,6 +248,8 @@ public sealed class StrategyState
             NextConvoyId = NextConvoyId,
             NextStationId = NextStationId,
             NextShipId = NextShipId,
+            // Preserve a null Economy as null (do not mask corruption by inventing an empty block).
+            Economy = Economy == null ? null! : CloneEconomy(Economy),
             Factions = new FactionState
             {
                 Reputation = Factions == null || Factions.Reputation == null
@@ -417,6 +422,47 @@ public sealed class StrategyState
         return list;
     }
 
+    private static EconomyState CloneEconomy(EconomyState economy)
+    {
+        var clone = new EconomyState();
+        clone.NextOrderId = economy.NextOrderId;
+        if (economy.Deposits != null)
+        {
+            for (int i = 0; i < economy.Deposits.Count; i++)
+            {
+                DepositState d = economy.Deposits[i];
+                if (d == null) { clone.Deposits.Add(null!); continue; }
+                clone.Deposits.Add(new DepositState
+                {
+                    FieldId = d.FieldId,
+                    Ore = d.Ore,
+                    Remaining = d.Remaining,
+                    LastMinedTick = d.LastMinedTick
+                });
+            }
+        }
+        if (economy.ShipOrders != null)
+        {
+            for (int i = 0; i < economy.ShipOrders.Count; i++)
+            {
+                ShipOrderRecord o = economy.ShipOrders[i];
+                if (o == null) { clone.ShipOrders.Add(null!); continue; }
+                clone.ShipOrders.Add(new ShipOrderRecord
+                {
+                    Id = o.Id,
+                    StationId = o.StationId,
+                    FactionId = o.FactionId,
+                    BlueprintId = o.BlueprintId,
+                    Role = o.Role,
+                    Class = o.Class,
+                    StartTick = o.StartTick,
+                    ReadyTick = o.ReadyTick
+                });
+            }
+        }
+        return clone;
+    }
+
     private static StrategyTuning CloneTuning(StrategyTuning t)
     {
         return new StrategyTuning
@@ -438,7 +484,23 @@ public sealed class StrategyState
             PirateRaidControlShift = t.PirateRaidControlShift,
             OwnerControlThreshold = t.OwnerControlThreshold,
             PlayerThreatThresholdPower = t.PlayerThreatThresholdPower,
-            PlayerThreatCooldownTicks = t.PlayerThreatCooldownTicks
+            PlayerThreatCooldownTicks = t.PlayerThreatCooldownTicks,
+            DepositMaxOre = t.DepositMaxOre,
+            DepositRegenPerTick = t.DepositRegenPerTick,
+            DepositRegenDelayTicks = t.DepositRegenDelayTicks,
+            RepairSupplyPerTick = t.RepairSupplyPerTick,
+            SalvageFraction = t.SalvageFraction,
+            PriceWarModifier = t.PriceWarModifier,
+            PricePirateModifier = t.PricePirateModifier,
+            PriceDeficitModifier = t.PriceDeficitModifier,
+            PriceSurplusModifier = t.PriceSurplusModifier,
+            PriceEventWindowTicks = t.PriceEventWindowTicks,
+            PriceWarRadiusMeters = t.PriceWarRadiusMeters,
+            PricePirateRadiusMeters = t.PricePirateRadiusMeters,
+            PriceTargetStock = t.PriceTargetStock,
+            ShipyardBuildTicksSmall = t.ShipyardBuildTicksSmall,
+            ShipyardBuildTicksMedium = t.ShipyardBuildTicksMedium,
+            ShipyardBuildTicksLarge = t.ShipyardBuildTicksLarge
         };
     }
 

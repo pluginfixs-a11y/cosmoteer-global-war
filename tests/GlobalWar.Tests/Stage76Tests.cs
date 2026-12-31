@@ -474,7 +474,7 @@ public class Stage76Tests
 
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v4.ToJsonString(), out int original);
         Assert.Equal(4, original);
-        Assert.Equal(5, loaded.SchemaVersion);
+        Assert.Equal(GlobalWarStateCodec.CurrentSchemaVersion, loaded.SchemaVersion);
         Assert.Empty(loaded.Strategy!.PendingGrace);
         Assert.Empty(loaded.Strategy.PendingBreaks);
         Assert.Equal(new[] { valid }, loaded.Strategy.PendingPairs.ToArray());
@@ -512,7 +512,7 @@ public class Stage76Tests
         // The v4 payload carries the v5 keys already: the migration must not overwrite them.
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v4.ToJsonString(), out int original);
         Assert.Equal(4, original);
-        Assert.Equal(5, loaded.SchemaVersion);
+        Assert.Equal(GlobalWarStateCodec.CurrentSchemaVersion, loaded.SchemaVersion);
         PendingGraceEntry grace = Assert.Single(loaded.Strategy!.PendingGrace);
         Assert.Equal(gracePair, grace.Pair);
         Assert.Equal(4, grace.Ticks);

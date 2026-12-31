@@ -513,7 +513,7 @@ public class Iteration015Tests
         var ex = Assert.Throws<InvalidDataException>(() => GlobalWarStateMigrator.Migrate(root, 4, 5, missing4));
         Assert.Contains("No state migration", ex.Message);
         // And the next unregistered version (5->6) is rejected by the production table.
-        var exNext = Assert.Throws<InvalidDataException>(() => GlobalWarStateMigrator.Migrate(root, 5, 6, GlobalWarStateMigrations.Steps));
+        var exNext = Assert.Throws<InvalidDataException>(() => GlobalWarStateMigrator.Migrate(root, 6, 7, GlobalWarStateMigrations.Steps));
         Assert.Contains("No state migration", exNext.Message);
     }
 

@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.Territory;
@@ -419,6 +420,95 @@ public static class GlobalWarStateRules
         if (strategy.NextConvoyId <= maxConvoyId) errors.Add("strategy.nextConvoyId " + strategy.NextConvoyId + " <= max convoy id " + maxConvoyId);
         if (strategy.NextStationId <= maxStationId) errors.Add("strategy.nextStationId " + strategy.NextStationId + " <= max station id " + maxStationId);
         if (strategy.NextShipId <= maxShipId) errors.Add("strategy.nextShipId " + strategy.NextShipId + " <= max ship id " + maxShipId);
+        ValidateEconomy(strategy, world, stationIds, errors);
+    }
+
+    /// <summary>8.1 (schema v6): Core economy invariants - ore deposits and abstract shipyard orders.</summary>
+    private static void ValidateEconomy(StrategyState strategy, WorldModel world, HashSet<int> stationIds, List<string> errors)
+    {
+        EconomyState? economy = strategy.Economy;
+        if (economy == null)
+        {
+            errors.Add("strategy.economy is null");
+            return;
+        }
+        if (economy.Deposits == null)
+        {
+            errors.Add("strategy.economy.deposits is null");
+        }
+        else
+        {
+            var fieldById = new Dictionary<int, AsteroidFieldRecord>();
+            if (world?.AsteroidFields != null)
+            {
+                for (int i = 0; i < world.AsteroidFields.Count; i++)
+                {
+                    if (world.AsteroidFields[i] != null) fieldById[world.AsteroidFields[i].Id] = world.AsteroidFields[i];
+                }
+            }
+            int prevFieldId = int.MinValue;
+            var seen = new HashSet<int>();
+            float maxOre = strategy.Tuning != null && Finite(strategy.Tuning.DepositMaxOre) && strategy.Tuning.DepositMaxOre > 0f ? strategy.Tuning.DepositMaxOre : float.MaxValue;
+            for (int i = 0; i < economy.Deposits.Count; i++)
+            {
+                DepositState? deposit = economy.Deposits[i];
+                if (deposit == null)
+                {
+                    errors.Add("strategy.economy.deposits[" + i + "] is null");
+                    continue;
+                }
+                if (deposit.FieldId <= prevFieldId) errors.Add("strategy.economy.deposits not strictly sorted at " + deposit.FieldId);
+                prevFieldId = deposit.FieldId;
+                if (!seen.Add(deposit.FieldId)) errors.Add("strategy.economy.deposits duplicate fieldId " + deposit.FieldId);
+                if (!fieldById.TryGetValue(deposit.FieldId, out AsteroidFieldRecord? field))
+                {
+                    errors.Add("strategy.economy.deposits unknown fieldId " + deposit.FieldId);
+                }
+                else if (DepositRules.IsValidOre(deposit.Ore) && !string.Equals(deposit.Ore, DepositRules.OreForField(field), StringComparison.Ordinal))
+                {
+                    errors.Add("strategy.economy.deposits[" + deposit.FieldId + "] ore " + deposit.Ore + " does not match field ore " + DepositRules.OreForField(field));
+                }
+                if (!DepositRules.IsValidOre(deposit.Ore)) errors.Add("strategy.economy.deposits[" + deposit.FieldId + "] invalid ore " + (deposit.Ore ?? "null"));
+                if (!FiniteNonNegative(deposit.Remaining)) errors.Add("strategy.economy.deposits[" + deposit.FieldId + "] remaining invalid");
+                else if (deposit.Remaining > maxOre + 0.001f) errors.Add("strategy.economy.deposits[" + deposit.FieldId + "] remaining exceeds depositMaxOre");
+                if (deposit.LastMinedTick < 0 || deposit.LastMinedTick > strategy.Tick) errors.Add("strategy.economy.deposits[" + deposit.FieldId + "] lastMinedTick invalid");
+            }
+            if (seen.Count != fieldById.Count)
+            {
+                errors.Add("strategy.economy.deposits must cover every world asteroid field (" + seen.Count + "/" + fieldById.Count + ")");
+            }
+        }
+        if (economy.ShipOrders == null)
+        {
+            errors.Add("strategy.economy.shipOrders is null");
+        }
+        else
+        {
+            int prevId = int.MinValue;
+            int maxOrderId = 0;
+            for (int i = 0; i < economy.ShipOrders.Count; i++)
+            {
+                ShipOrderRecord? order = economy.ShipOrders[i];
+                if (order == null)
+                {
+                    errors.Add("strategy.economy.shipOrders[" + i + "] is null");
+                    continue;
+                }
+                if (order.Id <= 0) errors.Add("strategy.economy.shipOrders[" + i + "] id must be > 0");
+                if (order.Id <= prevId) errors.Add("strategy.economy.shipOrders not strictly sorted at " + order.Id);
+                prevId = order.Id;
+                if (order.Id > maxOrderId) maxOrderId = order.Id;
+                if (!stationIds.Contains(order.StationId)) errors.Add("strategy.economy.shipOrders[" + order.Id + "] unknown stationId " + order.StationId);
+                if (!FactionModel.IsKnown(order.FactionId)) errors.Add("strategy.economy.shipOrders[" + order.Id + "] unknown factionId " + order.FactionId);
+                if (string.IsNullOrWhiteSpace(order.BlueprintId)) errors.Add("strategy.economy.shipOrders[" + order.Id + "] empty blueprintId");
+                if (!Enum.IsDefined(typeof(ShipRole), order.Role)) errors.Add("strategy.economy.shipOrders[" + order.Id + "] invalid role " + (int)order.Role);
+                if (!Enum.IsDefined(typeof(ShipClass), order.Class)) errors.Add("strategy.economy.shipOrders[" + order.Id + "] invalid class " + (int)order.Class);
+                if (order.StartTick < 0) errors.Add("strategy.economy.shipOrders[" + order.Id + "] negative startTick");
+                if (order.ReadyTick < order.StartTick) errors.Add("strategy.economy.shipOrders[" + order.Id + "] readyTick before startTick");
+            }
+            if (economy.NextOrderId <= maxOrderId) errors.Add("strategy.economy.nextOrderId " + economy.NextOrderId + " <= max order id " + maxOrderId);
+            if (economy.NextOrderId <= 0) errors.Add("strategy.economy.nextOrderId must be positive");
+        }
     }
 
     private static void ValidateShips(List<ShipRecord> ships, string owner, HashSet<int> shipIds, List<string> errors, float maxR)
@@ -563,6 +653,23 @@ public static class GlobalWarStateRules
         if (!Finite(t.OwnerControlThreshold) || t.OwnerControlThreshold <= 0f || t.OwnerControlThreshold > 75f) errors.Add("strategy.tuning.ownerControlThreshold invalid");
         if (!Finite(t.PlayerThreatThresholdPower) || t.PlayerThreatThresholdPower <= 0f) errors.Add("strategy.tuning.playerThreatThresholdPower invalid");
         if (t.PlayerThreatCooldownTicks < 0) errors.Add("strategy.tuning.playerThreatCooldownTicks must be >= 0");
+        // 8.1 (schema v6): Core economy tuning ranges (mirror NormalizeStage8).
+        if (!Finite(t.DepositMaxOre) || t.DepositMaxOre <= 0f) errors.Add("strategy.tuning.depositMaxOre invalid");
+        if (!Finite(t.DepositRegenPerTick) || t.DepositRegenPerTick < 0f) errors.Add("strategy.tuning.depositRegenPerTick invalid");
+        if (t.DepositRegenDelayTicks < 0) errors.Add("strategy.tuning.depositRegenDelayTicks must be >= 0");
+        if (!Finite(t.RepairSupplyPerTick) || t.RepairSupplyPerTick < 0f) errors.Add("strategy.tuning.repairSupplyPerTick invalid");
+        if (!Finite(t.SalvageFraction) || t.SalvageFraction < 0f || t.SalvageFraction > 1f) errors.Add("strategy.tuning.salvageFraction invalid");
+        if (!Finite(t.PriceWarModifier) || t.PriceWarModifier < 0f || t.PriceWarModifier > 1f) errors.Add("strategy.tuning.priceWarModifier invalid");
+        if (!Finite(t.PricePirateModifier) || t.PricePirateModifier < 0f || t.PricePirateModifier > 1f) errors.Add("strategy.tuning.pricePirateModifier invalid");
+        if (!Finite(t.PriceDeficitModifier) || t.PriceDeficitModifier < 0f || t.PriceDeficitModifier > 1f) errors.Add("strategy.tuning.priceDeficitModifier invalid");
+        if (!Finite(t.PriceSurplusModifier) || t.PriceSurplusModifier < 0f || t.PriceSurplusModifier > 1f) errors.Add("strategy.tuning.priceSurplusModifier invalid");
+        if (t.PriceEventWindowTicks < 0) errors.Add("strategy.tuning.priceEventWindowTicks must be >= 0");
+        if (!Finite(t.PriceWarRadiusMeters) || t.PriceWarRadiusMeters < 0f) errors.Add("strategy.tuning.priceWarRadiusMeters invalid");
+        if (!Finite(t.PricePirateRadiusMeters) || t.PricePirateRadiusMeters < 0f) errors.Add("strategy.tuning.pricePirateRadiusMeters invalid");
+        if (!Finite(t.PriceTargetStock) || t.PriceTargetStock <= 0f) errors.Add("strategy.tuning.priceTargetStock invalid");
+        if (t.ShipyardBuildTicksSmall <= 0) errors.Add("strategy.tuning.shipyardBuildTicksSmall must be > 0");
+        if (t.ShipyardBuildTicksMedium <= 0) errors.Add("strategy.tuning.shipyardBuildTicksMedium must be > 0");
+        if (t.ShipyardBuildTicksLarge <= 0) errors.Add("strategy.tuning.shipyardBuildTicksLarge must be > 0");
     }
 
     private static void ValidateFactions(FactionState factions, List<string> errors)
@@ -718,8 +825,98 @@ public static class GlobalWarStateMigrations
         [1] = MigrateV1ToV2,
         [2] = MigrateV2ToV3,
         [3] = MigrateV3ToV4,
-        [4] = MigrateV4ToV5
+        [4] = MigrateV4ToV5,
+        [5] = MigrateV5ToV6
     };
+
+    /// <summary>
+    /// 8.1 (schema v6): v5 had no Economy block. Absent/null economy, deposits or shipOrders are
+    /// normalized explicitly before deserialization (like pendingGrace in v4-&gt;v5); NormalizeStage8
+    /// then backfills one full ore deposit per world asteroid field and repairs invalid tuning values.
+    /// </summary>
+    private static void MigrateV5ToV6(JsonObject root)
+    {
+        if (!root.TryGetPropertyValue("strategy", out JsonNode? strategyNode) || strategyNode is not JsonObject)
+        {
+            throw new InvalidDataException("State JSON v5 migration missing strategy object");
+        }
+        if (!root.TryGetPropertyValue("world", out JsonNode? worldNode) || worldNode is not JsonObject)
+        {
+            throw new InvalidDataException("State JSON v5 migration missing world object");
+        }
+        WorldModel world;
+        try
+        {
+            world = WorldGenerator.DeserializeJson(worldNode.ToJsonString());
+        }
+        catch (Exception ex) when (ex is not InvalidDataException)
+        {
+            throw new InvalidDataException("State JSON v5 migration invalid world: " + ex.Message, ex);
+        }
+        JsonObject cleaned = ((JsonObject)strategyNode).DeepClone().AsObject();
+        NormalizeStage8Json(cleaned);
+        StrategyState strategy;
+        try
+        {
+            strategy = StrategyHash.Deserialize(cleaned.ToJsonString());
+        }
+        catch (Exception ex) when (ex is not InvalidDataException)
+        {
+            throw new InvalidDataException("State JSON v5 migration invalid strategy: " + ex.Message, ex);
+        }
+        NormalizeStage8(strategy, world);
+        root["strategy"] = JsonNode.Parse(StrategyHash.CanonicalJson(strategy));
+    }
+
+    private static void NormalizeStage8Json(JsonObject strategy)
+    {
+        if (!strategy.TryGetPropertyValue("economy", out JsonNode? economyNode) || economyNode is not JsonObject economy)
+        {
+            economy = new JsonObject();
+            strategy["economy"] = economy;
+        }
+        if (!economy.TryGetPropertyValue("deposits", out JsonNode? depositsNode) || depositsNode is not JsonArray)
+        {
+            economy["deposits"] = new JsonArray();
+        }
+        if (!economy.TryGetPropertyValue("shipOrders", out JsonNode? ordersNode) || ordersNode is not JsonArray)
+        {
+            economy["shipOrders"] = new JsonArray();
+        }
+        if (!economy.TryGetPropertyValue("nextOrderId", out JsonNode? nextNode) || nextNode == null)
+        {
+            economy["nextOrderId"] = 1;
+        }
+    }
+
+    /// <summary>
+    /// 8.1 (schema v6): backfills the Core economy block without losing progress. Only non-finite or
+    /// out-of-range values are replaced with defaults (legal zeros are kept), matching ValidateTuning.
+    /// </summary>
+    public static void NormalizeStage8(StrategyState strategy, WorldModel world)
+    {
+        strategy.Tuning ??= new StrategyTuning();
+        StrategyTuning t = strategy.Tuning;
+        StrategyTuning d = new StrategyTuning();
+        if (!float.IsFinite(t.DepositMaxOre) || t.DepositMaxOre <= 0f) t.DepositMaxOre = d.DepositMaxOre;
+        if (!float.IsFinite(t.DepositRegenPerTick) || t.DepositRegenPerTick < 0f) t.DepositRegenPerTick = d.DepositRegenPerTick;
+        if (t.DepositRegenDelayTicks < 0) t.DepositRegenDelayTicks = d.DepositRegenDelayTicks;
+        if (!float.IsFinite(t.RepairSupplyPerTick) || t.RepairSupplyPerTick < 0f) t.RepairSupplyPerTick = d.RepairSupplyPerTick;
+        if (!float.IsFinite(t.SalvageFraction) || t.SalvageFraction < 0f || t.SalvageFraction > 1f) t.SalvageFraction = d.SalvageFraction;
+        if (!float.IsFinite(t.PriceWarModifier) || t.PriceWarModifier < 0f || t.PriceWarModifier > 1f) t.PriceWarModifier = d.PriceWarModifier;
+        if (!float.IsFinite(t.PricePirateModifier) || t.PricePirateModifier < 0f || t.PricePirateModifier > 1f) t.PricePirateModifier = d.PricePirateModifier;
+        if (!float.IsFinite(t.PriceDeficitModifier) || t.PriceDeficitModifier < 0f || t.PriceDeficitModifier > 1f) t.PriceDeficitModifier = d.PriceDeficitModifier;
+        if (!float.IsFinite(t.PriceSurplusModifier) || t.PriceSurplusModifier < 0f || t.PriceSurplusModifier > 1f) t.PriceSurplusModifier = d.PriceSurplusModifier;
+        if (t.PriceEventWindowTicks < 0) t.PriceEventWindowTicks = d.PriceEventWindowTicks;
+        if (!float.IsFinite(t.PriceWarRadiusMeters) || t.PriceWarRadiusMeters < 0f) t.PriceWarRadiusMeters = d.PriceWarRadiusMeters;
+        if (!float.IsFinite(t.PricePirateRadiusMeters) || t.PricePirateRadiusMeters < 0f) t.PricePirateRadiusMeters = d.PricePirateRadiusMeters;
+        if (!float.IsFinite(t.PriceTargetStock) || t.PriceTargetStock <= 0f) t.PriceTargetStock = d.PriceTargetStock;
+        if (t.ShipyardBuildTicksSmall <= 0) t.ShipyardBuildTicksSmall = d.ShipyardBuildTicksSmall;
+        if (t.ShipyardBuildTicksMedium <= 0) t.ShipyardBuildTicksMedium = d.ShipyardBuildTicksMedium;
+        if (t.ShipyardBuildTicksLarge <= 0) t.ShipyardBuildTicksLarge = d.ShipyardBuildTicksLarge;
+        strategy.Economy ??= new EconomyState();
+        DepositRules.EnsureDeposits(strategy, world, t);
+    }
 
     /// <summary>
     /// 7.6 (H5-8): v5 adds the pending-pair zone-break bookkeeping to strategy. A v4 save had none of
@@ -968,7 +1165,7 @@ public static class GlobalWarStateMigrations
 
 public static class GlobalWarStateCodec
 {
-    public const int CurrentSchemaVersion = 5;
+    public const int CurrentSchemaVersion = 6;
 
     private static readonly string[] RequiredTopLevel = { "schemaVersion", "seed", "difficulty", "worldRadiusMeters", "playMode", "profile", "world", "worldSpawned", "strategy" };
     private static readonly string[] RequiredProfile = { "owner", "money", "reputation", "shipSlots", "fleetSlots" };

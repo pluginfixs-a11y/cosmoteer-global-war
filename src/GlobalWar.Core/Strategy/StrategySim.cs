@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using GlobalWar.Core.AI;
+using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.Territory;
 using GlobalWar.Core.War;
@@ -136,6 +137,9 @@ public static class StrategySim
         state.Tick++;
         long tick = state.Tick;
         WarSystem.Initialize(state);
+        StrategyTuning tuning = state.Tuning ??= new StrategyTuning();
+        DepositRules.EnsureDeposits(state, world, tuning);
+        Dictionary<int, DepositState> deposits = DepositRules.BuildIndex(state.Economy);
 
         var stations = new Dictionary<int, StationRecord>();
         for (int i = 0; i < state.Stations.Count; i++)
@@ -152,7 +156,8 @@ public static class StrategySim
 
         StrategicAI.Tick(state, ctx, stations, maxR, tick);
         TickFleets(state, ctx, stations, maxR, tick);
-        TickConvoys(state, ctx, stations, fields, maxR, tick);
+        DepositRules.TickDeposits(state, world, tick, tuning);
+        TickConvoys(state, ctx, stations, fields, deposits, maxR, tick, tuning);
 
         TickContacts(state, ctx, stations, tick, maxR);
         TickStationSieges(state, ctx, stations, tick);
@@ -240,19 +245,8 @@ public static class StrategySim
 
     private static void ProduceStation(StationRecord station, long tick)
     {
-        station.LastProductionTick = tick;
-        SortedDictionary<string, float> inv = station.Inventory;
-        foreach (string key in StrategyInitializer.StationStock)
-        {
-            float add = key is "supplies" or "ammo" or "fuel" ? StrategyConstants.StationProductionPerTick : StrategyConstants.StationProductionPerTick * 0.5f;
-            if (!inv.TryGetValue(key, out float current))
-            {
-                current = 0f;
-            }
-            // Unloading/mining can push a stockpile above StationCap; production must not clamp it down.
-            float cap = MathF.Max(StrategyConstants.StationCap, current);
-            inv[key] = MathF.Min(cap, current + add);
-        }
+        // 8.1: production lives in Core Economy (single implementation shared with EconomyTests).
+        EconomyRules.ApplyStationProduction(station, tick);
     }
 
     private static void TickFleets(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, float maxR, long tick)
@@ -375,7 +369,7 @@ public static class StrategySim
                     AddEvent(state, StrategyEventKind.StationResupplied, fleet.FactionId, -1, home.Position,
                         string.Format(CultureInfo.InvariantCulture, "station-resupplied station={0} fleet={1} tick={2}", home.Id, fleet.Id, tick));
                 }
-                float avgSupplies = ResupplyAndRepair(fleet.Ships);
+                float avgSupplies = ResupplyAndRepair(home, fleet.Ships, state.Tuning ?? new StrategyTuning());
                 if (avgSupplies < 99f && fleet.State != FleetState.Attack && !fleet.HuntPlayer)
                 {
                     // Stay docked until fully supplied (an active attack/hunt order is kept until its target changes).
@@ -400,7 +394,7 @@ public static class StrategySim
         }
     }
 
-    private static void TickConvoys(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR, long tick)
+    private static void TickConvoys(StrategyState state, StrategyTickContext ctx, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, Dictionary<int, DepositState> deposits, float maxR, long tick, StrategyTuning tuning)
     {
         List<ConvoyRecord> ordered = ctx.OrderedConvoysScratch;
         ordered.Clear();
@@ -420,7 +414,7 @@ public static class StrategySim
             }
             else
             {
-                TickMiningConvoy(convoy, pinned, stations, fields, maxR);
+                TickMiningConvoy(convoy, pinned, stations, fields, deposits, maxR, tick, tuning);
             }
             convoy.Position = StrategyInitializer.ClampToDisk(convoy.Position, maxR);
         }
@@ -486,7 +480,7 @@ public static class StrategySim
         }
     }
 
-    private static void TickMiningConvoy(ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, float maxR)
+    private static void TickMiningConvoy(ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, Dictionary<int, AsteroidFieldRecord> fields, Dictionary<int, DepositState> deposits, float maxR, long tick, StrategyTuning tuning)
     {
         if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? home) || !fields.TryGetValue(convoy.FieldId, out AsteroidFieldRecord? field))
         {
@@ -509,6 +503,7 @@ public static class StrategySim
             transports = 1;
         }
         float capacity = StrategyConstants.MinerCapacityPerTransport * transports;
+        deposits.TryGetValue(convoy.FieldId, out DepositState? deposit);
         switch (convoy.State)
         {
             case ConvoyState.EnRoute:
@@ -522,12 +517,14 @@ public static class StrategySim
                 break;
             case ConvoyState.Loading:
                 convoy.StateTicks++;
-                if (!convoy.Cargo.TryGetValue("ore", out float ore))
+                if (!convoy.Cargo.TryGetValue(ResourceKind.Ore, out float ore) || !float.IsFinite(ore) || ore < 0f)
                 {
                     ore = 0f;
                 }
-                ore = MathF.Min(capacity, ore + StrategyConstants.MinerRatePerTransport * transports);
-                convoy.Cargo["ore"] = ore;
+                // 8.1: ore comes from the field deposit (depletes, regenerates); no deposit -> 0 gain.
+                float gain = DepositRules.MineOre(deposit, StrategyConstants.MinerRatePerTransport * transports, tick, tuning);
+                ore = MathF.Min(capacity, ore + gain);
+                convoy.Cargo[ResourceKind.Ore] = ore;
                 if (ore >= capacity - 0.001f || convoy.StateTicks >= StrategyConstants.MiningMaxTicks)
                 {
                     convoy.State = ConvoyState.Returning;
@@ -547,10 +544,10 @@ public static class StrategySim
                 convoy.StateTicks++;
                 if (convoy.StateTicks >= StrategyConstants.UnloadTicks)
                 {
-                    if (convoy.Cargo.TryGetValue("ore", out float oreUnload))
+                    if (convoy.Cargo.TryGetValue(ResourceKind.Ore, out float oreUnload))
                     {
-                        home.Inventory.TryGetValue("iron", out float iron);
-                        home.Inventory["iron"] = MathF.Min(StrategyConstants.StationCap * 4f, iron + oreUnload);
+                        string oreKey = deposit != null ? deposit.Ore : DepositRules.OreForField(field);
+                        EconomyRules.AddStock(home, oreKey, oreUnload, EconomyRules.OverflowCap);
                     }
                     convoy.Cargo.Clear();
                     convoy.State = ConvoyState.EnRoute;
@@ -580,33 +577,50 @@ public static class StrategySim
         LoadGood(convoy, from, goodA, capacity);
         if (goodB != goodA)
         {
-            LoadGood(convoy, from, goodB, capacity * 0.5f);
+            // 8.1: the total hold is capacity (40 * transports), not 40*N + 20*N.
+            float used = CargoTotal(convoy.Cargo);
+            float remaining = capacity - used;
+            if (remaining > 0f)
+            {
+                LoadGood(convoy, from, goodB, MathF.Min(capacity * 0.5f, remaining));
+            }
         }
+    }
+
+    private static float CargoTotal(SortedDictionary<string, float> cargo)
+    {
+        float total = 0f;
+        foreach (KeyValuePair<string, float> kv in cargo)
+        {
+            if (float.IsFinite(kv.Value) && kv.Value > 0f) total += kv.Value;
+        }
+        return total;
     }
 
     private static void LoadGood(ConvoyRecord convoy, StationRecord from, string good, float capacity)
     {
+        if (capacity <= 0f || !float.IsFinite(capacity)) return;
         from.Inventory.TryGetValue(good, out float available);
-        if (available <= 0f)
+        if (!float.IsFinite(available) || available <= 0f)
         {
             return;
         }
-        float current = convoy.Cargo.TryGetValue(good, out float c) ? c : 0f;
+        float current = convoy.Cargo.TryGetValue(good, out float c) && float.IsFinite(c) && c > 0f ? c : 0f;
         float take = MathF.Min(MathF.Min(available, capacity - current), 40f);
-        if (take <= 0f)
+        if (!float.IsFinite(take) || take <= 0f)
         {
             return;
         }
-        from.Inventory[good] = available - take;
-        convoy.Cargo[good] = current + take;
+        float taken = EconomyRules.TakeStock(from, good, take);
+        if (taken <= 0f) return;
+        convoy.Cargo[good] = EconomyRules.Round3(current + taken);
     }
 
     private static void UnloadCargo(ConvoyRecord convoy, StationRecord to)
     {
         foreach (KeyValuePair<string, float> kv in convoy.Cargo)
         {
-            to.Inventory.TryGetValue(kv.Key, out float current);
-            to.Inventory[kv.Key] = MathF.Min(StrategyConstants.StationCap * 4f, current + kv.Value);
+            EconomyRules.AddStock(to, kv.Key, kv.Value, EconomyRules.OverflowCap);
         }
         convoy.Cargo.Clear();
     }
@@ -2137,7 +2151,7 @@ public static class StrategySim
         }
     }
 
-    private static void ResupplyAndRepairInternal(List<ShipRecord> ships)
+    private static void ResupplyAndRepairInternal(StationRecord home, List<ShipRecord> ships, StrategyTuning tuning)
     {
         for (int i = 0; i < ships.Count; i++)
         {
@@ -2146,13 +2160,14 @@ public static class StrategySim
             ship.Ammo = MathF.Min(100f, ship.Ammo + StrategyConstants.SupplyResupplyPerTick);
             ship.Fuel = MathF.Min(100f, ship.Fuel + StrategyConstants.SupplyResupplyPerTick);
             ship.Energy = MathF.Min(100f, ship.Energy + StrategyConstants.SupplyResupplyPerTick);
-            ship.HealthFraction = MathF.Min(1f, ship.HealthFraction + StrategyConstants.RepairPerTick);
+            // 8.1: paid repair at the station (single RepairStep call; no direct +RepairPerTick here).
+            EconomyRules.RepairStep(home, ship, tuning);
         }
     }
 
-    private static float ResupplyAndRepair(List<ShipRecord> ships)
+    private static float ResupplyAndRepair(StationRecord home, List<ShipRecord> ships, StrategyTuning tuning)
     {
-        ResupplyAndRepairInternal(ships);
+        ResupplyAndRepairInternal(home, ships, tuning);
         return AverageSupplies(ships);
     }
 

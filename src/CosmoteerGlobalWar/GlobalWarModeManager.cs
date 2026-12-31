@@ -87,6 +87,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
                     ModEntry.Log("STATE migrated v" + originalSchemaVersion + "->v" + GlobalWarStateCodec.CurrentSchemaVersion
                         + " world=" + (originalSchemaVersion < 2 ? "generated" : "kept")
                         + " strategy=" + (originalSchemaVersion < 3 ? "init" : "backfill")
+                        + " economy=" + (originalSchemaVersion < 6 ? "init" : "kept")
                         + " spawn=" + (State.WorldSpawned ? "true" : "false"));
                 }
             }

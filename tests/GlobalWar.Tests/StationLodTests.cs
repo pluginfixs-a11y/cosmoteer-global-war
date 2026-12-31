@@ -254,8 +254,8 @@ public class StationLodTests
 
         string json = GlobalWarStateCodec.Serialize(save);
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(json, out _);
-        Assert.Equal(5, GlobalWarStateCodec.CurrentSchemaVersion);
-        Assert.Equal(5, loaded.SchemaVersion);
+        Assert.Equal(6, GlobalWarStateCodec.CurrentSchemaVersion);
+        Assert.Equal(GlobalWarStateCodec.CurrentSchemaVersion, loaded.SchemaVersion);
         StationRecord loadedStation = loaded.Strategy!.Stations[0];
         Assert.Equal(0.43f, loadedStation.Health);
         Assert.Equal(2.5f, loadedStation.Defense);

@@ -105,7 +105,7 @@ public class Bugfix76PrewaveTests
         okStrategy["tuning"] = null;
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(ok.ToJsonString(), out int original);
         Assert.Equal(3, original);
-        Assert.Equal(5, loaded.SchemaVersion);
+        Assert.Equal(GlobalWarStateCodec.CurrentSchemaVersion, loaded.SchemaVersion);
         Assert.NotNull(loaded.Strategy!.War);
         Assert.NotNull(loaded.Strategy.Tuning);
     }

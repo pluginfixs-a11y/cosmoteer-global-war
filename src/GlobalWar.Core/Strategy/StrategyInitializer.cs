@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using GlobalWar.Core.Economy;
 using GlobalWar.Core.World;
 
 namespace GlobalWar.Core.Strategy;
@@ -375,6 +376,7 @@ public static class StrategyInitializer
         state.NextConvoyId = convoyId;
         state.NextStationId = stationId;
         state.NextShipId = shipId;
+        DepositRules.EnsureDeposits(state, world, state.Tuning);
         return state;
     }
 

@@ -39,5 +39,24 @@ public sealed class StrategyTuning
     public float PlayerThreatThresholdPower { get; set; } = 10f;
     public int PlayerThreatCooldownTicks { get; set; } = 1800;
 
+    // 8.1 (schema v6): Core economy tuning. Defaults apply to old v5 saves on deserialization;
+    // NormalizeStage8 only repairs non-finite/out-of-range values.
+    public float DepositMaxOre { get; set; } = 20000f;
+    public float DepositRegenPerTick { get; set; } = 0.2f;
+    public int DepositRegenDelayTicks { get; set; } = 600;
+    public float RepairSupplyPerTick { get; set; } = 0.01f;
+    public float SalvageFraction { get; set; } = 0.4f;
+    public float PriceWarModifier { get; set; } = 0.15f;
+    public float PricePirateModifier { get; set; } = 0.10f;
+    public float PriceDeficitModifier { get; set; } = 0.15f;
+    public float PriceSurplusModifier { get; set; } = 0.10f;
+    public int PriceEventWindowTicks { get; set; } = 3600;
+    public float PriceWarRadiusMeters { get; set; } = 60000f;
+    public float PricePirateRadiusMeters { get; set; } = 40000f;
+    public float PriceTargetStock { get; set; } = 500f;
+    public int ShipyardBuildTicksSmall { get; set; } = 600;
+    public int ShipyardBuildTicksMedium { get; set; } = 1800;
+    public int ShipyardBuildTicksLarge { get; set; } = 5400;
+
     public const float DefaultStationDefense = 1f;
 }

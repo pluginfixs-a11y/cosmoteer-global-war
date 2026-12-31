@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.Territory;
@@ -172,6 +173,7 @@ internal static class Program
             worldSectorKeys.Add(((long)world.Sectors[i].Q << 32) ^ (uint)world.Sectors[i].R);
         }
         var fieldIds = new HashSet<int>();
+        Dictionary<int, string> fieldOres = FieldOres(world);
         for (int i = 0; i < world.AsteroidFields.Count; i++)
         {
             fieldIds.Add(world.AsteroidFields[i].Id);
@@ -235,13 +237,13 @@ internal static class Program
             }
 
             // Plan 006 §3.5: positions/values are checked in every tick (outside the timed section).
-            Validate(state, maxR, worldSectorKeys, fieldIds, ref negative, ref nan, ref outside, ref invariants);
+            Validate(state, maxR, worldSectorKeys, fieldIds, fieldOres, ref negative, ref nan, ref outside, ref invariants);
             if (negative || nan || outside || invariants)
             {
                 break;
             }
         }
-        Validate(state, maxR, worldSectorKeys, fieldIds, ref negative, ref nan, ref outside, ref invariants);
+        Validate(state, maxR, worldSectorKeys, fieldIds, fieldOres, ref negative, ref nan, ref outside, ref invariants);
         long lostFleetsFinal = fleetsAtStart - state.Fleets.Count;
         long lostConvoysFinal = convoysAtStart - state.Convoys.Count;
 
@@ -347,6 +349,10 @@ internal static class Program
                 ["capitulatedB"] = capB,
                 ["playerThreat"] = playerThreat,
                 ["playerActions"] = playerActions,
+                ["resources"] = ResourceTotals(state),
+                ["economyDepositOre"] = state.Economy?.Deposits?.Sum(d => d != null && float.IsFinite(d.Remaining) ? d.Remaining : 0f) ?? 0f,
+                ["economyDepositsDepleted"] = state.Economy?.Deposits?.Count(d => d != null && d.Remaining <= 0f) ?? 0,
+                ["economyShipOrders"] = state.Economy?.ShipOrders?.Count ?? 0,
                 ["bucketMinutes"] = bucketMinutes,
                 ["bucketBattles"] = bucketBattles,
                 ["bucketPending"] = bucketPending,
@@ -487,6 +493,7 @@ internal static class Program
         var worldSectorKeys = new HashSet<long>();
         for (int i = 0; i < world.Sectors.Count; i++) worldSectorKeys.Add(((long)world.Sectors[i].Q << 32) ^ (uint)world.Sectors[i].R);
         var fieldIds = new HashSet<int>();
+        Dictionary<int, string> fieldOres = FieldOres(world);
         for (int i = 0; i < world.AsteroidFields.Count; i++) fieldIds.Add(world.AsteroidFields[i].Id);
 
         // Phases: 0 wait first pending; 1 anchor slides out 2 km/tick; 2 wait break + auto-battle;
@@ -632,7 +639,7 @@ internal static class Program
                 StrategyState copy = StrategyHash.Deserialize(copyJson);
                 if (StrategyHash.Compute(copy) != StrategyHash.Compute(state)) result.Invariants = true;
             }
-            Validate(state, maxR, worldSectorKeys, fieldIds, ref result.Negative, ref result.Nan, ref result.Outside, ref result.Invariants);
+            Validate(state, maxR, worldSectorKeys, fieldIds, fieldOres, ref result.Negative, ref result.Nan, ref result.Outside, ref result.Invariants);
             if (result.Negative || result.Nan || result.Outside || result.Invariants) break;
             if (stage == 5 && state.PendingPairs.Count == 0 && state.PendingBreaks.Count == 0) break;
         }
@@ -740,6 +747,7 @@ internal static class Program
         var worldSectorKeys = new HashSet<long>();
         for (int i = 0; i < world.Sectors.Count; i++) worldSectorKeys.Add(((long)world.Sectors[i].Q << 32) ^ (uint)world.Sectors[i].R);
         var fieldIds = new HashSet<int>();
+        Dictionary<int, string> fieldOres = FieldOres(world);
         for (int i = 0; i < world.AsteroidFields.Count; i++) fieldIds.Add(world.AsteroidFields[i].Id);
 
         var result = new Stage7Result { Materializations = materializations };
@@ -872,7 +880,7 @@ internal static class Program
                 StrategyState copy = StrategyHash.Deserialize(copyJson);
                 if (StrategyHash.Compute(copy) != StrategyHash.Compute(state)) result.Invariants = true;
             }
-            Validate(state, maxR, worldSectorKeys, fieldIds, ref result.Negative, ref result.Nan, ref result.Outside, ref result.Invariants);
+            Validate(state, maxR, worldSectorKeys, fieldIds, fieldOres, ref result.Negative, ref result.Nan, ref result.Outside, ref result.Invariants);
             if (result.Negative || result.Nan || result.Outside || result.Invariants) break;
         }
         result.PlayerActions = state.Events.Count(e => e.Kind == StrategyEventKind.PlayerAction) - playerActionsBefore;
@@ -1016,7 +1024,18 @@ internal static class Program
         else if (v < 0f) negative = true;
     }
 
-    private static void Validate(StrategyState state, float maxR, HashSet<long> worldSectorKeys, HashSet<int> fieldIds, ref bool negative, ref bool nan, ref bool outside, ref bool invariants)
+    private static Dictionary<int, string> FieldOres(WorldModel world)
+    {
+        var ores = new Dictionary<int, string>();
+        for (int i = 0; i < world.AsteroidFields.Count; i++)
+        {
+            AsteroidFieldRecord field = world.AsteroidFields[i];
+            if (field != null) ores[field.Id] = DepositRules.OreForField(field);
+        }
+        return ores;
+    }
+
+    private static void Validate(StrategyState state, float maxR, HashSet<long> worldSectorKeys, HashSet<int> fieldIds, Dictionary<int, string> fieldOres, ref bool negative, ref bool nan, ref bool outside, ref bool invariants)
     {
         if (state.Tick < 0) invariants = true;
         int maxFleetId = 0;
@@ -1234,6 +1253,83 @@ internal static class Program
                 if (state.PendingGrace[g] != null && state.PendingGrace[g].Pair == broken) invariants = true;
             }
         }
+        ValidateEconomy(state, fieldIds, fieldOres, stationRefs, ref invariants);
+    }
+
+    /// <summary>8.1 (schema v6): harness mirror of GlobalWarStateRules.ValidateEconomy.</summary>
+    private static void ValidateEconomy(StrategyState state, HashSet<int> fieldIds, Dictionary<int, string> fieldOres, HashSet<int> stationRefs, ref bool invariants)
+    {
+        EconomyState? economy = state.Economy;
+        if (economy == null || economy.Deposits == null || economy.ShipOrders == null)
+        {
+            invariants = true;
+            return;
+        }
+        int prevFieldId = int.MinValue;
+        var seenFields = new HashSet<int>();
+        foreach (DepositState deposit in economy.Deposits)
+        {
+            if (deposit == null)
+            {
+                invariants = true;
+                continue;
+            }
+            if (deposit.FieldId <= prevFieldId) invariants = true;
+            prevFieldId = deposit.FieldId;
+            if (!seenFields.Add(deposit.FieldId) || !fieldIds.Contains(deposit.FieldId)) invariants = true;
+            if (!DepositRules.IsValidOre(deposit.Ore)) invariants = true;
+            else if (fieldOres.TryGetValue(deposit.FieldId, out string? expectedOre) && !string.Equals(deposit.Ore, expectedOre, StringComparison.Ordinal)) invariants = true;
+            if (float.IsNaN(deposit.Remaining) || float.IsInfinity(deposit.Remaining) || deposit.Remaining < 0f) invariants = true;
+            float maxOre = state.Tuning != null && float.IsFinite(state.Tuning.DepositMaxOre) && state.Tuning.DepositMaxOre > 0f ? state.Tuning.DepositMaxOre : float.MaxValue;
+            if (deposit.Remaining > maxOre + 0.001f) invariants = true;
+            if (deposit.LastMinedTick < 0 || deposit.LastMinedTick > state.Tick) invariants = true;
+        }
+        if (seenFields.Count != fieldIds.Count) invariants = true;
+        int prevOrderId = int.MinValue;
+        int maxOrderId = 0;
+        foreach (ShipOrderRecord order in economy.ShipOrders)
+        {
+            if (order == null)
+            {
+                invariants = true;
+                continue;
+            }
+            if (order.Id <= 0 || order.Id <= prevOrderId) invariants = true;
+            prevOrderId = order.Id;
+            if (order.Id > maxOrderId) maxOrderId = order.Id;
+            if (!stationRefs.Contains(order.StationId) || !FactionModel.IsKnown(order.FactionId)) invariants = true;
+            if (string.IsNullOrWhiteSpace(order.BlueprintId)) invariants = true;
+            if (!Enum.IsDefined(typeof(ShipRole), order.Role) || !Enum.IsDefined(typeof(ShipClass), order.Class)) invariants = true;
+            if (order.StartTick < 0 || order.ReadyTick < order.StartTick) invariants = true;
+        }
+        if (economy.NextOrderId <= maxOrderId || economy.NextOrderId <= 0) invariants = true;
+    }
+
+    private static SortedDictionary<string, float> ResourceTotals(StrategyState state)
+    {
+        var totals = new SortedDictionary<string, float>(StringComparer.Ordinal);
+        for (int i = 0; i < ResourceCatalog.Ids.Count; i++) totals[ResourceCatalog.Ids[i]] = 0f;
+        void Add(SortedDictionary<string, float>? stock)
+        {
+            if (stock == null) return;
+            foreach (KeyValuePair<string, float> kv in stock)
+            {
+                if (!float.IsFinite(kv.Value) || kv.Value <= 0f) continue;
+                totals.TryGetValue(kv.Key, out float cur);
+                totals[kv.Key] = cur + kv.Value;
+            }
+        }
+        foreach (StationRecord station in state.Stations) Add(station.Inventory);
+        foreach (ConvoyRecord convoy in state.Convoys)
+        {
+            Add(convoy.Cargo);
+            foreach (ShipRecord ship in convoy.Ships) Add(ship.Cargo);
+        }
+        foreach (FleetRecord fleet in state.Fleets)
+        {
+            foreach (ShipRecord ship in fleet.Ships) Add(ship.Cargo);
+        }
+        return totals;
     }
 
     private static void CheckShip(ShipRecord ship, float maxR, ref bool negative, ref bool nan, ref bool outside, ref bool invariants)

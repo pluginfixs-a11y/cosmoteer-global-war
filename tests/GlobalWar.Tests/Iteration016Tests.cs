@@ -449,7 +449,7 @@ public class Iteration016Tests
         ((JsonObject)v4["profile"]!)["money"] = 50;
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v4.ToJsonString(), out int original);
         Assert.Equal(4, original);
-        Assert.Equal(5, loaded.SchemaVersion);
+        Assert.Equal(GlobalWarStateCodec.CurrentSchemaVersion, loaded.SchemaVersion);
         Assert.Equal(GlobalWarPlayMode.DevShow, loaded.PlayMode);
         Assert.Equal(0, loaded.Profile.Money);
 

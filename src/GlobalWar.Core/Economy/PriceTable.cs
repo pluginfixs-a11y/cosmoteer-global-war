@@ -1,0 +1,111 @@
+using System;
+using System.Collections.Generic;
+using GlobalWar.Core.Strategy;
+using GlobalWar.Core.World;
+
+namespace GlobalWar.Core.Economy;
+
+/// <summary>
+/// 8.1 (Q75 simple prices): base price from ResourceCatalog plus deterministic event modifiers -
+/// nearby recent battle (+war), nearby pirates (+piracy), station stock deficit (+deficit) or
+/// surplus (-surplus). No randomness; the same state/world/tuning always yields the same table.
+/// </summary>
+public static class PriceTable
+{
+    public const float MinMultiplier = 0.5f;
+    public const float MaxMultiplier = 1.6f;
+
+    public static Dictionary<int, SortedDictionary<string, float>> Build(StrategyState state, WorldModel world, StrategyTuning tuning)
+    {
+        if (state == null) throw new ArgumentNullException(nameof(state));
+        tuning ??= new StrategyTuning();
+        var table = new Dictionary<int, SortedDictionary<string, float>>();
+        if (state.Stations == null) return table;
+        long tick = state.Tick;
+        int window = Math.Max(0, tuning.PriceEventWindowTicks);
+        float warRadius = float.IsFinite(tuning.PriceWarRadiusMeters) ? MathF.Max(0f, tuning.PriceWarRadiusMeters) : 60000f;
+        float pirateRadius = float.IsFinite(tuning.PricePirateRadiusMeters) ? MathF.Max(0f, tuning.PricePirateRadiusMeters) : 40000f;
+        float target = float.IsFinite(tuning.PriceTargetStock) && tuning.PriceTargetStock > 0f ? tuning.PriceTargetStock : 500f;
+        float warMod = float.IsFinite(tuning.PriceWarModifier) ? tuning.PriceWarModifier : 0f;
+        float pirateMod = float.IsFinite(tuning.PricePirateModifier) ? tuning.PricePirateModifier : 0f;
+        float deficitMod = float.IsFinite(tuning.PriceDeficitModifier) ? tuning.PriceDeficitModifier : 0f;
+        float surplusMod = float.IsFinite(tuning.PriceSurplusModifier) ? tuning.PriceSurplusModifier : 0f;
+
+        for (int s = 0; s < state.Stations.Count; s++)
+        {
+            StationRecord station = state.Stations[s];
+            if (station == null) continue;
+            bool war = HasRecentBattle(state, station.Position, tick, window, warRadius);
+            bool pirate = HasNearbyPirate(state, station.Position, pirateRadius);
+            var prices = new SortedDictionary<string, float>(StringComparer.Ordinal);
+            for (int r = 0; r < ResourceCatalog.All.Count; r++)
+            {
+                ResourceDef def = ResourceCatalog.All[r];
+                float stock = 0f;
+                if (station.Inventory != null && station.Inventory.TryGetValue(def.Id, out float v) && float.IsFinite(v) && v > 0f) stock = v;
+                float mod = 0f;
+                if (war) mod += warMod;
+                if (pirate) mod += pirateMod;
+                if (stock < target * 0.5f) mod += deficitMod;
+                else if (stock > target * 1.5f) mod -= surplusMod;
+                float mult = Math.Clamp(1f + mod, MinMultiplier, MaxMultiplier);
+                prices[def.Id] = MathF.Round(def.BasePrice * mult, 2, MidpointRounding.AwayFromZero);
+            }
+            table[station.Id] = prices;
+        }
+        return table;
+    }
+
+    public static bool TryGetPrice(Dictionary<int, SortedDictionary<string, float>> table, int stationId, string resource, out float price)
+    {
+        if (table != null && table.TryGetValue(stationId, out SortedDictionary<string, float>? prices) && prices != null && resource != null && prices.TryGetValue(resource, out price))
+        {
+            return true;
+        }
+        price = 0f;
+        return false;
+    }
+
+    /// <summary>Buy price for 8.4: sell price plus a fixed 5% spread.</summary>
+    public static float BuyPrice(float sellPrice)
+    {
+        if (!float.IsFinite(sellPrice) || sellPrice <= 0f) return 0f;
+        return MathF.Round(sellPrice * (1f + EconomyRules.PriceSpread), 2, MidpointRounding.AwayFromZero);
+    }
+
+    private static bool HasRecentBattle(StrategyState state, WorldVector2 position, long tick, int window, float radius)
+    {
+        if (state.Events == null) return false;
+        for (int i = 0; i < state.Events.Count; i++)
+        {
+            StrategyEvent ev = state.Events[i];
+            if (ev == null) continue;
+            if (ev.Kind != StrategyEventKind.BattleResolved && ev.Kind != StrategyEventKind.BattlePendingReal && ev.Kind != StrategyEventKind.RealBattleResolved) continue;
+            if (ev.Tick > tick) continue;
+            if (tick - ev.Tick > window) continue;
+            if (ev.Position.DistanceTo(position) <= radius) return true;
+        }
+        return false;
+    }
+
+    private static bool HasNearbyPirate(StrategyState state, WorldVector2 position, float radius)
+    {
+        if (state.Fleets != null)
+        {
+            for (int i = 0; i < state.Fleets.Count; i++)
+            {
+                FleetRecord fleet = state.Fleets[i];
+                if (fleet != null && fleet.FactionId == StrategyFactions.Pirates && fleet.Position.DistanceTo(position) <= radius) return true;
+            }
+        }
+        if (state.Convoys != null)
+        {
+            for (int i = 0; i < state.Convoys.Count; i++)
+            {
+                ConvoyRecord convoy = state.Convoys[i];
+                if (convoy != null && convoy.FactionId == StrategyFactions.Pirates && convoy.Position.DistanceTo(position) <= radius) return true;
+            }
+        }
+        return false;
+    }
+}

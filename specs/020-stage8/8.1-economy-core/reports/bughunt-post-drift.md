@@ -1,0 +1,14 @@
+# Drift check 8.1 (plan vs implemented)
+
+- [minor] `src/GlobalWar.Core/Economy/DepositRules.cs:60-85` — EnsureDeposits клампит `Remaining > maxOre` (план чистит только NaN/негатив и дубли); не задокументировано. → либо убрать кламп, либо зафиксировать в Tech_Economy.md. Риск: тихая потеря при снижении DepositMaxOre через тюнинг. Проверка: код.
+- [minor] `src/GlobalWar.Core/Economy/DepositRules.cs:63` — ShipOrders не сортируются по Id в EnsureDeposits (план: "сортировка по Id"); валидация требует sorted → v6-сейв с несортированными заказами отвергается. → добавить `economy.ShipOrders.Sort((a,b)=>a.Id.CompareTo(b.Id))`. Риск низкий. Проверка: код.
+- [minor] `src/GlobalWar.Core/Economy/DepositRules.cs:175` — регенерация: `Min(maxOre, Round3(sum))` вместо плана `Round3(Min(maxOre, sum))`; расхождение на границе капа (0.001). → поменять порядок. Риск низкий. Проверка: код/тест.
+- [minor] `src/GlobalWar.Core/Economy/StationEconomy.cs:177,199,304` — Civilian класс (ShipClass.Civilian=3) попадает в default-ветку GetShipCost (Small-цена) и RoleCostFactor default 1.0; SalvageShip не возвращает пусто для неизвестного класса (план: "при NaN/неизвестном классе — пусто"). → явно обработать Civilian/unknown (отклонить или задать стоимость). Риск: неверная цена/салваж. Проверка: код.
+- [minor] `specs/020-stage8/breakdown.md:70-76` — чекбоксы 8.1 остались `[ ]`, хотя реализация/доки/тесты сделаны; DoD не отмечен. → отметить `[x]` и статус. Риск: дрейф статуса. Проверка: док.
+- [minor] `src/CosmoteerGlobalWar/GlobalWarState.cs:436` — ValidateEconomy требует `LastMinedTick <= Tick` (план ValidateStrategy — только `>=0`); строже плана, но совпадает с SimHarness. → документировать границу в Tech_Economy.md. Риск низкий. Проверка: код.
+- [minor] `src/GlobalWar.Core/Economy/StationEconomy.cs:138` — ShipCost не хранит Class/Role (план допускает "или поля"), для 8.2 может понадобиться. → добавить поля при необходимости 8.2. Риск низкий. Проверка: код.
+- [quickwin] `src/GlobalWar.Core/Economy/DepositRules.cs:95` — добавить `if (economy.ShipOrders != null) economy.ShipOrders.Sort(...)` (1 строка). Эффект: соответствие плану/валидации. Проверка: тест.
+- [note] Тесты: EconomyTests покрывают все обещанные поведения; прямых тестов на BuildIndex и TickDeposits-удаление неизвестных полей нет (низкий риск). Проверка: тесты.
+- [note] Доки Tech_Economy.md/Tech_Sim.md §20 написаны и содержат формулы/Q68/Q75/v6/миграцию/50ч-хэш — соответствуют плану; должны также явно зафиксировать границы (склад материализованной станции → 8.7, адаптер CargoMap подмножество, fail-closed AddStock/TakeStock) — уже есть. Проверка: док.
+
+Проверено: plan.md, requirements.md, breakdown.md:64-82, Economy/*.cs, StrategyTuning/Records/Sim/Initializer, GlobalWarState.cs, GlobalWarModeManager.cs, EconomyTests.cs, SimHarness/Program.cs, Tech_Economy.md, Tech_Sim.md §20. Не проверено: сборка/тесты (по указанию не запускались), 50ч-прогон (отчёт в доках).
