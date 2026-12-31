@@ -1,6 +1,6 @@
 # 7.6 Бои без игрока (наблюдатель) и переходы зон (итерация 024): аудит
 
-Дата: 31.12.2026. База: `b696ce8` (7.5.1). Требования: `requirements.md`, план: `plan.md` (Goldfish 3 линзы до кода), breakdown: `specs/019-stage7/breakdown.md` §7.6.
+Дата: 31.12.2026. Коммит: `0c7523e`. База: `b696ce8` (7.5.1). Требования: `requirements.md`, план: `plan.md` (Goldfish 3 линзы до кода), breakdown: `specs/019-stage7/breakdown.md` §7.6.
 
 ## Что сделано
 
