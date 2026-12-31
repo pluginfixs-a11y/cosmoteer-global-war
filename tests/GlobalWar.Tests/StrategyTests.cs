@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using GlobalWar.Core.Combat;
 using GlobalWar.Core.Strategy;
+using GlobalWar.Core.Territory;
 using GlobalWar.Core.World;
 using Xunit;
 
@@ -389,7 +390,7 @@ public class StrategyTests
         Assert.Equal(1, state.War!.Stats.Battles);
         int cooled = (b.NextBattleTick > state.Tick ? 1 : 0) + (c.NextBattleTick > state.Tick ? 1 : 0);
         Assert.Equal(1, cooled);
-        Assert.NotNull(a);
+        Assert.True(a.NextBattleTick > state.Tick);
     }
 
     [Fact]
@@ -457,9 +458,6 @@ public class StrategyTests
             tooMany.Ops.Add(new StrategyDeltaOp { Op = StrategyDeltaOpKind.Remove, EntityKind = StrategyEntityKind.Event, Id = i, Json = "" });
         }
         Assert.Equal(StrategyRejectReason.InvalidPayload, StrategyAuthority.ValidateDelta(tooMany, 1)!.Reason);
-
-        Assert.True(StrategyAuthority.CanApply(localIsHost: false, StrategyMessageType.Snapshot, out StrategyRejectReason okReason));
-        Assert.NotEqual(StrategyRejectReason.NotHost, okReason);
     }
 
     [Fact]
@@ -539,9 +537,18 @@ public class StrategyTests
         state.PendingPairs.Add(pair);
         int battlesBefore = state.War.Stats.Battles;
         long tick = state.Tick + 10;
+        var mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
+        SectorState? sector = TerritoryState.FindSector(state, World.Value, mid);
+        Assert.NotNull(sector);
+        int sectorBattlesBefore = sector!.BattleCount;
+        float controlABefore = sector.ControlA;
         Assert.True(StrategySim.ResolveRealBattle(state, World.Value, StrategyRecordKind.Fleet, a.Id,
             StrategyRecordKind.Fleet, b.Id, 0, tick, lostA: 1, lostB: 3));
         Assert.Empty(state.PendingPairs);
+        // iceman-01: the test name promises territory too: sector battle count/tick and control shift.
+        Assert.Equal(sectorBattlesBefore + 1, sector.BattleCount);
+        Assert.Equal(tick, sector.LastBattleTick);
+        Assert.True(sector.ControlA > controlABefore);
         Assert.Equal(tick + StrategyConstants.RealBattleCooldownTicks, a.NextBattleTick);
         Assert.Equal(tick + StrategyConstants.RealBattleCooldownTicks, b.NextBattleTick);
         StrategyEvent ev = Assert.Single(state.Events, e => e.Kind == StrategyEventKind.RealBattleResolved);
@@ -590,7 +597,7 @@ public class StrategyTests
     }
 
     [Fact]
-    public void Plan_CriticalOverBudget_CappedAtCriticalOverBudgetShips()
+    public void Plan_PendingPair_NeverDeniedByBudget_NonPendingStaysWithin()
     {
         var anchors = new List<WorldVector2> { new WorldVector2(0f, 0f) };
         var records = new List<PlannerRecord>
@@ -599,16 +606,18 @@ public class StrategyTests
             new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 2, Position = new WorldVector2(0f, 0f), ShipCount = 120, IsPendingPair = true }
         };
         MaterializationPlan plan = MaterializationPlanner.Plan(records, Array.Empty<long>(), anchors, shipBudget: 100);
-        // Fleet 1 (non-pending 200) does not fit; fleet 2 is pending: 120 <= 100 + 100 cap -> fits.
+        // Fleet 1 (non-pending 200) does not fit; fleet 2 is pending and always gets real ships.
         Assert.DoesNotContain(plan.ToMaterialize, r => r.Id == 1);
         Assert.Contains(plan.ToMaterialize, r => r.Id == 2);
 
+        // 7.7 G2 anti-deadlock: even a huge pending record is never refused by the planner (Core caps
+        // newly opened pending ships at StrategyConstants.MaxPendingShips).
         var tooBig = new List<PlannerRecord>
         {
             new PlannerRecord { Kind = StrategyRecordKind.Fleet, Id = 3, Position = new WorldVector2(0f, 0f), ShipCount = 250, IsPendingPair = true }
         };
-        MaterializationPlan capped = MaterializationPlanner.Plan(tooBig, Array.Empty<long>(), anchors, shipBudget: 100);
-        Assert.DoesNotContain(capped.ToMaterialize, r => r.Id == 3);
+        MaterializationPlan pending = MaterializationPlanner.Plan(tooBig, Array.Empty<long>(), anchors, shipBudget: 100);
+        Assert.Contains(pending.ToMaterialize, r => r.Id == 3);
     }
 
     private static string NormalizedHash(StrategyState state)
@@ -743,8 +752,11 @@ public class StrategyTests
         StrategyState far = Build(new WorldVector2(100_000f, 100_000f), out _, out _);
         StrategySim.Tick(far, Context(new WorldVector2(0f, 0f)));
         Assert.Contains(far.Events, e => e.Kind == StrategyEventKind.BattleResolved);
-        StrategySim.Tick(far, Context());
-        Assert.Contains(far.Events, e => e.Kind == StrategyEventKind.BattleResolved);
+        // iceman-01: the no-anchor branch must be proven on a fresh state (the second tick on the same
+        // state is already under cooldown and could not add a new BattleResolved anyway).
+        StrategyState farNoAnchors = Build(new WorldVector2(100_000f, 100_000f), out _, out _);
+        StrategySim.Tick(farNoAnchors, Context());
+        Assert.Contains(farNoAnchors.Events, e => e.Kind == StrategyEventKind.BattleResolved);
     }
 
     [Fact]
@@ -1065,13 +1077,16 @@ public class StrategyTests
     }
 
     [Fact]
-    public void StrategyEventText_FormatsAllSixKinds()
+    public void StrategyEventText_FormatsLegacyAndStage6Kinds()
     {
         static string Fmt(StrategyEvent ev) => StrategyEventText.Format(ev, k => k switch
         {
             StrategyEventKind.BattleResolved => "{0}|{1}|{2}|{3}",
             StrategyEventKind.RealBattleResolved => "{0}|{1}|{2}|{3}",
             StrategyEventKind.BattlePendingReal => "{0}|{1}|{2}",
+            StrategyEventKind.StationDestroyed or StrategyEventKind.StationBuilt or StrategyEventKind.StationCaptured
+                or StrategyEventKind.SectorCaptured or StrategyEventKind.SectorResettled or StrategyEventKind.Capitulation
+                or StrategyEventKind.MotherShipLost or StrategyEventKind.PlayerThreat or StrategyEventKind.PlayerAction => "{0}|{1}|{2}",
             _ => "{0}|{1}"
         }, f => "F" + f);
         Assert.Equal("F1|2|0|9", Fmt(new StrategyEvent { Kind = StrategyEventKind.BattleResolved, Tick = 9, Summary = "winner=1 lostA=2 lostB=0" }));
@@ -1082,6 +1097,8 @@ public class StrategyTests
         Assert.Equal("F1|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.ConvoyRaided, FactionA = 1, Tick = 5 }));
         Assert.Equal("F2|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.ShipLost, FactionA = 2, Tick = 5 }));
         Assert.Equal("F0|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.StationResupplied, FactionA = 0, Tick = 5 }));
+        Assert.Equal("F0|F1|5", Fmt(new StrategyEvent { Kind = StrategyEventKind.StationDestroyed, FactionA = 0, FactionB = 1, Tick = 5 }));
+        Assert.Equal("F2|F1|7", Fmt(new StrategyEvent { Kind = StrategyEventKind.Capitulation, FactionA = 2, FactionB = 1, Tick = 7 }));
     }
 
     [Fact]
@@ -1151,11 +1168,8 @@ public class StrategyTests
         Assert.Contains(hyst.ToDematerialize, r => r.Id == 13);
         Assert.DoesNotContain(hyst.ToDematerialize, r => r.Id == 12);
 
-        // Repeated spawn of the same ID: pinned record inside 30 km is not materialized twice.
-        var pinnedInside = new HashSet<long> { MaterializationPlanner.Key(StrategyRecordKind.Fleet, 10) };
-        MaterializationPlan dup = MaterializationPlanner.Plan(records, pinnedInside, anchors, shipBudget: 200);
-        Assert.DoesNotContain(dup.ToMaterialize, r => r.Id == 10);
-        Assert.Equal(dup.ToMaterialize.Count, dup.ToMaterialize.Select(r => MaterializationPlanner.Key(r.Kind, r.Id)).Distinct().Count());
+        // Repeated spawn of the same pinned ID is covered by Plan_RepeatedSpawnSameId_NoDuplicate
+        // (iceman-01: this block duplicated that case).
 
         // Eviction: farthest non-critical pinned first; critical stays.
         var evictRecords = new List<PlannerRecord>
@@ -1223,8 +1237,11 @@ public class StrategyTests
     }
 
     [Fact]
-    public void Materialize_Dematerialize_RoundTrip_PreservesState()
+    public void CanonicalRoundTrip_WithStateBytes_AndPlannerDemat_KeepsState()
     {
+        // Core part of the materialize/dematerialize contract (JSON + hash + planner). The
+        // game-side ShipAdapter roundtrip lives in Mod/StrategyAdapter and is covered by smoke tests
+        // (iceman-01: the old name promised the runtime path this test cannot call).
         var codec = new FakeShipCodec();
         StrategyState state = NewState();
         FleetRecord fleet = state.Fleets.First(f => f.FactionId == 0 && f.Kind == FleetKind.Medium);

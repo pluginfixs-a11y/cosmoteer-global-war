@@ -348,13 +348,13 @@ public class GlobalWarStateTests
     }
 
     [Fact]
-    public void Production_Migrations_SchemaV3ContainsV1AndV2Steps()
+    public void Production_Migrations_CurrentSchemaHasAllSteps()
     {
-        Assert.Equal(5, GlobalWarStateCodec.CurrentSchemaVersion);
-        Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(1));
-        Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(2));
-        Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(3));
-        Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(4));
+        Assert.True(GlobalWarStateCodec.CurrentSchemaVersion >= 5);
+        for (int version = 1; version < GlobalWarStateCodec.CurrentSchemaVersion; version++)
+        {
+            Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(version), "missing migration step " + version + "->" + (version + 1));
+        }
 
         JsonObject v1 = ToNode(NewMain());
         v1["schemaVersion"] = 1;
@@ -605,7 +605,8 @@ public class GlobalWarStateTests
         Assert.Equal(3, originalVersion);
         Assert.Equal(5, loaded.SchemaVersion);
         StrategyState s = loaded.Strategy!;
-        Assert.Equal(originalTick + 123, s.Tick);
+        Assert.Equal(0, originalTick);
+        Assert.Equal(123L, s.Tick);
         Assert.Equal(originalFleets, s.Fleets.Count);
         Assert.Equal(originalConvoys, s.Convoys.Count);
         Assert.Equal(originalStations, s.Stations.Count);

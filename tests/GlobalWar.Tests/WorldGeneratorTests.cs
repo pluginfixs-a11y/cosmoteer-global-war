@@ -147,7 +147,7 @@ public class WorldGeneratorTests
     }
 
     [Fact]
-    public void StaticHash_IgnoresSectorControlAndRadarActivity()
+    public void StaticHash_IgnoresSectorControl()
     {
         WorldModel model = WorldGenerator.Generate(777UL, 425_000f);
         WorldModel copy = Clone(model);
@@ -504,12 +504,16 @@ public class WorldGeneratorTests
     }
 
     [Fact]
-    public void Fields_PlaceFieldsFalse_SkipsValidationOfMissingFields()
+    public void Generate_PlaceFieldsFalse_ProducesNoFields_AndValidates()
     {
         WorldModel model = WorldGenerator.Generate(42UL, 425_000f, placeFields: false, validate: false);
         Assert.Empty(model.AsteroidFields);
         Assert.True(model.StrategicPoints.Count >= 100);
         Assert.True(model.CelestialBodies.Count >= 30);
         Assert.False(model.Sectors.Count == 0);
+        // iceman-05: a fieldless model is valid only for the layout/tests that asked for no fields;
+        // the normal world validator still requires the asteroid fields (documented contract).
+        Assert.Contains(WorldGenerator.Validate(model, requireSectors: true), e => e.Contains("asteroid fields"));
+        Assert.Empty(WorldGenerator.Validate(WorldGenerator.Generate(42UL, 425_000f), requireSectors: true));
     }
 }

@@ -58,6 +58,8 @@ internal sealed class StationLodRuntime
     private readonly Dictionary<int, LiveStationBinding> _bindings = new Dictionary<int, LiveStationBinding>();
     private readonly Dictionary<int, FailedStation> _failedMaterializations = new Dictionary<int, FailedStation>();
     private readonly Dictionary<int, double> _failedDematerializations = new Dictionary<int, double>();
+    // 7.6 bughunt (iceman-10 major): consecutive demat failures per station for the breaking fail-closed.
+    private readonly Dictionary<int, int> _dematFailureCounts = new Dictionary<int, int>();
     private StationMatJob? _matJob;
     private StationDematJob? _dematJob;
     private readonly List<Task<Ship>> _abandonedLoads = new List<Task<Ship>>();
@@ -105,6 +107,7 @@ internal sealed class StationLodRuntime
         _bindings.Clear();
         _failedMaterializations.Clear();
         _failedDematerializations.Clear();
+        _dematFailureCounts.Clear();
         _matJob = null;
         _dematJob = null;
         if (state?.Strategy?.Stations != null)
@@ -124,6 +127,7 @@ internal sealed class StationLodRuntime
     {
         _failedMaterializations.Clear();
         _failedDematerializations.Clear();
+        _dematFailureCounts.Clear();
     }
 
     public void OnStarting(GameRoot game, GlobalWarSaveState state, float maxR)
@@ -469,8 +473,8 @@ internal sealed class StationLodRuntime
                 }
                 catch (Exception ex)
                 {
-                    _failedDematerializations[station.Id] = now + TransientRetrySimSeconds;
                     ModEntry.LogOnce("STRAT station demat error record=S" + station.Id.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+                    RecordStationDematFailure(game, strategy, station, station.Id, now);
                 }
                 break;
             }
@@ -835,6 +839,7 @@ internal sealed class StationLodRuntime
             record.IsMaterialized = false;
             _failedMaterializations.Remove(stationId);
             _failedDematerializations.Remove(stationId);
+            _dematFailureCounts.Remove(stationId);
             OnRecordMutated?.Invoke();
             double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - startedTs) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             ModEntry.Log("STRAT station dematerialize record=S" + stationId.ToString(CultureInfo.InvariantCulture)
@@ -854,8 +859,8 @@ internal sealed class StationLodRuntime
             }
             if (stillAlive)
             {
-                _failedDematerializations[stationId] = now + TransientRetrySimSeconds;
                 ModEntry.LogOnce("STRAT station demat error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+                RecordStationDematFailure(game, strategy, record, stationId, now);
             }
             else
             {
@@ -864,6 +869,7 @@ internal sealed class StationLodRuntime
                 record.IsMaterialized = false;
                 _failedDematerializations.Remove(stationId);
                 _failedMaterializations.Remove(stationId);
+                _dematFailureCounts.Remove(stationId);
                 OnRecordMutated?.Invoke();
                 ModEntry.LogOnce("STRAT station demat removed record=S" + stationId.ToString(CultureInfo.InvariantCulture) + " " + ex.GetType().Name + ": " + ex.Message);
             }
@@ -873,6 +879,49 @@ internal sealed class StationLodRuntime
             // 7.5.1: always clear the one-shot job so a failed demat retries after backoff instead of sticking.
             _dematJob = null;
         }
+    }
+
+    /// <summary>7.6 bughunt (iceman-10 major): consecutive station demat failures for a breaking pair
+    /// fail closed after BreakingDematMaxAttempts: drop the binding/health sync and mark the record
+    /// dematerialized so Core closes the broken pair and the abstract layer takes over.</summary>
+    private void RecordStationDematFailure(GameRoot game, StrategyState strategy, StationRecord record, int stationId, double now)
+    {
+        _failedDematerializations[stationId] = now + TransientRetrySimSeconds;
+        // 7.7-prep (05-B2): same streak/backoff/fail-closed rules as fleets.
+        int count = StrategyRuntimeRules.NextDematFailureCount(_dematFailureCounts.TryGetValue(stationId, out int previous) ? previous : 0);
+        _dematFailureCounts[stationId] = count;
+        bool breaking = StrategySim.IsUnitInPendingBreak(strategy, StrategyUnitKey.Text(StrategyRecordKind.Station, stationId));
+        if (!StrategyRuntimeRules.ShouldFailClosedBreakingDemat(count, breaking, StrategyRuntimeRules.BreakingDematMaxAttempts))
+        {
+            if (!breaking)
+            {
+                _dematFailureCounts.Remove(stationId);
+            }
+            return;
+        }
+        // 7.7-prep (05-B1): capture live station HP before Unbind, like the normal demat path.
+        try
+        {
+            Ship? live = _bindings.TryGetValue(stationId, out LiveStationBinding? binding) ? binding.Ship : null;
+            if (live != null && !live.IsDisposed && live.ExistsInSim(game.Sim) && !SafeIsJunk(live))
+            {
+                float hp = StrategyAdapter.CaptureStationHealth(live);
+                if (float.IsFinite(hp) && hp >= 0f && hp <= 1f)
+                {
+                    record.Health = hp;
+                    OnRecordMutated?.Invoke();
+                }
+            }
+        }
+        catch (Exception ex) { ModEntry.LogOnce("STRAT station demat fail-closed health error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message); }
+        try { Unbind(stationId, removeShip: true, game.Sim); }
+        catch (Exception ex) { ModEntry.LogOnce("STRAT station demat fail-closed unbind error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message); }
+        record.IsMaterialized = false;
+        _failedDematerializations.Remove(stationId);
+        _failedMaterializations.Remove(stationId);
+        _dematFailureCounts.Remove(stationId);
+        OnRecordMutated?.Invoke();
+        ModEntry.LogOnce("STRAT station demat fail-closed record=S" + stationId.ToString(CultureInfo.InvariantCulture) + " attempts=" + count.ToString(CultureInfo.InvariantCulture));
     }
 
     private void Unbind(int stationId, bool removeShip, SimRoot? sim)

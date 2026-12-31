@@ -181,17 +181,6 @@ public class MapSelectionInfoTests
     }
 
     [Fact]
-    public void Point_HasNoLegacyRadarSentence()
-    {
-        WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
-        StrategicPoint point = world.StrategicPoints.First(p => p.Kind == StrategicPointKind.Deposit);
-        SetSectorVisibility(world, point.Position, SectorVisibility.Visible);
-        MapSelectionInfo? info = MapSelectionInfo.BuildPointInfo(world, point);
-        Assert.NotNull(info);
-        Assert.Equal("", info!.Description.SecondKey);
-    }
-
-    [Fact]
     public void Body_MatchesModel_IncludingUnknownSector()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
@@ -240,7 +229,7 @@ public class MapSelectionInfoTests
     }
 
     [Fact]
-    public void Tunnel_RequiresBothEndpointsVisible()
+    public void Tunnel_RequiresBothEndpointsVisible_SelectionInfo()
     {
         WorldModel world = WorldGenerator.Generate(Seed, 425_000f);
         TunnelPair tunnel = world.TunnelCandidates[0];

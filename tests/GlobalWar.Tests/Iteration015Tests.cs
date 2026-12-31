@@ -334,16 +334,26 @@ public class Iteration015Tests
     public void CloneForSave_EqualHash_AndIsolated()
     {
         StrategyState state = StrategyInitializer.Create(Seed, Radius, World.Value);
+        // iceman-03: also cover the 7.6 pending metadata lists in the clone isolation check.
+        state.PendingPairs.Add("F1:F2");
+        state.PendingGrace.Add(new PendingGraceEntry { Pair = "F1:F2", Ticks = 3 });
+        state.PendingBreaks.Add("F1:F2");
         string before = StrategyHash.Compute(state);
         StrategyState clone = state.CloneForSave();
         Assert.Equal(before, StrategyHash.Compute(clone));
+        Assert.Equal(3, clone.PendingGrace[0].Ticks);
+        Assert.Equal(new[] { "F1:F2" }, clone.PendingBreaks.ToArray());
         clone.Tick += 10;
         clone.Fleets[0].Position = new WorldVector2(1f, 2f);
         clone.Fleets[0].Ships[0].IsPinned = !clone.Fleets[0].Ships[0].IsPinned;
         clone.Factions.Reputation[0] = 50f;
         clone.War.Stats.Battles += 5;
+        clone.PendingGrace[0].Ticks = 99;
+        clone.PendingBreaks.Add("F3:F4");
         Assert.Equal(before, StrategyHash.Compute(state));
         Assert.NotEqual(state.Tick, clone.Tick);
+        Assert.Equal(3, state.PendingGrace[0].Ticks);
+        Assert.Equal(new[] { "F1:F2" }, state.PendingBreaks.ToArray());
     }
 
     [Fact]

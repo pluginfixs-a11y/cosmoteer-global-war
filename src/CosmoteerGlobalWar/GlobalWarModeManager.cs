@@ -350,17 +350,29 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         RadarGui.Install(Game, _radar);
     }
 
+    private G2Scenario? _scenario;
+    private bool _scenarioChecked;
+
     public override void Update()
     {
         base.Update();
         try
         {
+            if (!_scenarioChecked)
+            {
+                _scenarioChecked = true;
+                _scenario = G2Scenario.TryLoad(_strategy, _radar);
+            }
             SyncProfileFromGame();
             WorldPerfProbe.Tick(Game);
             UpdateWorldVisibility();
             _asteroidLod.Tick(Game, State);
             _strategy.Update(Game, State);
             _radar.Update(Game, State);
+            if (_scenario != null && State.Strategy != null)
+            {
+                _scenario.Tick(Game, State, State.Strategy);
+            }
         }
         catch (Exception ex)
         {
@@ -496,6 +508,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         }
         // T06-fix: a disposed multiplayer game must not keep the settings dialog locked in the main menu.
         ModEntry.ClearCurrentGame(Game);
+        // 7.7-prep (01-B77-04): release the G2 scenario's ForceSpawnsNear root on mode teardown.
+        _scenario?.Dispose();
+        _scenario = null;
         base.Dispose();
     }
 }

@@ -120,6 +120,8 @@ public class Bugfix76PrewaveTests
         var errors = new List<string>();
         GlobalWarStateRules.ValidateStrategy(s, state.Seed, state.World!, errors);
         Assert.Contains(errors, e => e.Contains("lastEventId is negative"));
+        // iceman-03: the load/validate path (ValidateState) rejects it too.
+        Assert.Contains(GlobalWarStateRules.ValidateState(state), e => e.Contains("lastEventId is negative"));
     }
 
     [Fact]
@@ -214,9 +216,11 @@ public class Bugfix76PrewaveTests
         state.Fleets.Add(other);
         state.PendingPairs.Add("F1:S5");
         var ctx = new StrategyTickContext { World = World.Value };
-        ctx.PlayerAnchors.Add(new WorldVector2(100_000f, 100_000f)); // out of zone for F1/F2
+        ctx.PlayerAnchors.Add(new WorldVector2(0f, 0f)); // in zone: no grace accumulation (iceman-02)
         for (int i = 0; i < 3; i++) StrategySim.Tick(state, ctx);
-        Assert.Contains("F1:S5", state.PendingPairs);
+        Assert.Equal(new[] { "F1:S5" }, state.PendingPairs.ToArray()); // iceman-02: F1:F2 is not opened
+        Assert.Empty(state.PendingGrace);
+        Assert.Empty(state.PendingBreaks);
         Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
         Assert.Equal(2, attacker.Ships.Count);
         Assert.Equal(2, other.Ships.Count);

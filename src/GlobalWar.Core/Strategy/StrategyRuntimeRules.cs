@@ -13,6 +13,12 @@ public static class StrategyRuntimeRules
     public const double DematerializationFrameBudgetMs = 6.0;
     /// <summary>7.4: separate per-frame budget for station LOD jobs (never shared with fleet jobs).</summary>
     public const double StationFrameBudgetMs = 8.0;
+    /// <summary>7.7 G2: time budget per RunPass for issuing ship commands (MoveCommand/AttackCommand).
+    /// A 100-ship 50v50 first order burst took ~110 ms in one frame; commands are now spread over
+    /// passes (at least one command per pass) so frame time stays bounded.</summary>
+    public const double CommandIssueBudgetMs = 4.0;
+    /// <summary>7.7-prep (05-B2): shared fail-closed threshold for fleet and station breaking demat.</summary>
+    public const int BreakingDematMaxAttempts = 3;
     public const float RoundtripHealthTolerance = 0.02f;
     public const float PendingPairDamageEpsilon = 0.001f;
 
@@ -116,6 +122,18 @@ public static class StrategyRuntimeRules
     public static bool ShouldDematerializeMixed(bool isMixed, bool isPending, bool isBusy)
     {
         return isMixed && !isPending && !isBusy;
+    }
+
+    /// <summary>7.6 bughunt (iceman-08/12): consecutive demat failures accumulate across backoff
+    /// windows (retries happen only after backoff expires); a breaking record fails closed at max.</summary>
+    public static int NextDematFailureCount(int previous)
+    {
+        return previous < 0 ? 1 : previous + 1;
+    }
+
+    public static bool ShouldFailClosedBreakingDemat(int consecutiveFailures, bool inPendingBreak, int maxAttempts)
+    {
+        return inPendingBreak && maxAttempts > 0 && consecutiveFailures >= maxAttempts;
     }
 
     /// <summary>H2-M6: pinned log/command target key for a position (stable text for change detection).</summary>

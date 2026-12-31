@@ -425,7 +425,7 @@ public class WarTests
     }
 
     [Fact]
-    public void War_Capitulation_SimultaneousQualification_LowerEffectiveShareLoses()
+    public void War_Capitulation_SimultaneousQualification_TieBreakLowerIdLoses()
     {
         // 5 A sectors + 5 B sectors: raw share 0.5 each; one lost mother-ship each -> 0.35 each (< 0.40).
         StrategyState tie = NewState(5, 5);
@@ -438,7 +438,11 @@ public class WarTests
         Assert.False(tie.War.CoalitionBCapitulated);
         Assert.Equal(1, tie.War.WinnerFactionId);
         Assert.Equal(1, tie.War.Stats.Capitulations);
+    }
 
+    [Fact]
+    public void War_Capitulation_SimultaneousQualification_LowerEffectiveShareLoses()
+    {
         // B is weaker (two losses -> 0.20 against A's 0.35): B capitulates even though A is listed first.
         StrategyState bWeaker = NewState(5, 5);
         bWeaker.Tuning.CapitulationHoldTicks = 1;

@@ -11,6 +11,9 @@ $harness = Join-Path $root 'tests\GlobalWar.SimHarness\GlobalWar.SimHarness.cspr
 $out = Join-Path $root 'build\mod'
 $mod = Join-Path $root 'mod'
 
+if ($SkipTests) {
+    Write-Output 'WARNING: -SkipTests: xUnit and SimHarness gates are skipped; do not install this build without gates'
+}
 if (-not $SkipTests) {
     & dotnet test $tests -c Release --nologo
     if ($LASTEXITCODE -ne 0) { throw "Tests failed with exit code $LASTEXITCODE" }
@@ -56,7 +59,7 @@ if (-not $SkipTests) {
     $zoneOut = & dotnet run -c Release --no-build --project $harness -- --observer-zones --hours 0.1 --determinism 2>&1
     $zoneText = $zoneOut -join "`n"
     if ($LASTEXITCODE -ne 0 -or $zoneText -notmatch 'DETERMINISM ok' -or $zoneText -notmatch 'invariants=0' `
-        -or $zoneText -notmatch 'pendingEnd=0' -or $zoneText -notmatch 'breaks=[1-9]' -or $zoneText -notmatch 'demat=[1-9]' `
+        -or $zoneText -notmatch 'pendingEnd=0' -or $zoneText -notmatch 'pendingBreaksEnd=0' -or $zoneText -notmatch 'breaks=[1-9]' -or $zoneText -notmatch 'demat=[1-9]' `
         -or $zoneText -notmatch 'mat=[1-9]' -or $zoneText -notmatch 'autobattles=[1-9]') {
         $zoneOut | Write-Output
         throw "SimHarness --observer-zones --hours 0.1 --determinism failed (exit $LASTEXITCODE)"

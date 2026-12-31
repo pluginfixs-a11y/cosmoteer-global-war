@@ -85,7 +85,7 @@ public class BoostMathTests
         Assert.Equal(0.5, t.SpeedFactor(105.0), 6);
         Assert.Equal(1.0, t.ThrustFactor(105.0), 6);
         Assert.Equal(8.0, t.DragLossFactor(105.0), 6);
-        Assert.False(t.SuperEnginesActive == false);
+        Assert.True(t.SuperEnginesActive);
         Assert.False(t.SystemsEnabled);
 
         Assert.False(t.Update(109.9));
@@ -254,6 +254,21 @@ public class BoostMathTests
     }
 
     [Fact]
+    public void BoostAiPolicy_Guards_PlayerShipAndManualBoost_AreRespected()
+    {
+        // iceman-12: human player ship never gets an AI boost, even when every other condition holds.
+        Assert.False(BoostAiPolicy.CanStartForAiShip(true, aiBoostEnabled: true, inCombat: false, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: true));
+        Assert.True(BoostAiPolicy.CanStartForAiShip(false, aiBoostEnabled: true, inCombat: false, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: true));
+        Assert.False(BoostAiPolicy.CanStartForAiShip(false, aiBoostEnabled: true, inCombat: true, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: true));
+        // Combat notify cancels only an AI-started boost; a manual (player) boost stays untouched.
+        Assert.False(BoostAiPolicy.ShouldCancelAiOnCombat(aiStarted: false, BoostPhase.Active));
+        Assert.False(BoostAiPolicy.ShouldCancelAiOnCombat(aiStarted: true, BoostPhase.Idle));
+        Assert.True(BoostAiPolicy.ShouldCancelAiOnCombat(aiStarted: true, BoostPhase.Charging));
+        Assert.True(BoostAiPolicy.ShouldCancelAiOnCombat(aiStarted: true, BoostPhase.Active));
+        Assert.True(BoostAiPolicy.ShouldCancelAiOnCombat(aiStarted: true, BoostPhase.Recovery));
+    }
+
+    [Fact]
     public void BoostAiPolicy_NoStartInCombat_RequiresMoveDestination_CancelsActiveInCombat()
     {
         // Can start only: enabled, not in combat, Idle, MoveCommand.Location present.
@@ -264,10 +279,8 @@ public class BoostMathTests
         Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Charging, hasMoveLocation: true));
         Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Active, hasMoveLocation: true));
         Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Recovery, hasMoveLocation: true));
-        // 7.5 (Q113 C): AI boost only for retreat/move modes.
-        Assert.True(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: true));
+        // 7.5 (Q113 C): AI boost only for retreat/move modes (default modeAllowsBoost cases are above).
         Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: false, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: false));
-        Assert.False(BoostAiPolicy.CanStart(aiBoostEnabled: true, inCombat: true, BoostPhase.Idle, hasMoveLocation: true, modeAllowsBoost: true));
 
         // Combat cancels any non-Idle AI boost phase.
         Assert.True(BoostAiPolicy.ShouldCancelOnCombat(inCombat: true, BoostPhase.Charging));

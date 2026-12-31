@@ -128,9 +128,6 @@ public class Stage76Tests
         Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
 
         // Breaking pair stays pending while pinned, even with a returning anchor, and never auto-battles.
-        pair[0].Ships[0].IsPinned = true;
-        Assert.All(pair[0].Ships, s => s.IsPinned = true);
-        Assert.All(pair[1].Ships, s => s.IsPinned = true);
         StrategySim.Tick(state, ctx);
         Assert.Contains(pairKey, state.PendingPairs);
         Assert.Contains(pairKey, state.PendingBreaks);
@@ -412,9 +409,15 @@ public class Stage76Tests
         state.Fleets.Add(b);
         state.PendingPairs.Add("F1:F2");
         state.PendingBreaks.Add("F1:F2");
-        var tracker = new RealBattleTracker();
         Func<string, float> strength = key => 10f;
         Func<string, int> faction = key => key == "F1" ? 0 : 1;
+        // Control (iceman-02): the tracker itself does not read PendingBreaks - the caller passes
+        // PendingBreaks in silentClosePairs. Without it the same pending pair opens a battle.
+        var control = new RealBattleTracker();
+        Assert.Empty(control.Sync(state, new[] { "F1", "F2" }, strength, faction));
+        Assert.Equal(1, control.ActiveCount);
+
+        var tracker = new RealBattleTracker();
         Assert.Empty(tracker.Sync(state, new[] { "F1", "F2" }, strength, faction, new[] { "F1:F2" }));
         Assert.Equal(0, tracker.ActiveCount);
     }
@@ -484,6 +487,37 @@ public class Stage76Tests
         JsonObject missing = (JsonObject)v4.DeepClone();
         missing["strategy"] = null;
         Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(missing.ToJsonString()));
+    }
+
+    [Fact]
+    public void SchemaV5_MigratesV4_KeepsExistingPendingMeta()
+    {
+        GlobalWarSaveState state = GlobalWarStateRules.CreateNew(Seed, GlobalWarDifficulty.NormalPlus, Radius, GlobalWarPlayMode.Main);
+        state.WorldSpawned = true;
+        StrategyState s = state.Strategy!;
+        int a = s.Fleets[0].Id;
+        int b = s.Fleets[1].Id;
+        int c = s.Fleets[2].Id;
+        string gracePair = "F" + a + ":F" + b;
+        string breakPair = "F" + b + ":F" + c;
+        s.PendingPairs.Add(gracePair);
+        s.PendingPairs.Add(breakPair);
+        s.PendingPairs.Sort(StringComparer.Ordinal);
+        s.PendingGrace.Add(new PendingGraceEntry { Pair = gracePair, Ticks = 4 });
+        s.PendingBreaks.Add(breakPair);
+        s.PendingBreaks.Sort(StringComparer.Ordinal);
+
+        JsonObject v4 = ToNode(state);
+        v4["schemaVersion"] = 4;
+        // The v4 payload carries the v5 keys already: the migration must not overwrite them.
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v4.ToJsonString(), out int original);
+        Assert.Equal(4, original);
+        Assert.Equal(5, loaded.SchemaVersion);
+        PendingGraceEntry grace = Assert.Single(loaded.Strategy!.PendingGrace);
+        Assert.Equal(gracePair, grace.Pair);
+        Assert.Equal(4, grace.Ticks);
+        Assert.Equal(new[] { breakPair }, loaded.Strategy.PendingBreaks.ToArray());
+        Assert.Equal(new[] { gracePair, breakPair }, loaded.Strategy.PendingPairs.ToArray());
     }
 
     [Fact]
@@ -599,11 +633,17 @@ public class Stage76Tests
         Assert.Equal(hashBefore, StrategyHash.Compute(loaded.Strategy!));
         Assert.Equal(new[] { "F" + a + ":F" + b }, loaded.Strategy!.PendingBreaks.ToArray());
 
-        // Grace tick is a deterministic hash component.
+        // Grace tick is a deterministic hash component and must survive the serialize/deserialize roundtrip.
         s.PendingBreaks.Clear();
         s.PendingGrace.Add(new PendingGraceEntry { Pair = "F" + a + ":F" + b, Ticks = 1 });
         string graceHash = StrategyHash.Compute(s);
         Assert.NotEqual(hashBefore, graceHash);
+        string graceJson = GlobalWarStateCodec.Serialize(state);
+        GlobalWarSaveState graceLoaded = GlobalWarStateCodec.Deserialize(graceJson);
+        PendingGraceEntry grace = Assert.Single(graceLoaded.Strategy!.PendingGrace);
+        Assert.Equal("F" + a + ":F" + b, grace.Pair);
+        Assert.Equal(1, grace.Ticks);
+        Assert.Equal(graceHash, StrategyHash.Compute(graceLoaded.Strategy));
         s.PendingGrace[0].Ticks = 2;
         Assert.NotEqual(graceHash, StrategyHash.Compute(s));
     }

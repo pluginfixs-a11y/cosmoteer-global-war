@@ -393,6 +393,7 @@ internal static class Program
         public bool Outside;
         public string Hash = "";
         public int PendingAtEnd;
+        public int PendingBreaksAtEnd;
     }
 
     /// <summary>7.6: Observer zone-transition contract smoke. Two hostile pinned fleets at HomeSpawn,
@@ -405,9 +406,9 @@ internal static class Program
         ObserverZonesResult first = RunObserverZonesOnce(hours, seed, radius);
         string line = string.Format(
             CultureInfo.InvariantCulture,
-            "OBSERVER_ZONES hours={0:0.##} ticks={1} pendingEvents={2} breaks={3} demat={4} mat={5} autobattles={6} pendingEnd={7} invariants={8} negative={9} nan={10} outside={11} stateHash={12}",
+            "OBSERVER_ZONES hours={0:0.##} ticks={1} pendingEvents={2} breaks={3} demat={4} mat={5} autobattles={6} pendingEnd={7} pendingBreaksEnd={8} invariants={9} negative={10} nan={11} outside={12} stateHash={13}",
             hours, first.Ticks, first.PendingEvents, first.Breaks, first.Dematerializations, first.Materializations, first.Autobattles,
-            first.PendingAtEnd, first.Invariants ? 1 : 0, first.Negative ? 1 : 0, first.Nan ? 1 : 0, first.Outside ? 1 : 0, first.Hash);
+            first.PendingAtEnd, first.PendingBreaksAtEnd, first.Invariants ? 1 : 0, first.Negative ? 1 : 0, first.Nan ? 1 : 0, first.Outside ? 1 : 0, first.Hash);
         Console.WriteLine(line);
         if (determinism)
         {
@@ -417,13 +418,15 @@ internal static class Program
             bool ok = secondClean && second.Hash == first.Hash && second.Ticks == first.Ticks
                 && second.PendingEvents == first.PendingEvents && second.Breaks == first.Breaks
                 && second.Dematerializations == first.Dematerializations && second.Materializations == first.Materializations
-                && second.Autobattles == first.Autobattles && second.PendingAtEnd == first.PendingAtEnd;
+                && second.Autobattles == first.Autobattles && second.PendingAtEnd == first.PendingAtEnd
+                && second.PendingBreaksAtEnd == first.PendingBreaksAtEnd;
             Console.WriteLine("DETERMINISM " + (ok ? "ok" : "FAIL") + " hash1=" + first.Hash + " hash2=" + second.Hash);
             if (!ok) return 3;
         }
         bool failed = first.Invariants || first.Negative || first.Nan || first.Outside
             || first.PendingEvents < 2 || first.Breaks < 2 || first.Dematerializations < 2
-            || first.Materializations < 1 || first.Autobattles < 1 || first.PendingAtEnd != 0;
+            || first.Materializations < 1 || first.Autobattles < 1 || first.PendingAtEnd != 0
+            || first.PendingBreaksAtEnd != 0;
         if (!string.IsNullOrEmpty(reportPath))
         {
             var report = new Dictionary<string, object?>
@@ -437,6 +440,7 @@ internal static class Program
                 ["dematerializations"] = first.Dematerializations,
                 ["autobattles"] = first.Autobattles,
                 ["pendingEnd"] = first.PendingAtEnd,
+                ["pendingBreaksEnd"] = first.PendingBreaksAtEnd,
                 ["invariants"] = first.Invariants,
                 ["stateHash"] = first.Hash
             };
@@ -633,6 +637,7 @@ internal static class Program
             if (stage == 5 && state.PendingPairs.Count == 0 && state.PendingBreaks.Count == 0) break;
         }
         result.PendingAtEnd = state.PendingPairs.Count;
+        result.PendingBreaksAtEnd = state.PendingBreaks != null ? state.PendingBreaks.Count : 0;
         result.Hash = StrategyHash.Compute(state);
         return result;
     }

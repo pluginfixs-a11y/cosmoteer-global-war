@@ -123,7 +123,6 @@ public class RadarTests
         RadarProfile p = RadarGeometry.Profile(cone45, t);
         var small = new RadarEntity { Signal = t.SignalSmall, Active = true };
         Assert.Equal(45_000f * 0.57f, RadarGeometry.DetectionRange(cone45, small, p, false, t), 1);
-        Assert.True(RadarGeometry.DetectionRange(cone45, small, p, false, t) >= 20_000f);
 
         // Big convoy on 50 km: record signal 1.6 seen by 31.5 km effective radius (sphere 2 blocks) => 50.4 km.
         var sphere2 = new RadarEntity { RadarBlocks = 2, Mode = RadarMode.Sphere };
@@ -131,7 +130,7 @@ public class RadarTests
         Assert.Equal(31_500f, sp.RangeMeters, 3);
         var huge = new RadarEntity { Signal = t.RecordSignal(40f), Active = true };
         Assert.Equal(1.6f, huge.Signal, 3);
-        Assert.True(RadarGeometry.DetectionRange(sphere2, huge, sp, false, t) >= 50_000f);
+        Assert.Equal(31_500f * 1.6f, RadarGeometry.DetectionRange(sphere2, huge, sp, false, t), 1);
 
         // Real record power examples from StrategyInitializer: mining 2.6 -> 0.852, trader 3.8 -> 0.876, trade 6.4 -> 0.928.
         Assert.Equal(0.852f, t.RecordSignal(2.6f), 3);
@@ -156,6 +155,14 @@ public class RadarTests
     }
 
     [Fact]
+    public void SweepDegreesAt_MapsTimeToDegrees()
+    {
+        Assert.Equal(0f, RadarSystem.SweepDegreesAt(0.0, new RadarTuning()), 3);
+        Assert.Equal(90f, RadarSystem.SweepDegreesAt(1.5, new RadarTuning()), 3);
+        Assert.Equal(0f, RadarSystem.SweepDegreesAt(6.0, new RadarTuning()), 3);
+    }
+
+    [Fact]
     public void Environment_NebulaCapsAtEitherObserverOrTarget()
     {
         var sys = new RadarSystem(new RadarTuning());
@@ -174,6 +181,12 @@ public class RadarTests
         obs.Contacts.Clear();
         time = 0.0;
         Run(sys, obs, entities, ref time, 0.5f, 30.0, p => p.X > 7000f);
+        Assert.False(obs.Contacts.ContainsKey("e1"));
+        Assert.False(obs.Contacts.ContainsKey("e2"));
+        // iceman-04: observer in nebula, targets outside: normal 2-block radar still caps at 5 km.
+        obs.Contacts.Clear();
+        time = 0.0;
+        Run(sys, obs, entities, ref time, 0.5f, 30.0, p => p.X < 1000f);
         Assert.False(obs.Contacts.ContainsKey("e1"));
         Assert.False(obs.Contacts.ContainsKey("e2"));
     }
@@ -603,7 +616,6 @@ public class RadarTests
             sys.Step(obs, new RadarStepContext { Time = 0.0, Dt = 0f, Entities = entities, Tuning = sys.Tuning });
         }
         Assert.Empty(obs.Contacts);
-        Assert.Equal(0f, RadarSystem.SweepDegreesAt(0.0, sys.Tuning));
         double time = 0.0;
         Run(sys, obs, entities, ref time, 0.1f, 3.0);
         Assert.True(obs.Contacts.TryGetValue("t", out RadarContact? c));
@@ -885,8 +897,6 @@ public class RadarTests
         Assert.True(RadarSystem.BeamCrossed(350f, 5f, 355f));
         Assert.False(RadarSystem.BeamCrossed(10f, 20f, 5f));
         Assert.True(RadarSystem.BeamCrossed(10f, 20f, 15f));
-        Assert.Equal(90f, RadarSystem.SweepDegreesAt(1.5, new RadarTuning()), 3);
-        Assert.Equal(0f, RadarSystem.SweepDegreesAt(6.0, new RadarTuning()), 3);
     }
 
     [Fact]

@@ -180,7 +180,7 @@ public class MapHitTestTests
     }
 
     [Fact]
-    public void Tunnel_RequiresBothEndpointsVisible()
+    public void Tunnel_RequiresBothEndpointsVisible_HitTest()
     {
         WorldModel world = ManualWorld();
         TunnelPair tunnel = world.TunnelCandidates[0];

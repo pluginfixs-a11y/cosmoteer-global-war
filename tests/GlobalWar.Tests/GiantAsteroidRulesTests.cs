@@ -58,7 +58,6 @@ public class GiantAsteroidRulesTests
     public void GiantDoodads_AllEightOres_HaveDepositsAndSpawnRadius792()
     {
         string root = FindRepoRoot();
-        Assert.Equal(8, Ores.Length);
         Assert.Equal(Ores, AsteroidFieldLayout.Ores);
         Assert.Equal(8, AsteroidFieldLayout.GiantRuleIds.Length);
         foreach (string ore in Ores)
@@ -90,8 +89,6 @@ public class GiantAsteroidRulesTests
             Assert.Matches(new Regex(@"^\s*HideInCreativeMode\s*=\s*true\b", RegexOptions.Multiline), text);
         }
         Assert.Equal(792f, AsteroidFieldLayout.GiantSpawnRadiusMeters);
-        string sample = File.ReadAllText(Path.Combine(root, "mod", "doodads", "giants", "doodad_giant_iron.rules"));
-        Assert.Matches(new Regex(@"SpawnRadius\s*=\s*792\b"), sample);
     }
 
     [Fact]

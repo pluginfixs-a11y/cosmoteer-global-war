@@ -235,9 +235,9 @@ public static class MaterializationPlanner
         plan.PinnedShipsAfter = pinnedShips;
 
         // 3. Materialize unpinned records inside the enter radius, whole records only, budget in ships.
-        // Pending-pair records are prioritized and may be materialized outside the enter radius and
-        // over budget up to StrategyConstants.CriticalOverBudgetShips, so the other side of a
-        // pinned-vs-unpinned contact always gets real ships (no permanent pending deadlock).
+        // 7.7 G2 anti-deadlock: pending-pair records are prioritized and always materialized, even
+        // outside the enter radius and over shipBudget (Core caps them at MaxPendingShips), so the
+        // other side of a pinned-vs-unpinned contact always gets real ships.
         // IsCritical (CoalitionA/CoalitionB) does NOT bypass the enter radius or the budget here: it only
         // makes already-pinned critical records evicted after all non-critical records in step 2.
         var candidates = new List<PlannerRecord>();
@@ -277,17 +277,12 @@ public static class MaterializationPlanner
         int total = pinnedShips;
         foreach (PlannerRecord r in candidates)
         {
-            if (total + r.ShipCount > shipBudget)
+            // 7.7 G2 anti-deadlock: a pending pair opened by Core must always get real ships for both
+            // sides (Core caps pending ships at StrategyConstants.MaxPendingShips); non-pending records
+            // stay strictly within shipBudget. Pending records are sorted first (see candidates.Sort).
+            if (!r.IsPendingPair && total + r.ShipCount > shipBudget)
             {
-                if (!r.IsPendingPair)
-                {
-                    continue;
-                }
-                int overBudget = total + r.ShipCount - shipBudget;
-                if (overBudget > StrategyConstants.CriticalOverBudgetShips)
-                {
-                    continue;
-                }
+                continue;
             }
             total += r.ShipCount;
             plan.ToMaterialize.Add(r);

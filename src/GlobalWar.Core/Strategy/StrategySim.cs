@@ -69,6 +69,12 @@ public static class StrategyConstants
     public const int MaxRealShipBudget = 200;
     public const int RealShipBudget = 200;
     public const int CriticalOverBudgetShips = MinRealShipBudget;
+    /// <summary>7.7 G2 budget tuning: cap on simultaneously pending real-battle pairs (new pairs wait).</summary>
+    public const int MaxPendingPairs = 16;
+    /// <summary>7.7 G2 budget tuning: cap on ships in all pending real-battle pairs together; every
+    /// opened pair is guaranteed both sides materialized (no pending deadlock), so this bounds the
+    /// worst-case active battle ships to RealShipBudget + CriticalOverBudgetShips.</summary>
+    public const int MaxPendingShips = RealShipBudget + CriticalOverBudgetShips;
     /// <summary>7.4: separate station LOD budget (never evicts fleet ships from RealShipBudget).</summary>
     public const int StationSlotBudget = 16;
     public const float StationMaterializeRadiusMeters = 30000f;
@@ -662,7 +668,10 @@ public static class StrategySim
             for (int i = 0; i < state.Stations.Count; i++)
             {
                 StationRecord station = state.Stations[i];
-                if (station.IsMaterialized && station.DestroyedAtTick <= 0 && station.Health > 0f)
+                // Bugfix (iceman-07 major): an existing live station record keeps the pair even after the
+                // runtime dematerialized its ship (IsMaterialized=false): a breaking station pair must be
+                // closed by CloseCompletedBreaks, not pruned here before it can run.
+                if (station.DestroyedAtTick <= 0 && station.Health > 0f)
                 {
                     stationIdSet.Add(station.Id);
                 }
@@ -699,6 +708,9 @@ public static class StrategySim
         {
             pending.Add(state.PendingPairs[i]);
         }
+        // 7.7-prep (04-CORE-01/02): cap counts DISTINCT unit ships (a unit may appear in two pairs),
+        // and the running total is recomputed after in-tick removals so freed capacity is reusable.
+        int pendingShipTotal = PendingShipsOf(state, pending, out HashSet<string> pendingCovered);
         HashSet<string> nearPairs = ctx.NearPairsScratch;
         nearPairs.Clear();
         float contactSq = StrategyConstants.ContactMeters * StrategyConstants.ContactMeters;
@@ -784,11 +796,35 @@ public static class StrategySim
                         }
                         if (nearPlayer)
                         {
-                            if (pending.Add(pairKey))
+                            if (!pending.Contains(pairKey))
                             {
-                                WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
-                                AddEvent(state, StrategyEventKind.BattlePendingReal, a.Faction, b.Faction, mid,
-                                    string.Format(CultureInfo.InvariantCulture, "battle-pending tick={0} a={1} b={2} pair={3}", tick, a.Id, b.Id, pairKey));
+                                // 7.7 G2: cap simultaneous pending pairs and their distinct ships so every
+                                // opened pair is guaranteed both sides materialized (no pending deadlock).
+                                string aKeyText = KeyText(a.Kind, a.Id);
+                                string bKeyText = KeyText(b.Kind, b.Id);
+                                int addedShips = 0;
+                                if (!pendingCovered.Contains(aKeyText)) addedShips += UnitShipsForPendingCap(state, a.Kind, a.Id);
+                                if (!pendingCovered.Contains(bKeyText)) addedShips += UnitShipsForPendingCap(state, b.Kind, b.Id);
+                                // Review round 2 minor: the cap must never strand a contact that cannot
+                                // be resolved by auto-battle. Allow an oversized pair when it is the only
+                                // pending pair or both sides are already pinned; multiple heavy pairs stay capped.
+                                bool aPinned = a.IsFleet ? IsPinned(a.Fleet!.Ships) : IsPinned(a.Convoy!.Ships);
+                                bool bPinned = b.IsFleet ? IsPinned(b.Fleet!.Ships) : IsPinned(b.Convoy!.Ships);
+                                bool allowOverCap = pending.Count == 0 || (aPinned && bPinned);
+                                if (pending.Count >= StrategyConstants.MaxPendingPairs
+                                    || (!allowOverCap && pendingShipTotal + addedShips > StrategyConstants.MaxPendingShips))
+                                {
+                                    continue;
+                                }
+                                if (pending.Add(pairKey))
+                                {
+                                    pendingCovered.Add(aKeyText);
+                                    pendingCovered.Add(bKeyText);
+                                    pendingShipTotal += addedShips;
+                                    WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
+                                    AddEvent(state, StrategyEventKind.BattlePendingReal, a.Faction, b.Faction, mid,
+                                        string.Format(CultureInfo.InvariantCulture, "battle-pending tick={0} a={1} b={2} pair={3}", tick, a.Id, b.Id, pairKey));
+                                }
                             }
                             continue;
                         }
@@ -800,7 +836,10 @@ public static class StrategySim
                             if (pending.Contains(pairKey)) nearPairs.Add(pairKey);
                             continue;
                         }
-                        pending.Remove(pairKey);
+                        if (pending.Remove(pairKey))
+                        {
+                            pendingShipTotal = PendingShipsOf(state, pending, out pendingCovered);
+                        }
                         resolved.Add((a, b));
                     }
                 }
@@ -866,9 +905,24 @@ public static class StrategySim
                 {
                     continue;
                 }
+                int addedShips = pendingCovered.Contains(fleetKeyText) ? 0 : fleet.Ships.Count;
+                if (!pending.Contains(pairKey))
+                {
+                    // Review round 2 minor: both already-pinned sides (materialized station + pinned
+                    // fleet) cannot auto-battle, and neither can the first oversized pair alone.
+                    bool allowOverCap = pending.Count == 0 || (station.IsMaterialized && IsPinned(fleet.Ships));
+                    if (pending.Count >= StrategyConstants.MaxPendingPairs
+                        || (!allowOverCap && pendingShipTotal + addedShips > StrategyConstants.MaxPendingShips))
+                    {
+                        continue;
+                    }
+                }
                 nearPairs.Add(pairKey);
                 if (pending.Add(pairKey))
                 {
+                    pendingCovered.Add(stationKeyText);
+                    pendingCovered.Add(fleetKeyText);
+                    pendingShipTotal += addedShips;
                     WorldVector2 mid = new WorldVector2((station.Position.X + fleet.Position.X) * 0.5f, (station.Position.Y + fleet.Position.Y) * 0.5f);
                     AddEvent(state, StrategyEventKind.BattlePendingReal, station.FactionId, fleet.FactionId, mid,
                         string.Format(CultureInfo.InvariantCulture, "battle-pending tick={0} a={1} b={2} pair={3}", tick, station.Id, fleet.Id, pairKey));
@@ -991,9 +1045,22 @@ public static class StrategySim
                 nearPairs.Add(pair);
             }
         }
+        // Bugfix (iceman-09 minor): a pair already marked PendingBreaks must stay pending until
+        // CloseCompletedBreaks sees both sides unpinned, regardless of hostility (capitulation),
+        // station order resets or the transition cooldown; otherwise the break path would drop it as
+        // if it were a normal separation.
+        if (state.PendingBreaks != null && state.PendingBreaks.Count > 0)
+        {
+            for (int i = 0; i < state.PendingBreaks.Count; i++)
+            {
+                string breakingPair = state.PendingBreaks[i] ?? "";
+                if (breakingPair.Length > 0 && pending.Contains(breakingPair)) nearPairs.Add(breakingPair);
+            }
+        }
         // Pending pairs survive while the two records remain in contact range (or pinned within
         // PinnedPendingKeepMeters); separated or empty records drop out of PendingPairs.
         pending.IntersectWith(nearPairs);
+        pendingShipTotal = PendingShipsOf(state, pending, out pendingCovered);
         PrunePendingMeta(state);
         // 7.6: grace window and zone break for surviving pending pairs (deterministic pair order).
         if (pending.Count > 0 && unitByKey != null)
@@ -1063,6 +1130,49 @@ public static class StrategySim
     private static List<ShipRecord> ShipsOf(UnitRef unit)
     {
         return unit.IsFleet ? unit.Fleet!.Ships : unit.Convoy!.Ships;
+    }
+
+    /// <summary>7.7 G2: distinct ships currently covered by pending pairs (0 for stations);
+    /// <paramref name="covered"/> receives the deduplicated unit keys for incremental cap checks.</summary>
+    private static int PendingShipsOf(StrategyState state, HashSet<string> pending, out HashSet<string> covered)
+    {
+        covered = new HashSet<string>(StringComparer.Ordinal);
+        if (pending.Count == 0)
+        {
+            return 0;
+        }
+        int total = 0;
+        foreach (string pair in pending)
+        {
+            if (!TryParsePairKey(pair, out StrategyRecordKind ka, out int ia, out StrategyRecordKind kb, out int ib))
+            {
+                continue;
+            }
+            if (covered.Add(KeyText(ka, ia)))
+            {
+                total += UnitShipsForPendingCap(state, ka, ia);
+            }
+            if (covered.Add(KeyText(kb, ib)))
+            {
+                total += UnitShipsForPendingCap(state, kb, ib);
+            }
+        }
+        return total;
+    }
+
+    private static int UnitShipsForPendingCap(StrategyState state, StrategyRecordKind kind, int id)
+    {
+        if (kind == StrategyRecordKind.Station)
+        {
+            return 0;
+        }
+        if (kind == StrategyRecordKind.Fleet)
+        {
+            for (int i = 0; i < state.Fleets.Count; i++) if (state.Fleets[i].Id == id) return state.Fleets[i].Ships.Count;
+            return 0;
+        }
+        for (int i = 0; i < state.Convoys.Count; i++) if (state.Convoys[i].Id == id) return state.Convoys[i].Ships.Count;
+        return 0;
     }
 
     private static bool IsPinnedUnit(UnitRef unit)
@@ -1196,6 +1306,12 @@ public static class StrategySim
                 if (!stationPair)
                 {
                     // Fleet is busy in another real battle (iceman-03) or not yet in contact with the station.
+                    continue;
+                }
+                if (!PairInZone(ctx, station.Position, fleet.Position))
+                {
+                    // Bugfix (iceman-10 minor): no abstract capture/siege of a materialized station while
+                    // the pair is out of the 35 km zone (grace window / zone break is in progress).
                     continue;
                 }
                 if (tick < fleet.NextBattleTick)

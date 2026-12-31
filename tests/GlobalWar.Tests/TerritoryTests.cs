@@ -260,8 +260,6 @@ public class TerritoryTests
         target.Health = 0.1f;
         StrategySim.Tick(state, Context());
         Assert.Equal(1, target.FactionId);
-        Assert.NotNull(reattacker);
-        Assert.NotNull(attacker);
     }
 
     [Fact]

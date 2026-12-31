@@ -29,6 +29,9 @@ public class AsteroidFieldLayoutTests
             Assert.Equal(a[i].Kind, b[i].Kind);
             Assert.Equal(a[i].RuleId, b[i].RuleId);
             Assert.Equal(a[i].IsOre, b[i].IsOre);
+            Assert.Equal(a[i].SpawnRadiusMeters, b[i].SpawnRadiusMeters);
+            Assert.Equal(a[i].OreName, b[i].OreName);
+            Assert.Equal(a[i].IsGiant, b[i].IsGiant);
         }
     }
 
@@ -56,7 +59,6 @@ public class AsteroidFieldLayoutTests
                 Assert.InRange(field.RadiusMeters, 4250f, 5100f);
                 int count = AsteroidFieldLayout.RockCount(field);
                 Assert.InRange(count, 253, 364);
-                Assert.True(count >= 250, "field " + field.Id + " count=" + count + " radius=" + field.RadiusMeters);
             }
         }
     }
@@ -90,7 +92,6 @@ public class AsteroidFieldLayoutTests
                 Assert.True(seen.Add(rock.Index), "duplicate index " + rock.Index);
                 double rNorm = Math.Sqrt((double)rock.OffsetX * rock.OffsetX + (double)rock.OffsetY * rock.OffsetY) / field.RadiusMeters;
                 Assert.True(rNorm <= 1.0 + 1e-4, "rock outside field rNorm=" + rNorm);
-                Assert.True(rNorm >= 0.0);
             }
             for (int i = 0; i < regular.Count; i++)
             {
@@ -198,7 +199,7 @@ public class AsteroidFieldLayoutTests
     }
 
     [Fact]
-    public void GiantSlots_OnlyNearCenter_NotSpawnedIn005()
+    public void GiantSlots_OneOreGiantNearCenterWithSpawnRadius()
     {
         foreach (AsteroidFieldRecord field in World().AsteroidFields)
         {

@@ -136,6 +136,9 @@ internal sealed class RadarRuntime
     private string _lastBestKey = "";
     private bool _performanceLogged;
     private double _nextPerfLogTime;
+    private double _lastPerfTime;
+    /// <summary>7.7-prep (02-B5): n/avg and p99/max must come from the same sample window.</summary>
+    private const int MaxTickSamples = 8192;
     private float _tickMsSum;
     private int _tickMsCount;
 
@@ -310,6 +313,7 @@ internal sealed class RadarRuntime
         _tickMsSum = 0f;
         _tickMsCount = 0;
         _nextPerfLogTime = 0.0;
+        _lastPerfTime = 0.0;
         SelectedContactKey = null;
         BestShip = null;
         BestShipName = "";
@@ -1214,20 +1218,35 @@ internal sealed class RadarRuntime
 
     private void _tickMsAdd(float ms)
     {
+        // Once the window is full, freeze sum/count/list together so n/avg/p99/max stay consistent.
+        if (_tickMs.Count >= MaxTickSamples) return;
+        _tickMs.Add(ms);
         _tickMsSum += ms;
         _tickMsCount++;
-        if (_tickMs.Count < 600) _tickMs.Add(ms);
     }
 
     private void LogPerformance(double time)
     {
+        _lastPerfTime = time;
         if (_tickMsCount == 0) return;
         if (time < _nextPerfLogTime) return;
-        _nextPerfLogTime = time + 30.0;
+        LogPerfWindow("tick");
+    }
+
+    /// <summary>7.7 G2: log the accumulated radar tick window for a measured scene even when the
+    /// battle is shorter than the 30 s regular log interval.</summary>
+    public void FlushPerf(string label)
+    {
+        if (_tickMsCount == 0) return;
+        LogPerfWindow(label);
+    }
+
+    private void LogPerfWindow(string label)
+    {
         float avg = _tickMsCount > 0 ? _tickMsSum / _tickMsCount : 0f;
         _tickMs.Sort();
         float p99 = _tickMs.Count > 0 ? _tickMs[Math.Min(_tickMs.Count - 1, (int)(_tickMs.Count * 0.99))] : 0f;
-        ModEntry.Log("RADAR tick ms avg=" + avg.ToString("0.###", CultureInfo.InvariantCulture)
+        ModEntry.Log("RADAR " + label + " ms avg=" + avg.ToString("0.###", CultureInfo.InvariantCulture)
             + " p99=" + p99.ToString("0.###", CultureInfo.InvariantCulture)
             + " max=" + (_tickMs.Count > 0 ? _tickMs[_tickMs.Count - 1].ToString("0.###", CultureInfo.InvariantCulture) : "0")
             + " n=" + _tickMsCount
@@ -1239,6 +1258,8 @@ internal sealed class RadarRuntime
         _tickMsCount = 0;
         _scansThisWindow = 0;
         _tickMs.Clear();
+        // 7.7-prep (05-B3): re-arm the regular cadence after a scene flush as well as a regular log.
+        _nextPerfLogTime = _lastPerfTime + 30.0;
     }
 
     private void ScanAndCache(Ship ship, string key, double time)

@@ -107,6 +107,10 @@ public class StationLodTests
         StationMaterializationPlan plan = StationMaterializationPlanner.Plan(stations, anchors);
         int total = stations.Count(s => s.IsMaterialized) - plan.ToDematerialize.Count + plan.ToMaterialize.Count;
         Assert.Equal(StrategyConstants.StationSlotBudget, total);
+        // iceman-05: exact IDs - pinned 118 (tie at 1000 m) stays, nearest 101..115 fill the budget,
+        // farther 116/117 wait.
+        Assert.Empty(plan.ToDematerialize);
+        Assert.Equal(Enumerable.Range(101, 15).ToArray(), plan.ToMaterialize.Select(s => s.Id).ToArray());
 
         // Explicit eviction: budget 2 with 2 materialized far and 1 near candidate.
         var evict = new[]

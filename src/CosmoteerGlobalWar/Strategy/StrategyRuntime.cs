@@ -34,7 +34,8 @@ internal sealed class StrategyRuntime
     private const string MaterializeCancelledPrefix = "cancelled: ";
     private const string MaterializeCancelledOutOfZone = "cancelled: out of zone";
     private const string MaterializeCancelledRecordGone = "cancelled: record gone";
-    private const int BreakingDematMaxAttempts = 3;
+    private const string MaterializeCancelledPendingBreak = "cancelled: pending break";
+    private const int BreakingDematMaxAttempts = StrategyRuntimeRules.BreakingDematMaxAttempts;
 
     private struct FailedMaterialization
     {
@@ -97,6 +98,12 @@ internal sealed class StrategyRuntime
     private readonly RealBattleTracker _battles = new RealBattleTracker();
     private readonly StationLodRuntime _stationLod = new StationLodRuntime();
     private readonly Dictionary<long, string> _commandTargets = new Dictionary<long, string>();
+    /// <summary>7.7-prep (review): per-unit partial command progress (cache key, next ship index).</summary>
+    private readonly Dictionary<long, (string CacheKey, int NextShipIndex)> _commandProgress = new();
+    /// <summary>7.7-prep (03-B2): round-robin start index over pinned units under command budget pressure.</summary>
+    private int _commandCursor;
+    /// <summary>7.7-prep (03-B7): last candidate attempted by DematerializeMixedRecords for failure backoff.</summary>
+    private long _lastMixedDematKey;
     private readonly HashSet<long> _runPassBreakingScratch = new HashSet<long>();
     private readonly HashSet<string> _brokenPairsScratch = new HashSet<string>(StringComparer.Ordinal);
     private readonly HashSet<string> _silentPairsScratch = new HashSet<string>(StringComparer.Ordinal);
@@ -125,6 +132,11 @@ internal sealed class StrategyRuntime
     private double _lastPassSimTime = -1.0;
     private double _lastPruneSimTime = -1.0;
     private int _tickLogs;
+    private readonly List<double> _updateMsWindow = new List<double>();
+    // 7.7 G2 battle probe: completed-count at BeginBattle; once the probe finishes (resolved/closed/
+    // timeout/cancel) the same battle must not silently re-arm a new probe every frame.
+    private int _battleProbeBaseline = -1;
+    private bool _battleProbeLatched;
 
     public string CachedStateJson => _cachedStateJson;
 
@@ -154,7 +166,12 @@ internal sealed class StrategyRuntime
         _failedDematerializations.Clear();
         _dematFailureCounts.Clear();
         _battles.Reset();
+        _battleProbeBaseline = -1;
+        _battleProbeLatched = false;
         _commandTargets.Clear();
+        _commandProgress.Clear();
+        _commandCursor = 0;
+        _lastMixedDematKey = 0;
         _runPassBreakingScratch.Clear();
         _brokenPairsScratch.Clear();
         _matJob = null;
@@ -172,6 +189,7 @@ internal sealed class StrategyRuntime
         _lastPruneSimTime = -1.0;
         _forceFirstPass = true;
         _tickLogs = 0;
+        _updateMsWindow.Clear();
         _lastLoggedEventId = 0;
         _roundtripChecked = false;
         _roundtripCheckedCount = 0;
@@ -179,6 +197,70 @@ internal sealed class StrategyRuntime
         _roundtripOkLogs = 0;
         _liveRevision++;
         _initialized = false;
+    }
+
+    /// <summary>7.7 G2 scenario hook: drop every tagged strategic ship (fleets and stations) from the
+    /// sim and reset runtime state without re-adopting anything (the scenario then fills a fresh
+    /// valid state). Only called from G2Scenario (gw-scene.json present).</summary>
+    internal void ResetForScenario(GameRoot game, GlobalWarSaveState state)
+    {
+        // 7.7-prep (01-B77-01): roll back an in-flight materialization before dropping runtime state,
+        // like the rewind path does, so partially spawned ships cannot leak past the scene reset.
+        if (game?.Sim != null && _matJob != null)
+        {
+            try { RollbackMaterializeJob(game, _matJob); }
+            catch (Exception ex) { ModEntry.LogOnce("SCENE materialize rollback error: " + ex.GetType().Name + ": " + ex.Message); }
+            _matJob = null;
+        }
+        _dematJob = null;
+        try
+        {
+            if (game?.Sim != null)
+            {
+                var existing = new List<Ship>(game.Sim.Ships);
+                for (int i = 0; i < existing.Count; i++)
+                {
+                    Ship ship = existing[i];
+                    if (ship == null || ship.Tags == null || ship.Tags.Count == 0)
+                    {
+                        continue;
+                    }
+                    bool tagged = false;
+                    foreach (ID<SimObjectSpawner> tag in ship.Tags)
+                    {
+                        string text = tag.ToString();
+                        if (StrategyAdapter.TryParseTag(text, out _) || StrategyAdapter.TryParseStationTag(text, out _))
+                        {
+                            tagged = true;
+                            break;
+                        }
+                    }
+                    if (!tagged)
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        if (ship.ExistsInSim(game.Sim))
+                        {
+                            game.Sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        ModEntry.LogOnce("SCENE remove ship error: " + ex.GetType().Name + ": " + ex.Message);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ResetRuntimeState(state);
+            _gameRef = game;
+            _initialized = true; // do not re-adopt old tags in the next Update
+            _stationLod.OnRecordMutated = () => _liveRevision++;
+            _liveRevision++;
+        }
     }
 
     public void OnGameStarting(GameRoot game, GlobalWarSaveState state, bool loaded)
@@ -268,6 +350,7 @@ internal sealed class StrategyRuntime
         {
             return;
         }
+        long updateStartTs = System.Diagnostics.Stopwatch.GetTimestamp();
         CollectAnchors(game, state);
         StrategyState strategy = state.Strategy;
         double now = game.Sim.LogicalTime.Seconds;
@@ -283,6 +366,18 @@ internal sealed class StrategyRuntime
             _failedDematerializations.Clear();
             _dematFailureCounts.Clear();
             _stationLod.ClearFailures();
+            // Bugfix (iceman-08 minor): a time rewind must not keep in-flight jobs or stale command
+            // targets from the old timeline: roll back a partial materialization and drop the demat job.
+            if (_matJob != null)
+            {
+                try { RollbackMaterializeJob(game, _matJob); }
+                catch (Exception ex) { ModEntry.LogOnce("STRAT rewind rollback error: " + ex.GetType().Name + ": " + ex.Message); }
+                _matJob = null;
+            }
+            _dematJob = null;
+            _commandTargets.Clear();
+            _commandProgress.Clear();
+            _updateMsWindow.Clear();
         }
         double dt = Math.Min(Math.Max(0.0, now - _lastTickTime), 60.0);
         _lastTickTime = now;
@@ -317,7 +412,6 @@ internal sealed class StrategyRuntime
                 }
             }
             ticks++;
-            LogTick(strategy);
         }
         if (ticks > 0)
         {
@@ -399,6 +493,18 @@ internal sealed class StrategyRuntime
             _lastPassSimTime = now;
             _forceFirstPass = false;
             RunPass(game, state, strategy, now);
+        }
+        // 7.7-prep (02-B4): sample the WHOLE StrategyRuntime.Update on every initialized Update
+        // frame (ticks + passes + jobs), not only on frames that ran a Core tick; the periodic log
+        // cadence stays tied to strategy ticks.
+        double updateMs = (System.Diagnostics.Stopwatch.GetTimestamp() - updateStartTs) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        if (!game.Sim.IsPaused.Displayed && _updateMsWindow.Count < 4096)
+        {
+            _updateMsWindow.Add(updateMs);
+        }
+        if (ticks > 0)
+        {
+            LogTick(strategy, updateMs);
         }
         // Cache rebuild (~40 ms) happens on the main thread right before a save (TrySaveAsAsync prefix),
         // not every tick, so hot paths never hitch.
@@ -609,15 +715,20 @@ internal sealed class StrategyRuntime
         }
     }
 
-    private void LogTick(StrategyState strategy)
+    private void LogTick(StrategyState strategy, double updateMs)
     {
         _tickLogs++;
         if (_tickLogs <= 10 || _tickLogs % 30 == 0)
         {
+            PerfMetrics metrics = PerfMetrics.Compute(_updateMsWindow);
             ModEntry.Log("STRAT tick t=" + strategy.Tick.ToString(CultureInfo.InvariantCulture)
                 + " fleets=" + strategy.Fleets.Count.ToString(CultureInfo.InvariantCulture)
                 + " convoys=" + strategy.Convoys.Count.ToString(CultureInfo.InvariantCulture)
-                + " events=" + strategy.Events.Count.ToString(CultureInfo.InvariantCulture));
+                + " events=" + strategy.Events.Count.ToString(CultureInfo.InvariantCulture)
+                + " ms=" + updateMs.ToString("0.###", CultureInfo.InvariantCulture)
+                + " msAvg=" + metrics.FrameMsAvg.ToString("0.###", CultureInfo.InvariantCulture)
+                + " msP99=" + metrics.FrameMsP99.ToString("0.###", CultureInfo.InvariantCulture));
+            _updateMsWindow.Clear();
         }
         if (strategy.LastEventId <= _lastLoggedEventId)
         {
@@ -792,7 +903,29 @@ internal sealed class StrategyRuntime
             // Half-live records (partial adopt/preflight) are rolled back to full snapshots first,
             // so nothing stays half-materialized near the player.
             // Review 018: one mixed record (or one normal record) per pass, never both in the same pass.
-            bool mixedAttempted = DematerializeMixedRecords(game, strategy, maxR, now, pendingKeys, breakingKeys, busyKeys);
+            bool mixedAttempted = false;
+            try
+            {
+                mixedAttempted = DematerializeMixedRecords(game, strategy, maxR, now, pendingKeys, breakingKeys, busyKeys);
+            }
+            catch (Exception ex)
+            {
+                // Bugfix (iceman-08 major): a throwing mixed demat uses the same failure contract as
+                // the Update/FlushJobs paths (clear the job and record the failure for the record).
+                // 7.7-prep (03-B7): if the throw happened before _dematJob was set, fall back to the
+                // candidate key attempted by DematerializeMixedRecords so backoff still applies.
+                long mixKey = _dematJob != null
+                    ? MaterializationPlanner.Key(_dematJob.Kind, _dematJob.Id)
+                    : _lastMixedDematKey;
+                _dematJob = null;
+                ModEntry.LogOnce("STRAT mixed demat error: " + ex.GetType().Name + ": " + ex.Message);
+                if (mixKey != 0)
+                {
+                    var mixKind = (StrategyRecordKind)(int)(mixKey >> 32);
+                    int mixId = (int)(uint)mixKey;
+                    RecordDematerializeFailure(game, strategy, mixKind, mixId, now);
+                }
+            }
             for (int i = 0; i < plan.ToDematerialize.Count && !mixedAttempted; i++)
             {
                 PlannerRecord rec = plan.ToDematerialize[i];
@@ -808,6 +941,7 @@ internal sealed class StrategyRuntime
                 catch (Exception ex)
                 {
                     // One broken record must not starve dematerialization of the others this pass.
+                    _dematJob = null;
                     ModEntry.LogOnce("STRAT demat error record=" + RecordIdText(rec.Kind, rec.Id) + ": " + ex.GetType().Name + ": " + ex.Message);
                     RecordDematerializeFailure(game, strategy, rec.Kind, rec.Id, now);
                 }
@@ -901,7 +1035,10 @@ internal sealed class StrategyRuntime
         var pendingKeys = _pendingKeyScratch;
         BuildPendingKeySet(strategy, pendingKeys);
         double now = game.Sim.LogicalTime.Seconds;
-        var nextTargets = new Dictionary<long, string>();
+        // 7.7-prep (03-B1): preserve cache entries of units not reached this pass; only a fully
+        // commanded unit advances its target cache.
+        var nextTargets = new Dictionary<long, string>(_commandTargets);
+        var units = new List<CommandUnit>();
         for (int i = 0; i < strategy.Fleets.Count; i++)
         {
             FleetRecord fleet = strategy.Fleets[i];
@@ -965,7 +1102,17 @@ internal sealed class StrategyRuntime
                 }
             }
             int preferredStationId = fleet.State == FleetState.Attack ? fleet.TargetStationId : 0;
-            IssueMoveForPinnedUnit(game, strategy, fleet.Ships, key, RecordIdText(StrategyRecordKind.Fleet, fleet.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: true, preferredStationId);
+            units.Add(new CommandUnit
+            {
+                Key = key,
+                Label = RecordIdText(StrategyRecordKind.Fleet, fleet.Id),
+                Records = fleet.Ships,
+                Target = target.Value,
+                Mode = mode,
+                InCombat = inCombat,
+                AllowAiBoost = true,
+                PreferredStationId = preferredStationId
+            });
         }
         for (int i = 0; i < strategy.Convoys.Count; i++)
         {
@@ -1025,7 +1172,42 @@ internal sealed class StrategyRuntime
                     continue;
                 }
             }
-            IssueMoveForPinnedUnit(game, strategy, convoy.Ships, key, RecordIdText(StrategyRecordKind.Convoy, convoy.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: false, preferredStationId: 0);
+            units.Add(new CommandUnit
+            {
+                Key = key,
+                Label = RecordIdText(StrategyRecordKind.Convoy, convoy.Id),
+                Records = convoy.Ships,
+                Target = target.Value,
+                Mode = mode,
+                InCombat = inCombat,
+                AllowAiBoost = false,
+                PreferredStationId = 0
+            });
+        }
+        // 7.7-prep (03-B2): rotate the start unit whenever the 4 ms budget exhausts, so a leading
+        // unit chasing a moving target cannot starve trailing units. Order stays deterministic.
+        int count = units.Count;
+        if (count > 0)
+        {
+            // Review minor: start the 4 ms clock right before issuing commands, not after building units.
+            var issueBudget = new CommandIssueBudget();
+            int start = _commandCursor % count;
+            int completed = 0;
+            for (int step = 0; step < count; step++)
+            {
+                CommandUnit unit = units[(start + step) % count];
+                if (!IssueMoveForPinnedUnit(game, strategy, unit, maxR, nextTargets, now, issueBudget))
+                {
+                    issueBudget.Exhausted = true;
+                    _commandCursor = (start + completed + 1) % count;
+                    break;
+                }
+                completed++;
+            }
+            if (completed == count)
+            {
+                _commandCursor = 0;
+            }
         }
         _commandTargets.Clear();
         foreach (KeyValuePair<long, string> kv in nextTargets)
@@ -1080,21 +1262,22 @@ internal sealed class StrategyRuntime
         return false;
     }
 
-    private void IssueMoveForPinnedUnit(
+    private bool IssueMoveForPinnedUnit(
         GameRoot game,
         StrategyState strategy,
-        List<ShipRecord> records,
-        long unitKey,
-        string recordLabel,
-        WorldVector2 target,
-        string mode,
+        CommandUnit unit,
         float maxR,
         Dictionary<long, string> nextTargets,
-        bool inCombat,
         double now,
-        bool allowAiBoost,
-        int preferredStationId)
+        CommandIssueBudget issueBudget)
     {
+        List<ShipRecord> records = unit.Records;
+        string recordLabel = unit.Label;
+        WorldVector2 target = unit.Target;
+        string mode = unit.Mode;
+        long unitKey = unit.Key;
+        bool inCombat = unit.InCombat;
+        int preferredStationId = unit.PreferredStationId;
         // 7.5: a pending real battle turns the move into Attack on the live hostile ship (including a
         // materialized station); otherwise Move to the strategic destination.
         string? targetUnitKey = FleetCommandRules.FindHostileTargetUnitKey(strategy, recordLabel, preferredStationId);
@@ -1106,12 +1289,39 @@ internal sealed class StrategyRuntime
             hasTarget = true;
         }
         string cacheKey = FleetCommandRules.BuildCacheKey(mode, target, targetUnitKey, targetLiveKey, hasTarget);
-        nextTargets[unitKey] = cacheKey;
-        bool cacheChanged = !(_commandTargets.TryGetValue(unitKey, out string? previous) && string.Equals(previous, cacheKey, StringComparison.Ordinal));
+        bool modeAllowsBoost = unit.AllowAiBoost && (mode == "retreat" || mode == "move");
+        if (issueBudget.Exhausted && issueBudget.TotalIssued > 0)
+        {
+            // 7.7-prep (03-B1/B3): do NOT advance the cache key on a skipped unit, but still apply the
+            // Q113 AI-boost policy to every live ship of the unit.
+            ApplyAiBoostForUnit(game, records, modeAllowsBoost, inCombat, now, recordLabel, 0, records.Count);
+            return true;
+        }
+        // Review major: keep the partial progress index for a budget-interrupted unit so the next
+        // pass resumes at the tail instead of reissuing the already commanded prefix. A changed
+        // target/cache invalidates that progress and restarts from index 0.
+        int startIndex = 0;
+        // Review round 2 minor: partial progress is only valid while the unit's cache entry still
+        // exists (a demat/remat or stream loss clears _commandTargets without clearing progress).
+        if (_commandProgress.TryGetValue(unitKey, out (string CacheKey, int NextShipIndex) progress))
+        {
+            if (_commandTargets.ContainsKey(unitKey)
+                && string.Equals(progress.CacheKey, cacheKey, StringComparison.Ordinal))
+            {
+                startIndex = Math.Clamp(progress.NextShipIndex, 0, records.Count);
+            }
+            else
+            {
+                _commandProgress.Remove(unitKey);
+            }
+        }
+        bool cacheChanged = startIndex == 0
+            && !(_commandTargets.TryGetValue(unitKey, out string? previous) && string.Equals(previous, cacheKey, StringComparison.Ordinal));
         int issuedAttack = 0;
         int issuedMove = 0;
-        bool modeAllowsBoost = allowAiBoost && (mode == "retreat" || mode == "move");
-        for (int i = 0; i < records.Count; i++)
+        bool budgetHit = false;
+        ApplyAiBoostForUnit(game, records, modeAllowsBoost, inCombat, now, recordLabel, 0, startIndex);
+        for (int i = startIndex; i < records.Count; i++)
         {
             int recordId = records[i].Id;
             if (!_shipsByRecordId.TryGetValue(recordId, out Ship? ship) || ship == null)
@@ -1152,11 +1362,11 @@ internal sealed class StrategyRuntime
             {
                 MoveCommand? move = current as MoveCommand;
                 currentMatches = move != null && move.IsValid();
-                if (currentMatches && hasTarget && move != null)
+                if (currentMatches && move != null)
                 {
-                    // 7.5.1: the cache key for a live target omits the destination (so Attack does not
-                    // reissue every pass); for the Move fallback compare the issued MoveCommand.Location
-                    // with the live target's current formation point so a moving target is followed.
+                    // 7.5.1 + 7.7-prep (03-B1): the cache key for a live target omits the destination,
+                    // so compare MoveCommand.Location against the current formation point for both the
+                    // live-target fallback and plain Move; a changed destination always reissues.
                     currentMatches = false;
                     try
                     {
@@ -1177,6 +1387,7 @@ internal sealed class StrategyRuntime
             }
             if (FleetCommandRules.NeedsCommand(cacheChanged, currentMatches))
             {
+                int issuedBefore = issuedAttack + issuedMove;
                 try
                 {
                     if (wantAttack && targetShip != null)
@@ -1204,30 +1415,30 @@ internal sealed class StrategyRuntime
                 {
                     ModEntry.LogOnce("STRAT cmd error record=" + recordLabel + ": " + ex.GetType().Name + ": " + ex.Message);
                 }
+                if (issuedAttack + issuedMove > issuedBefore)
+                {
+                    // 7.7 G2: spread command bursts (50v50 first orders/retargets) over passes under a
+                    // time budget; partial units advance their cache key and remember the next ship index.
+                    issueBudget.TotalIssued++;
+                    if (issueBudget.Clock.Elapsed.TotalMilliseconds >= StrategyRuntimeRules.CommandIssueBudgetMs)
+                    {
+                        budgetHit = true;
+                        nextTargets[unitKey] = cacheKey;
+                        _commandProgress[unitKey] = (cacheKey, i + 1);
+                        // Q113: boost policy still applies to every remaining live ship of this unit.
+                        ApplyAiBoostForUnit(game, records, modeAllowsBoost, inCombat, now, recordLabel, i + 1, records.Count);
+                        break;
+                    }
+                }
             }
             // Q113 C: AI boost only for retreat/move, never in combat or with a hostile nearby; leaving
             // an eligible mode cancels an active AI boost. Manual (non-AI) boosts are never touched.
-            try
-            {
-                // Only move/retreat modes can start a boost; skip the O(n) scan for other modes/convoys/combat.
-                bool hostileNearby = modeAllowsBoost && !inCombat && HasHostileNearby(game, ship, 30000f);
-                if (inCombat || hostileNearby)
-                {
-                    BoostManager.NotifyAiCombat(ship, now);
-                }
-                else if (!modeAllowsBoost)
-                {
-                    BoostManager.CancelAiBoost(ship, now);
-                }
-                else
-                {
-                    BoostManager.TryStartAiBoost(ship, inCombat: false, now, modeAllowsBoost: true);
-                }
-            }
-            catch (Exception ex)
-            {
-                ModEntry.LogOnce("STRAT boost cmd error record=" + recordLabel + ": " + ex.GetType().Name + ": " + ex.Message);
-            }
+            ApplyAiBoostForShip(game, ship, modeAllowsBoost, inCombat, now, recordLabel);
+        }
+        if (!budgetHit)
+        {
+            nextTargets[unitKey] = cacheKey;
+            _commandProgress.Remove(unitKey);
         }
         if (issuedAttack > 0 || issuedMove > 0)
         {
@@ -1235,8 +1446,72 @@ internal sealed class StrategyRuntime
                 + " cmd=" + (issuedAttack > 0 ? "Attack" : "Move")
                 + " target=" + StrategyRuntimeRules.TargetKey(target)
                 + " targetId=" + (hasTarget ? targetLiveKey + ":" + targetUnitKey : "-")
-                + " ships=" + (issuedAttack + issuedMove).ToString(CultureInfo.InvariantCulture));
+                + " ships=" + (issuedAttack + issuedMove).ToString(CultureInfo.InvariantCulture)
+                + (budgetHit ? " partial=1" : ""));
         }
+        return !budgetHit;
+    }
+
+    private void ApplyAiBoostForUnit(GameRoot game, List<ShipRecord> records, bool modeAllowsBoost,
+        bool inCombat, double now, string recordLabel, int fromIndex, int toIndex)
+    {
+        for (int i = fromIndex; i < toIndex; i++)
+        {
+            if (!_shipsByRecordId.TryGetValue(records[i].Id, out Ship? ship) || ship == null)
+            {
+                continue;
+            }
+            if (ship.IsDisposed || !ship.ExistsInSim(game.Sim) || IsJunkShip(ship))
+            {
+                continue;
+            }
+            ApplyAiBoostForShip(game, ship, modeAllowsBoost, inCombat, now, recordLabel);
+        }
+    }
+
+    private void ApplyAiBoostForShip(GameRoot game, Ship ship, bool modeAllowsBoost,
+        bool inCombat, double now, string recordLabel)
+    {
+        try
+        {
+            // Only move/retreat modes can start a boost; skip the O(n) scan for other modes/convoys/combat.
+            bool hostileNearby = modeAllowsBoost && !inCombat && HasHostileNearby(game, ship, 30000f);
+            if (inCombat || hostileNearby)
+            {
+                BoostManager.NotifyAiCombat(ship, now);
+            }
+            else if (!modeAllowsBoost)
+            {
+                BoostManager.CancelAiBoost(ship, now);
+            }
+            else
+            {
+                BoostManager.TryStartAiBoost(ship, inCombat: false, now, modeAllowsBoost: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT boost cmd error record=" + recordLabel + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private sealed class CommandUnit
+    {
+        public long Key;
+        public string Label = "";
+        public List<ShipRecord> Records = new List<ShipRecord>();
+        public WorldVector2 Target;
+        public string Mode = "";
+        public bool InCombat;
+        public bool AllowAiBoost;
+        public int PreferredStationId;
+    }
+
+    private sealed class CommandIssueBudget
+    {
+        public readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+        public int TotalIssued;
+        public bool Exhausted;
     }
 
     private static void IssueMoveCommand(Ship ship, WorldVector2 target, int index, float maxR)
@@ -1681,6 +1956,16 @@ internal sealed class StrategyRuntime
             ModEntry.LogOnce("STRAT materialize cancel record=" + RecordIdText(job.Kind, job.Id) + " reason=out-of-zone");
             return false;
         }
+        // Bugfix (iceman-08 minor): a unit already in PendingBreaks is being force-dematerialized;
+        // never finish spawning it into a breaking pair (symmetry with StationLod's mat-job cancel).
+        if (StrategySim.IsUnitInPendingBreak(strategy, StrategyUnitKey.Text(job.Kind, job.Id)))
+        {
+            RollbackMaterializeJob(game, job);
+            _matJob = null;
+            failReason = MaterializeCancelledPendingBreak;
+            ModEntry.LogOnce("STRAT materialize cancel record=" + RecordIdText(job.Kind, job.Id) + " reason=pending-break");
+            return false;
+        }
         List<ShipRecord>? currentUnitShips = FindRecordShips(strategy, job.Kind, job.Id);
         // Review major: the frame budget is measured from this frame's start, not from job start;
         // otherwise every later frame would stop after exactly one ship regardless of its cost.
@@ -1813,20 +2098,20 @@ internal sealed class StrategyRuntime
     private void RecordDematerializeFailure(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int id, double now)
     {
         long key = MaterializationPlanner.Key(kind, id);
-        // Bugfix (reviewer 7.6 minor): count only CONSECUTIVE retries. If the previous failure's
-        // backoff already elapsed (or there was none), this is a fresh failure streak.
-        bool consecutive = _failedDematerializations.TryGetValue(key, out double previousUntil) && now < previousUntil;
+        // Bugfix (iceman-08 major): retries happen only after the backoff expired (RunPass/Update),
+        // so the streak must accumulate across backoff windows; resets on success/rewind/fail-closed
+        // and when the record is not in a breaking pair.
         _failedDematerializations[key] = now + TransientRetrySimSeconds;
-        int count = consecutive && _dematFailureCounts.TryGetValue(key, out int previousCount) ? previousCount : 0;
-        count++;
+        int count = StrategyRuntimeRules.NextDematFailureCount(_dematFailureCounts.TryGetValue(key, out int previousCount) ? previousCount : 0);
         _dematFailureCounts[key] = count;
-        if (count < BreakingDematMaxAttempts)
-        {
-            return;
-        }
         string unitKey = StrategyUnitKey.Text(kind, id);
-        if (!StrategySim.IsUnitInPendingBreak(strategy, unitKey))
+        bool breaking = StrategySim.IsUnitInPendingBreak(strategy, unitKey);
+        if (!StrategyRuntimeRules.ShouldFailClosedBreakingDemat(count, breaking, BreakingDematMaxAttempts))
         {
+            if (!breaking)
+            {
+                _dematFailureCounts.Remove(key);
+            }
             return;
         }
         FailClosedBreakingRecord(game, strategy, kind, id, key);
@@ -2269,16 +2554,21 @@ internal sealed class StrategyRuntime
             if (StrategyRuntimeRules.FrameBudgetExceeded(elapsedMs, budgetMs, frameProcessed))
             {
                 inProgress = true;
-                ModEntry.LogOnce("STRAT job start demat record=" + RecordIdText(job.Kind, job.Id) + " ships=" + job.Ships.Count.ToString(CultureInfo.InvariantCulture));
+                ModEntry.LogOnce("STRAT job continue demat record=" + RecordIdText(job.Kind, job.Id) + " ships=" + job.Ships.Count.ToString(CultureInfo.InvariantCulture));
                 return false;
             }
         }
-        CommitDematerializeJob(game, strategy, job);
+        if (!CommitDematerializeJob(game, strategy, job))
+        {
+            return false;
+        }
         _dematJob = null;
         return true;
     }
 
-    private void CommitDematerializeJob(GameRoot game, StrategyState strategy, DematerializeJob job)
+    /// <summary>7.7-prep (03-B4): remove from the sim before mutating the record/bindings, with a
+    /// per-ship try/catch so a failed Remove never leaves a live ship with a demat snapshot record.</summary>
+    private bool CommitDematerializeJob(GameRoot game, StrategyState strategy, DematerializeJob job)
     {
         long dematKey = MaterializationPlanner.Key(job.Kind, job.Id);
         if (job.Encoded.Count == 0)
@@ -2287,7 +2577,8 @@ internal sealed class StrategyRuntime
             _failedMaterializations.Remove(dematKey);
             _failedDematerializations.Remove(dematKey);
             _dematFailureCounts.Remove(dematKey);
-            return;
+            _commandTargets.Remove(dematKey);
+            return true;
         }
         int removed = 0;
         long bytes = 0;
@@ -2297,20 +2588,52 @@ internal sealed class StrategyRuntime
         {
             ShipRecord record = job.Encoded[i].Record;
             Ship ship = job.Encoded[i].Ship;
-            record.StateBytes = job.Encoded[i].Bytes;
-            record.StateBytesVersion = StrategyConstants.MaxStateBytesVersion;
-            bytes += job.Encoded[i].Bytes.Length;
-            rawTotal += job.Encoded[i].Raw;
-            StrategyAdapter.CaptureSummary(ship, record);
-            record.Position = StrategyInitializer.ClampToDisk(record.Position, job.MaxR);
-            if (unitPosition == null) unitPosition = record.Position;
-            record.IsPinned = false;
-            _shipsByRecordId.Remove(record.Id);
-            _bindings.Remove(record.Id);
-            if (ship.ExistsInSim(game.Sim))
+            try
             {
-                game.Sim.Ships.Remove(ship, dispose: false, handleLostShip: false);
-                removed++;
+                if (ship.ExistsInSim(game.Sim))
+                {
+                    // Existing remove contract: dispose:false, handleLostShip:false.
+                    game.Sim.Ships.Remove(ship, dispose: false, handleLostShip: false);
+                    removed++;
+                }
+                record.StateBytes = job.Encoded[i].Bytes;
+                record.StateBytesVersion = StrategyConstants.MaxStateBytesVersion;
+                bytes += job.Encoded[i].Bytes.Length;
+                rawTotal += job.Encoded[i].Raw;
+                StrategyAdapter.CaptureSummary(ship, record);
+                record.Position = StrategyInitializer.ClampToDisk(record.Position, job.MaxR);
+                if (unitPosition == null) unitPosition = record.Position;
+                record.IsPinned = false;
+                _shipsByRecordId.Remove(record.Id);
+                _bindings.Remove(record.Id);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT demat commit error record=" + RecordIdText(job.Kind, job.Id) + " ship=" + record.Id + ": " + ex.GetType().Name + ": " + ex.Message);
+                // Review round 2 minor: Remove may have thrown after the ship was actually removed.
+                // If the ship is gone from the sim, finish the registry/record cleanup so SyncRegistry
+                // never treats it as a live ship loss; if it is still alive, leave the record intact.
+                bool goneFromSim = false;
+                try { goneFromSim = !ship.ExistsInSim(game.Sim); } catch { }
+                if (goneFromSim)
+                {
+                    try
+                    {
+                        record.StateBytes = job.Encoded[i].Bytes;
+                        record.StateBytesVersion = StrategyConstants.MaxStateBytesVersion;
+                        record.IsPinned = false;
+                        _shipsByRecordId.Remove(record.Id);
+                        _bindings.Remove(record.Id);
+                    }
+                    catch (Exception cleanEx)
+                    {
+                        ModEntry.LogOnce("STRAT demat commit cleanup error record=" + RecordIdText(job.Kind, job.Id) + " ship=" + record.Id + ": " + cleanEx.GetType().Name + ": " + cleanEx.Message);
+                    }
+                }
+                _dematJob = null;
+                double failNow = game.Sim != null ? game.Sim.LogicalTime.Seconds : job.Now;
+                RecordDematerializeFailure(game, strategy, job.Kind, job.Id, failNow);
+                return false;
             }
         }
         ClearNonLivePins(job.Ships);
@@ -2338,6 +2661,7 @@ internal sealed class StrategyRuntime
                 + " raw=" + rawTotal.ToString(CultureInfo.InvariantCulture)
                 + " ms=" + dematMs.ToString("0.0", CultureInfo.InvariantCulture));
         }
+        return true;
     }
 
     /// <summary>Clears IsPinned on ship records that have no live Ship behind them (snapshot-only or ghost).</summary>
@@ -2373,6 +2697,7 @@ internal sealed class StrategyRuntime
                 continue;
             }
             // Review 018: a record in backoff must not block the other mixed records of this pass.
+            _lastMixedDematKey = key;
             if (DematerializeMixedUnit(game, strategy, StrategyRecordKind.Fleet, fleet.Id, maxR, now))
             {
                 return true; // 018 (F45): at most one record per 0.25 s pass (same budget rule as normal demat)
@@ -2386,6 +2711,7 @@ internal sealed class StrategyRuntime
             {
                 continue;
             }
+            _lastMixedDematKey = key;
             if (DematerializeMixedUnit(game, strategy, StrategyRecordKind.Convoy, convoy.Id, maxR, now))
             {
                 return true;
@@ -2729,6 +3055,7 @@ internal sealed class StrategyRuntime
         if (dead == null)
         {
             ApplyRealBattleResolutions(strategy, state.World!, resolutions);
+            UpdateBattleProbe(strategy, state.World != null ? state.World.RadiusMeters : 0f);
             return;
         }
         // Deterministic order: several ships lost in one frame must produce the same event IDs
@@ -2888,7 +3215,67 @@ internal sealed class StrategyRuntime
                 + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture)
                 + (junk ? " reason=junk" : ""));
         }
+        UpdateBattleProbe(strategy, state.World != null ? state.World.RadiusMeters : 0f);
         _liveRevision++;
+    }
+
+    /// <summary>7.7 G2 battle probe: starts after both sides are materialized and tracked by
+    /// RealBattleTracker (_battles.ActiveCount > 0), ends when the last pending pair resolved/closed or
+    /// by the probe timeout. Materialization itself is excluded from the battle FPS metrics.</summary>
+    private void UpdateBattleProbe(StrategyState strategy, float radius)
+    {
+        if (radius <= 0f)
+        {
+            return;
+        }
+        // 7.7-prep (02-B1): a timed/long scene probe owns the measurement; an incidental battle
+        // must never supersede it. Battle scenes call ResetAll before starting, so they are unaffected.
+        if (WorldPerfProbe.IsOtherStickyActive("battle"))
+        {
+            return;
+        }
+        if (_battles.ActiveCount > 0)
+        {
+            if (WorldPerfProbe.IsActive("battle"))
+            {
+                return;
+            }
+            if (_matJob != null)
+            {
+                // 7.7 G2: the tracker can see a partially spawned side while its MaterializeJob is
+                // still running; start the battle probe only after both sides are fully materialized.
+                return;
+            }
+            if (_battleProbeLatched)
+            {
+                return; // this battle's probe already ended (timeout/cancel): do not re-arm
+            }
+            if (_battleProbeBaseline < 0)
+            {
+                _battleProbeBaseline = WorldPerfProbe.CompletedCount("battle");
+                WorldPerfProbe.BeginBattle("battle", radius);
+                return;
+            }
+            // Probe ended without End("battle") being routed here (timeout/cancel): latch it.
+            if (WorldPerfProbe.CompletedCount("battle") > _battleProbeBaseline)
+            {
+                _battleProbeLatched = true;
+                return;
+            }
+            WorldPerfProbe.BeginBattle("battle", radius);
+            return;
+        }
+        if (WorldPerfProbe.IsActive("battle") && strategy.PendingPairs.Count == 0)
+        {
+            WorldPerfProbe.End("battle", "closed");
+        }
+        if (_battles.ActiveCount == 0 && strategy.PendingPairs.Count == 0 && _battleProbeBaseline >= 0
+            && !WorldPerfProbe.IsActive("battle"))
+        {
+            // Next battle (new pending pair) gets a fresh probe.
+            _battleProbeBaseline = -1;
+            _battleProbeLatched = false;
+        }
     }
 
     private static void ApplyRealBattleResolutions(StrategyState strategy, WorldModel world, List<RealBattleResolution> resolutions)
@@ -2918,6 +3305,10 @@ internal sealed class StrategyRuntime
                 // T57: a rejected resolution (unit gone/not pending) must be visible in the log, not silent.
                 ModEntry.LogOnce("STRAT realbattle rejected pair=" + r.PairKey + " reason=resolve-false");
             }
+        }
+        if (resolutions.Count > 0 && strategy.PendingPairs.Count == 0 && WorldPerfProbe.IsActive("battle"))
+        {
+            WorldPerfProbe.End("battle", "resolved");
         }
     }
 

@@ -312,6 +312,18 @@ public static class BoostAiPolicy
     {
         return inCombat && phase != BoostPhase.Idle;
     }
+
+    /// <summary>7.5-prewave/Q113 guard (iceman-12): human player ships never get AI boost.</summary>
+    public static bool CanStartForAiShip(bool isHumanPlayerShip, bool aiBoostEnabled, bool inCombat, BoostPhase phase, bool hasMoveLocation, bool modeAllowsBoost)
+    {
+        return !isHumanPlayerShip && CanStart(aiBoostEnabled, inCombat, phase, hasMoveLocation, modeAllowsBoost);
+    }
+
+    /// <summary>Combat notify cancels only a boost the AI itself started (manual/player boosts stay).</summary>
+    public static bool ShouldCancelAiOnCombat(bool aiStarted, BoostPhase phase)
+    {
+        return aiStarted && ShouldCancelOnCombat(true, phase);
+    }
 }
 
 public static class BoostAutoCancel

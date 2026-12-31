@@ -2,7 +2,7 @@
 
 Обновлено: 25.12.2026 (дополнено 27.12.2026, см. §12). Источник фактов: декомпил `D:\Temp\decomp\cosmoteer` и `D:\Temp\decomp\halfling` (ILSpy), проверено чтением исходников; в игре проверяется на этапе 3.
 
-> Актуальные правила режимов, профиля и репутации на 28.12.2026 - §13 (016); §12 - состояние 007d (история, с оговоркой про T05), разделы §6 и §8-§11 - история итераций 25-26.12.2026 (числа и описания в них могут быть устаревшими: пресеты радиуса, версии схемы, состав патчей).
+> Актуальные правила режимов, профиля и репутации на 31.12.2026 - §14 (7.6): схема v5, `PATCHES applied=30 failed=0`; на 28.12.2026 - §13 (016, история); §12 - состояние 007d (история, с оговоркой про T05), разделы §6 и §8-§11 - история итераций 25-26.12.2026 (числа и описания в них могут быть устаревшими: пресеты радиуса, версии схемы, состав патчей).
 
 ## 1. Одиночный режим (SP): регистрация и меню
 
@@ -131,8 +131,8 @@
 - **Повреждённый сейв:** отсутствие `StateJson` в режиме Global War - fail-closed: лог `STATE missing in save (init={...})` и `InvalidDataException`; молчаливое пересоздание мира из `Init` (потеря профиля/стратегии и перезапись сейва) удалено (T11/T15).
 - **Видимость мира:** `_lastVisibilityUpdateSeconds` сбрасывается в `FinishInitNewGame`/`OnGameStarting`, поэтому обновление видимости стартует в первом же кадре после старта/загрузки (T16).
 - **Настройки:** живые настройки мода в MP заблокированы (`SettingsMultiplayerLocked`, конфиг не пишется); `LoadConfigForUi` отдаёт в диалог локализованный `SettingsLoadError` без сырого текста исключения; ошибки валидации - `SettingsInvalidGeneric`, детали - в лог (`SettingsInvalidFmt` остаётся в строках как исторический шаблон). Миграция конфига (v0/v1 -> v2) сохраняется на диск в `LoadOrCreate` (атомарно), `Load` на отсутствующем файле по-прежнему бросает `FileNotFoundException`.
-- **Схема:** v4 (012), миграции v1->v2->v3->v4; `ValidateStrategy`: владелец сектора только `{-1,0,1}` и всегда совпадает с `ComputeOwner` (T45).
-- **Патчи:** 18 (`PATCHES applied=18 failed=0`); при провале любого патча `ModEntry` снимает все патчи (`harmony.UnpatchAll("globalwar.cosmoteer_mod")`) перед исключением (T60).
+- **Схема:** v4 (012), миграции v1->v2->v3->v4 (история 016; на 31.12.2026 - v5, см. §14); `ValidateStrategy`: владелец сектора только `{-1,0,1}` и всегда совпадает с `ComputeOwner` (T45).
+- **Патчи:** 18 (`PATCHES applied=18 failed=0`, история 016; на 31.12.2026 - `PATCHES applied=30 failed=0`, см. §14); при провале любого патча `ModEntry` снимает все патчи (`harmony.UnpatchAll("globalwar.cosmoteer_mod")`) перед исключением (T60).
 - **Сборка/тесты (016):** 421/421 xUnit; `build.ps1` дополнительно гоняет `SimHarness --quick --determinism` и `--stage7-loop --hours 0.1 --determinism`; `SimHarness --determinism` 50 ч зелёный.
 
 ## 14. Актуальное на 29.12.2026 (017-018)
@@ -151,3 +151,10 @@
 - **Observer:** якорь мира - камера (`WorldAnchors.Collect`, дебаунс 1000 м), экономика 0 (`ForceObserverEconomy`, `SyncProfileFromGame`), корабля игрока нет (`OBSERVER mode: no player ship`), радар выключен (`RADAR no observer (no local player ships)`), `RecordPlayerAction` не растёт (проверено кодом и Core-тестами `PlayerAssets`/`RecordPlayerAction`, в игровом логе счётчика нет). У камеры записи материализуются (30 км) и дерутся реально; при уходе всех якорей за 35 км pending-пара после grace 10 тиков рвётся: принудительный демат (`STRAT dematerialize`) -> `STRAT pending break pair=... reason=out-of-zone` -> автобой (`BattleResolved`) через 120 тиков; возврат камеры -> ремат (`STRAT materialize`, после боя fallback по сводке `STRAT materialize fallback`). Схема сейва v5 (`pendingGrace`/`pendingBreaks`), старый v4 Observer грузится с `STATE migrated v4->v5`, `adopt tagged=.. stale=0`.
 - **DevShow:** якорь - локальный стартовый корабль (Model-S), камера зоны не меняет (правило `WorldAnchors.Collect`; пиксельный pan в игре не проверялся); радар работает (`RADAR init observer=player:0 best=ship:...`), экономика 0 (в HUD денег нет). **Main:** якорь - корабли игрока, радар работает, деньги 100000. Все три режима созданы через форму новой игры (`NEWGAME request ... playMode=...`).
 - Смоук `.test-run` (31.12.2026): v4 Observer-сейв `heavytest` и новая Observer-сессия через форму - полный цикл pending -> break -> demat -> автобой -> ремат; `PATCHES applied=30 failed=0`; QuickSave/Load Observer `adopt tagged=83 stale=0`; DevShow `DEV SHOW`, `MODE new ... playMode=DevShow money=0`, `RADAR init`; Main `money=100000`, `RADAR init`. Временный хук `DEV76` удалён, в DLL 0 строк. Детали - `specs/019-stage7/7.6-observer/audit.md`.
+
+## G2 и тюнинг бюджета 7.7 (итерация 025, 31.12.2026)
+
+- **Бюджет:** `StrategyConstants.MaxPendingPairs = 16`, `MaxPendingShips = 300` (200 + 100); pending-пары всегда материализуются обеими сторонами (анти-deadlock), non-pending - в пределах `RealShipBudget = 200`; станции - отдельно `StationSlotBudget = 16`; обломки вне бюджета планера. Подробности - `docs/Tech_Sim.md` §19.1, `docs/Tech_Perf.md` §1, §5, §7.
+- **Метрики:** `STRAT tick t=... ms=<last> msAvg=<avg> msP99=<p99>` (замер всего `StrategyRuntime.Update`); `RADAR <label> ms avg=... p99=... max=... n=...` через `RadarRuntime.FlushPerf` (для сцены `RADAR scene ms avg=...`); `WORLD perf` (7.7): `fpsAvg/fpsMin/fpsP5/frameMsAvg/frameMsP95/frameMsMax/frames/elapsedSec/... end=resolved|closed|timeout|cancelled`, battle-зонд `BeginBattle` (старт по `RealBattleTracker.ActiveCount > 0`, `End` в `ApplyRealBattleResolutions`/`UpdateBattleProbe`, таймаут 1200 с по учтённому активному времени, без перевзвода после завершения; hard-stop боевой сцены 1300 с, observer-фазы вне зоны 240 с).
+- **Сценарный хук:** `G2Scenario` по `gw-scene.json` в `ModEntry.ModDir`; без файла тихий (строк `SCENE` в логе нет); сцены `normal/heavy/stasis100/battle15/battle25/battle50/observer`, схема и команды запуска - `docs/Tech_Perf.md` §7. Хук остаётся в DLL до приёмки 7.8 и удаляется после; battle-зонд штатный.
+- **Патчи/схема:** без изменений - `PATCHES applied=30 failed=0`, схема v5.

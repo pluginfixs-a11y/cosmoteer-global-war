@@ -689,13 +689,13 @@ internal static class BoostManager
     /// </summary>
     public static bool TryStartAiBoost(Ship ship, bool inCombat, double now, bool modeAllowsBoost = true)
     {
-        if (ship == null || ship.IsHumanPlayerShip)
+        if (ship == null)
         {
             return false;
         }
         BoostPhase phase = TryGetState(ship, out ShipBoostState existing) ? existing.Timers.Phase : BoostPhase.Idle;
         bool hasMoveLocation = ship.Commands != null && ship.Commands.CurConfirmedCommand is MoveCommand move && move.Location.HasValue;
-        if (!BoostAiPolicy.CanStart(Cfg.AiBoostEnabled, inCombat, phase, hasMoveLocation, modeAllowsBoost))
+        if (!BoostAiPolicy.CanStartForAiShip(ship.IsHumanPlayerShip, Cfg.AiBoostEnabled, inCombat, phase, hasMoveLocation, modeAllowsBoost))
         {
             return false;
         }
@@ -724,11 +724,11 @@ internal static class BoostManager
     /// <summary>H6-1: combat contact cancels an AI boost immediately (same restore order as snapshot cancel).</summary>
     public static bool NotifyAiCombat(Ship ship, double now)
     {
-        if (ship == null || !TryGetState(ship, out ShipBoostState state) || !state.AiStarted)
+        if (ship == null || !TryGetState(ship, out ShipBoostState state))
         {
             return false;
         }
-        if (!BoostAiPolicy.ShouldCancelOnCombat(inCombat: true, state.Timers.Phase))
+        if (!BoostAiPolicy.ShouldCancelAiOnCombat(state.AiStarted, state.Timers.Phase))
         {
             return false;
         }
