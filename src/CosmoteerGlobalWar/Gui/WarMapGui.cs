@@ -618,6 +618,12 @@ internal sealed class WarMapGui : DialogBase
             WorldModel? world = GetWorld();
             if (world == null)
             {
+                // Bugfix (iceman-10 minor): ToggleMap/Esc must still close the map when the world is
+                // temporarily unavailable.
+                if (Inputs.Game.ToggleMap.WasPressed || Inputs.General.Cancel.WasPressed)
+                {
+                    CloseDialog();
+                }
                 return;
             }
             // T21 fallback: also detect a language change by comparing the current language id each frame.
@@ -1518,7 +1524,13 @@ internal sealed class WarMapGui : DialogBase
         int shown = 0;
         for (int i = strategy.Events.Count - 1; i >= 0 && shown < 4; i--)
         {
-            AddInspectorLabel(FormatStrategyEvent(strategy.Events[i]), 15, TextMain);
+            // Bugfix (iceman-10 minor): a malformed event formats to "" and must not add an empty line.
+            string text = FormatStrategyEvent(strategy.Events[i]);
+            if (text.Length == 0)
+            {
+                continue;
+            }
+            AddInspectorLabel(text, 15, TextMain);
             shown++;
         }
     }
@@ -1577,9 +1589,10 @@ internal sealed class WarMapGui : DialogBase
         {
             return string.Format(CultureInfo.InvariantCulture, template, resolved);
         }
-        catch (FormatException ex)
+        catch (Exception ex)
         {
-            // T74: a broken template must not show raw "{0}" text; log once and hide the line.
+            // T74 + bugfix (iceman-10 quickwin): a broken template or a missing localized argument
+            // (Strings.GetText may throw non-FormatException) must not take the whole inspector down.
             ModEntry.LogOnce("WORLD map description format error key=" + key + ": " + ex.Message);
             return "";
         }

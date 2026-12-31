@@ -1,0 +1,34 @@
+# Багхант 7.6-prewave: аудит фикса
+
+Дата: 31.12.2026. База отчётов: `b696ce8` (до 7.6). План: `plan.md` (Goldfish плана `reports/goldfish-plan-01.md`: 0 blocker, 15/15 major учтены, 2 major + 5 minor + 1 nit — все учтены: deadShip-фикс через `NotifyShipLost` без предварительного удаления и fallback `rec.Position`, закрытия 7.6 подтверждены, `_active` удаляется после успешного `Remove`, `LastEventId<0` вынесен перед циклом, runtime-тесты заменены кодом/Core-тестами, добавлен шаг смоука и ре-базлайн 50 ч, `ApplyConfigIfChanged`/MP-disable чистят lock-состояние, убран `StrategyInitializer` из рисков). Сводка 67 находок: `reports/INDEX.md`.
+
+## Сделано (45 fixed + 1 false; все 15 major закрыты)
+
+- **Runtime/Strategy (iceman-01/02/11):** `CommitMaterializeJob` мёртвый spawned корабль → `NotifyShipLost` (запись уходит из юнита с событием, без призрака); `CommandPinnedShips` конвой в pending без цели получает команду к живой паре; preflight dead-mapping сбрасывает `_commandTargets`; `ApplyRealBattleResolutions` fail-closed при `world == null`; `_observerAnchorDeband` сбрасывается вне Observer; `_liveRevision++` при очистке битых `StateBytes`; `FlushJobs`/`Update` try/catch демата (7.6); `StrategySim.TickContacts`: флот в станционной pending-паре не открывает вторую pending и не уходит в автобой (`UnitLockedByOtherStationPair`), keep-block F:S уважает кулдаун флота (breaking-пары 7.6 исключены), станции обходятся в порядке Id.
+- **Сейв/протокол (iceman-04/12/15):** `MigrateV3ToV4` удаляет null только у stage-6 полей (whitelist ключей + объекты `factions`/`tuning`/`war`); null в `position` и др. → `InvalidDataException`; `LastEventId < 0` отвергается до цикла событий; `ValidateDelta` `IsNullOrWhiteSpace`; `CloneForSave` null-guard `Reputation`; `SimHarness.Validate` S-ключи и мета pending (7.6); `prepare-test-profile.ps1` `$yaml` в `TrustedMods`.
+- **Мир/LOD/бой (iceman-05/06/13):** `AsteroidFieldLod` guard `WorldCenter`/`Remove` (при ошибке `Remove` запись остаётся в `_active` со слотом, повтор); `CombatPatches` sun-heat: `ExistsInSim`/`IsDisposed`/`Rules`/finite guards, per-ship try/catch, crew per-object guard; `CombatRules` `±Inf` → fail-safe (`SunHeatScale` 0, `BeamRangeT`/`LerpFullToOnePercent` минимум); `WorldGenerator.Validate` оба `tunnelEnds.Add`; `MapDescriptions.ForSector` neutral `-1` → `DescSectorNeutral`.
+- **Война/ИИ (iceman-14):** `ConvertToPirates` ретаргетит endpoint'ы только конвоев-пиратов; home флота ретаргетится и при отсутствующей записи; pinned loser convoy станции входят в `pinnedHomes`; сброс приказов/охоты охотников, pinned loser-флотов и `StrategicAI` не трогает юнит в pending-паре (`FleetCommandRules.IsUnitInPendingPair`).
+- **Boost/Radar (iceman-07/08):** `BoostManager.Tick` отменяет Charging/Active через `ForceCancelToIdle`, если корабль стал `!IsEligible` (потеря двигателя/реактора), rewind тоже через `ForceCancelToIdle`; `RadarRuntime` no-observer делает `ResetStepState`, чистит `_lockStates/_lockSeen/SelectedContactKey`; MP-disable и `ApplyConfigIfChanged` чистят lock/log/картину. `TryStartAiBoost` уже вызывал `BindDrag` — находка 07-3 опровергнута.
+- **StationLod (iceman-03):** dispose старого `ShipAI` в `FinishStation`; `OnRecordMutated` + чистка failure-карт в ветках без binding и removed-but-threw; `OnRecordMutated` после успешного демата.
+- **WarMapGui (iceman-10):** пустое событие не добавляет строку; `FormatDescription` ловит любое исключение; `GetWorld()==null` не блокирует закрытие карты/Esc.
+- **Тесты:** `tests/GlobalWar.Tests/Bugfix76PrewaveTests.cs` (11: v3 `position:null` reject + stage-6 nulls OK, `LastEventId=-1`, whitespace delta, `CloneForSave` null Reputation, tunnel reuse 903, neutral sector, `CombatRules` ±Inf, station-pair lock, keep-block cooldown + breaking exempt, winner convoy endpoints + converted retarget, pinned pending fleet keeps order); обновлены ожидания `CombatRulesTests` для `-Inf` (fail-safe); 617/617.
+
+## Отложено (21; причины)
+
+- 03-4 stale `IsMaterialized` без binding при `StartMaterialize`: требует согласованного сброса через planner, редкий рассинхрон; 03-5 `now` до try — косметика.
+- 05-3 reject `SpawnRock`/`Rules==null`, 05-4 `_destroyedRocks` в сейв (изменение схемы — отдельная итерация), 05-5 резерв giant после сбоя, 05-6 `_rules.Clear()` (маскируется reset).
+- 06-5 `ClampCoveragePostfix` x4 для всех оружий — задокументировано в `Tech_Combat.md:143`, нужно решение по whitelist; 06-7 fallback origin задокументирован.
+- 07-4 NaN mass и 07-5 NaN flight assist — защита от битого физического тела, отдельный проход 7.7.
+- 08-3 `PartSignature` по числу частей — эвристика, TTL/повреждения ловят, 7.7.
+- 09-1/09-2/09-3 RadarGui (потребление клика панелью, fallback 1920x1080, клик по выключенной кнопке) — UX-минор, 7.7 вместе с Radar GUI.
+- 10-1/10-2 дубли строк `FactionNeutral`/`UnitKm` — менять вместе с `StringsParityTests` (счётчики дублей), отдельный коммит.
+- 12-1 зазор пиратских флотов при init (меняет раскладку/хэш старта мира), 12-3 неиспользуемый `PickForRole`, 12-4 nit `KindSuffix`.
+- 14-4 NaN `TerritoryState.Initialize` — защита от порчи сейва, отдельно.
+- 15-2 `--report` при mismatch детерминизма — диагностика harness, не влияет на гейты.
+
+## Ворота после багфикса (дерево 7.6 + багфикс, один коммит)
+
+- `build.ps1`: 617/617 тестов, гейты `--quick --determinism`, `--stage7-loop --hours 0.1 --determinism`, `--observer-zones --hours 0.1 --determinism` зелёные (`OBSERVER_ZONES ... breaks=2 demat=4 mat=2 autobattles=1 pendingEnd=0 invariants=0 stateHash=976a704dcd46dfc9`).
+- 50 ч `D:\Temp\gw_sim_50h_76b.json`: `stateHash=39921e73e217bc60`, `DETERMINISM ok`, `invariants=0`, `battles=508`, `pending=0`, `tickAvgMs=0.1074`, `tickP99Ms=0.2416` (хэш изменился относительно чистого 7.6 `73d3b2e61de88efd` из-за Core-правок: ретаргет конвоев WarState, станционные pending-пары, `CombatRules`).
+- Финальный смоук `.test-run` (`D:\Temp\gw76_smoke_final_b.log`, Observer v5 Quick-Save): `PATCHES applied=30 failed=0`, `BOOT ok`, `MODE loaded: schemaVersion=5 ... playMode=Observer ... money=0`, `STRAT adopt tagged=83 stale=0`, `RADAR no observer (no local player ships)`, необработанных исключений 0. `GlobalWar.dll` 399 872 Б SHA256 `EF1C79ABA3D6141FE33EA821DE30A8856970AF555C2282B9E797FC9C9AAA679F`, `A_GlobalWarCore.dll` 291 328 Б SHA256 `A2911778A18062687E4F6DF49ED19A0D3072B51251BE3F25B7DECDF4DA675283`; установлено в профиль владельца `install-mod.ps1` 31.12.2026 03:44 (бэкап `settings.rules.bak-globalwar-20261231-034416`).
+- `reviewer` багфикса (`opencode-go/hy4-flash`, `reports/reviewer-01.md`): 0 blocker, 0 major, 2 minor + 2 nit — починены: `_destroyedRocks.Remove(key)` при throw в `Remove` (AsteroidFieldLod), недостижимая ветка exemption в keep-block убрана (breaking-пара держится станцией в `nearPairs`), дубль `state.LastNow`, комментарий теста. После правок: 617/617, `build.ps1` зелёный, 50 ч хэш тот же `39921e73e217bc60`, DLL пересобраны и переустановлены.

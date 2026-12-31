@@ -28,6 +28,8 @@ public sealed class StrategyTickContext
     public Dictionary<long, List<int>> GridScratch { get; } = new Dictionary<long, List<int>>();
     public HashSet<string> PendingScratch { get; } = new HashSet<string>(StringComparer.Ordinal);
     public HashSet<string> NearPairsScratch { get; } = new HashSet<string>(StringComparer.Ordinal);
+    /// <summary>7.6: zone-broken pending pairs that left PendingPairs on this tick (runtime closes their real battles silently).</summary>
+    public List<string> BrokenPendingScratch { get; } = new List<string>();
     public List<(FleetRecord, ShipRecord)> FleetShipIndexScratch { get; } = new List<(FleetRecord, ShipRecord)>();
     public void ResetScratch()
     {
@@ -46,6 +48,7 @@ public sealed class StrategyTickContext
         }
         PendingScratch.Clear();
         NearPairsScratch.Clear();
+        BrokenPendingScratch.Clear();
         FleetShipIndexScratch.Clear();
     }
 }
@@ -89,6 +92,8 @@ public static class StrategyConstants
     public const int MiningMaxTicks = 240;
     public const int BattleCooldownTicks = 1800;
     public const int RealBattleCooldownTicks = 120;
+    /// <summary>7.6: a pending real-battle pair with all anchors beyond DematerializeRadius (35 km) for this many ticks is force-broken (runtime dematerializes both sides, then auto-battle resumes after RealBattleCooldownTicks).</summary>
+    public const int PendingBreakGraceTicks = 10;
 }
 
 /// <summary>One lost materialized ship (H2-m5/H4-M5 batch API).</summary>
@@ -664,6 +669,15 @@ public static class StrategySim
             }
             state.PendingPairs.RemoveAll(pair => !PendingPairExists(pair, fleetIdSet, convoyIdSet, stationIdSet));
         }
+        // 7.6: breaking pairs close as soon as runtime dematerialized both sides (or a side vanished),
+        // before contact/zone logic: a returning anchor must never keep a broken pair in PendingPairs.
+        List<string>? breakingAtStart = null;
+        if (state.PendingBreaks != null && state.PendingBreaks.Count > 0)
+        {
+            breakingAtStart = new List<string>(state.PendingBreaks);
+            CloseCompletedBreaks(state, ctx);
+        }
+        PrunePendingMeta(state);
 
         const float cell = StrategyConstants.ContactMeters;
         Dictionary<long, List<int>> grid = ctx.GridScratch;
@@ -722,6 +736,22 @@ public static class StrategySim
                             continue;
                         }
                         string pairKey = PairKey(a, b);
+                        if (HasPendingBreak(state, pairKey))
+                        {
+                            // 7.6: pair is being force-dematerialized; keep it pending (ignoring the
+                            // transition cooldown) until CloseCompletedBreaks sees both sides unpinned.
+                            nearPairs.Add(pairKey);
+                            continue;
+                        }
+                        // Bugfix (iceman-11 major): a fleet already holding a pending pair with a
+                        // materialized station (real siege) must not open a second pending pair or
+                        // abstract auto-battle another contact (would damage it and set a 1800-tick
+                        // cooldown, breaking the siege).
+                        if ((a.IsFleet && UnitLockedByOtherStationPair(pending, pairKey, KeyText(a.Kind, a.Id)))
+                            || (b.IsFleet && UnitLockedByOtherStationPair(pending, pairKey, KeyText(b.Kind, b.Id))))
+                        {
+                            continue;
+                        }
                         nearPairs.Add(pairKey);
                         long cooldownA = a.IsFleet ? a.Fleet!.NextBattleTick : a.Convoy!.NextBattleTick;
                         long cooldownB = b.IsFleet ? b.Fleet!.NextBattleTick : b.Convoy!.NextBattleTick;
@@ -737,8 +767,10 @@ public static class StrategySim
                         {
                             anyPinned = b.IsFleet ? IsPinned(b.Fleet!.Ships) : IsPinned(b.Convoy!.Ships);
                         }
-                        bool nearPlayer = anyPinned;
-                        if (!nearPlayer && ctx.PlayerAnchors.Count > 0)
+                        // 7.6: a pending real battle only exists inside the 35 km zone of some anchor.
+                        bool inZone = PairInZone(ctx, a.Position, b.Position);
+                        bool nearPlayer = inZone && anyPinned;
+                        if (nearPlayer == false && inZone && ctx.PlayerAnchors.Count > 0)
                         {
                             WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
                             for (int p = 0; p < ctx.PlayerAnchors.Count; p++)
@@ -760,6 +792,14 @@ public static class StrategySim
                             }
                             continue;
                         }
+                        if (anyPinned)
+                        {
+                            // 7.6: pinned units outside the zone (live ships awaiting dematerialization):
+                            // an existing pending pair survives only through its grace window (kept via
+                            // nearPairs above); never start a new pending pair and never auto-battle live ships.
+                            if (pending.Contains(pairKey)) nearPairs.Add(pairKey);
+                            continue;
+                        }
                         pending.Remove(pairKey);
                         resolved.Add((a, b));
                     }
@@ -769,9 +809,14 @@ public static class StrategySim
 
         // 7.5: materialized stations never enter the contact grid or abstract auto-battle. A station
         // forms a pending real-battle pair only with a hostile fleet explicitly attacking it.
-        for (int s = 0; s < state.Stations.Count; s++)
+        // Bugfix (iceman-11 minor): process stations in Id order so BattlePendingReal event order/ids
+        // stay deterministic regardless of the serialized list order.
+        var stationOrder = new List<int>(state.Stations.Count);
+        for (int s = 0; s < state.Stations.Count; s++) stationOrder.Add(s);
+        stationOrder.Sort((x, y) => state.Stations[x].Id.CompareTo(state.Stations[y].Id));
+        for (int so = 0; so < stationOrder.Count; so++)
         {
-            StationRecord station = state.Stations[s];
+            StationRecord station = state.Stations[stationOrder[so]];
             if (!station.IsMaterialized || station.DestroyedAtTick > 0 || station.Health <= 0f)
             {
                 continue;
@@ -792,6 +837,21 @@ public static class StrategySim
                 {
                     continue;
                 }
+                string pairKey = PairKeyFor(StrategyRecordKind.Station, station.Id, StrategyRecordKind.Fleet, fleet.Id);
+                if (HasPendingBreak(state, pairKey))
+                {
+                    // 7.6: breaking station pair stays pending until runtime dematerializes both sides.
+                    nearPairs.Add(pairKey);
+                    continue;
+                }
+                bool inZone = PairInZone(ctx, station.Position, fleet.Position);
+                if (!inZone)
+                {
+                    // 7.6: an existing pending station pair survives its grace window; a new one is
+                    // never opened outside the 35 km zone (the materialized station will dematerialize).
+                    if (pending.Contains(pairKey)) nearPairs.Add(pairKey);
+                    continue;
+                }
                 if (tick < fleet.NextBattleTick)
                 {
                     continue; // 7.5.1: station pairs respect the fleet real-battle cooldown
@@ -806,7 +866,6 @@ public static class StrategySim
                 {
                     continue;
                 }
-                string pairKey = PairKeyFor(StrategyRecordKind.Station, station.Id, StrategyRecordKind.Fleet, fleet.Id);
                 nearPairs.Add(pairKey);
                 if (pending.Add(pairKey))
                 {
@@ -857,9 +916,10 @@ public static class StrategySim
         // H2-m3: once both sides of a pending pair are pinned (real ships fighting), the pair is
         // held while the live ships are still within PinnedPendingKeepMeters, even outside the 8 km
         // contact radius (the pair is closed by ResolveRealBattle, ship loss or drifting >30 km).
+        Dictionary<string, UnitRef>? unitByKey = null;
         if (pending.Count > 0)
         {
-            var unitByKey = new Dictionary<string, UnitRef>(StringComparer.Ordinal);
+            unitByKey = new Dictionary<string, UnitRef>(StringComparer.Ordinal);
             for (int i = 0; i < units.Count; i++)
             {
                 unitByKey[KeyText(units[i].Kind, units[i].Id)] = units[i];
@@ -899,6 +959,12 @@ public static class StrategySim
                 {
                     continue;
                 }
+                // Bugfix (iceman-11 major): a station pair respects the fleet's battle cooldown even
+                // while held by the pinned keep-block (creation/capture already check it). A 7.6
+                // breaking station pair never reaches this block: the station contact branch keeps it
+                // in nearPairs unconditionally while it is in PendingBreaks.
+                if (ua.IsStation && ub.IsFleet && ub.Fleet != null && tick < ub.Fleet.NextBattleTick) continue;
+                if (ub.IsStation && ua.IsFleet && ua.Fleet != null && tick < ua.Fleet.NextBattleTick) continue;
                 if (!WarSystem.IsHostile(state, ua.Faction, ub.Faction)
                     || ua.Position.DistanceSquaredTo(ub.Position) > keepSq)
                 {
@@ -928,7 +994,70 @@ public static class StrategySim
         // Pending pairs survive while the two records remain in contact range (or pinned within
         // PinnedPendingKeepMeters); separated or empty records drop out of PendingPairs.
         pending.IntersectWith(nearPairs);
+        PrunePendingMeta(state);
+        // 7.6: grace window and zone break for surviving pending pairs (deterministic pair order).
+        if (pending.Count > 0 && unitByKey != null)
+        {
+            var sortedPairs = new List<string>(pending);
+            sortedPairs.Sort(StringComparer.Ordinal);
+            for (int i = 0; i < sortedPairs.Count; i++)
+            {
+                string pair = sortedPairs[i];
+                if (HasPendingBreak(state, pair))
+                {
+                    continue; // already breaking: waits for runtime force-dematerialization
+                }
+                if (!TryParsePairKey(pair, out StrategyRecordKind kindA, out int idA, out StrategyRecordKind kindB, out int idB))
+                {
+                    continue;
+                }
+                if (!unitByKey.TryGetValue(KeyText(kindA, idA), out UnitRef? ua)
+                    || !unitByKey.TryGetValue(KeyText(kindB, idB), out UnitRef? ub))
+                {
+                    continue;
+                }
+                if (PairInZone(ctx, ua.Position, ub.Position))
+                {
+                    SetPendingGrace(state, pair, 0);
+                    continue;
+                }
+                int ticks = GetPendingGrace(state, pair) + 1;
+                if (ticks >= StrategyConstants.PendingBreakGraceTicks)
+                {
+                    // 7.6: grace exceeded - mark the pair breaking and set the single transition
+                    // cooldown (RealBattleCooldownTicks) on both fleet/convoy sides. The pair stays in
+                    // PendingPairs until runtime dematerializes both sides (IsPinned false).
+                    AddPendingBreak(state, pair);
+                    long transitionCooldown = tick + StrategyConstants.RealBattleCooldownTicks;
+                    if (ua.IsFleet) ua.Fleet!.NextBattleTick = transitionCooldown;
+                    else if (!ua.IsStation) ua.Convoy!.NextBattleTick = transitionCooldown;
+                    if (ub.IsFleet) ub.Fleet!.NextBattleTick = transitionCooldown;
+                    else if (!ub.IsStation) ub.Convoy!.NextBattleTick = transitionCooldown;
+                }
+                else
+                {
+                    SetPendingGrace(state, pair, ticks);
+                }
+            }
+        }
         state.PendingPairs = pending.OrderBy(p => p, StringComparer.Ordinal).ToList();
+        // 7.6: breaking pairs that left PendingPairs this tick (dematerialized earlier in the tick or
+        // separated/vanished while breaking) are reported to the runtime for a silent battle close.
+        if (breakingAtStart != null)
+        {
+            var finalPending = new HashSet<string>(state.PendingPairs, StringComparer.Ordinal);
+            for (int i = 0; i < breakingAtStart.Count; i++)
+            {
+                string pair = breakingAtStart[i] ?? "";
+                if (pair.Length == 0 || finalPending.Contains(pair)) continue;
+                if (!ctx.BrokenPendingScratch.Contains(pair)) ctx.BrokenPendingScratch.Add(pair);
+            }
+        }
+        if (ctx.BrokenPendingScratch.Count > 1)
+        {
+            ctx.BrokenPendingScratch.Sort(StringComparer.Ordinal);
+        }
+        PrunePendingMeta(state);
     }
 
     private static List<ShipRecord> ShipsOf(UnitRef unit)
@@ -951,6 +1080,29 @@ public static class StrategySim
         string fleetKey = StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id);
         string stationKey = StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id);
         return FleetCommandRules.HasOtherPendingPair(pending, fleetKey, stationKey);
+    }
+
+    /// <summary>Bugfix (iceman-11 major): true when the fleet key is a side of a pending pair other
+    /// than <paramref name="pairKey"/> whose other side is a station (materialized real siege).</summary>
+    private static bool UnitLockedByOtherStationPair(HashSet<string> pending, string pairKey, string unitKey)
+    {
+        foreach (string pair in pending)
+        {
+            if (pair == null || pair == pairKey) continue;
+            int colon = pair.IndexOf(':');
+            if (colon <= 1 || colon >= pair.Length - 1) continue;
+            string left = pair.Substring(0, colon);
+            string right = pair.Substring(colon + 1);
+            if (left == unitKey)
+            {
+                if (right.Length > 0 && right[0] == 'S') return true;
+            }
+            else if (right == unitKey)
+            {
+                if (left.Length > 0 && left[0] == 'S') return true;
+            }
+        }
+        return false;
     }
 
     private static bool StationPairAttacking(StationRecord station, UnitRef other)
@@ -1599,6 +1751,9 @@ public static class StrategySim
         else if (!b.IsStation) b.Convoy!.NextBattleTick = nextBattle;
         state.PendingPairs.RemoveAll(p => string.Equals(p, pairKey, StringComparison.Ordinal));
         state.PendingPairs.Sort(StringComparer.Ordinal);
+        // 7.6: a resolved battle is never a zone break: drop any grace/break bookkeeping for the pair.
+        state.PendingGrace?.RemoveAll(g => g == null || string.Equals(g.Pair, pairKey, StringComparison.Ordinal));
+        state.PendingBreaks?.Remove(pairKey);
 
         int loserFaction = winnerFaction == sideA ? sideB : sideA;
         WorldVector2 mid = new WorldVector2((a.Position.X + b.Position.X) * 0.5f, (a.Position.Y + b.Position.Y) * 0.5f);
@@ -1908,7 +2063,7 @@ public static class StrategySim
 
     private static void RemovePendingForUnit(StrategyState state, string unitKey)
     {
-        if (state.PendingPairs.Count == 0) return;
+        if (state.PendingPairs == null || state.PendingPairs.Count == 0) return;
         for (int i = state.PendingPairs.Count - 1; i >= 0; i--)
         {
             string pair = state.PendingPairs[i];
@@ -1919,6 +2074,160 @@ public static class StrategySim
             {
                 state.PendingPairs.RemoveAt(i);
             }
+        }
+        PrunePendingMeta(state);
+    }
+
+    /// <summary>7.6: true when the unit is a side of a pending pair marked in PendingBreaks
+    /// (grace exceeded; runtime/StationLod must force-dematerialize it bypassing IsPendingPair).</summary>
+    public static bool IsUnitInPendingBreak(StrategyState state, string? unitKey)
+    {
+        if (state?.PendingBreaks == null || string.IsNullOrEmpty(unitKey)) return false;
+        for (int i = 0; i < state.PendingBreaks.Count; i++)
+        {
+            string pair = state.PendingBreaks[i] ?? "";
+            int colon = pair.IndexOf(':');
+            if (colon <= 1 || colon >= pair.Length - 1) continue;
+            if (string.Equals(pair.Substring(0, colon), unitKey, StringComparison.Ordinal)
+                || string.Equals(pair.Substring(colon + 1), unitKey, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>7.6: a pair is in the materialization zone while some anchor is within DematerializeRadius
+    /// (35 km) of either side; an empty anchor list means no anchor data (rule disabled, 7.5 behaviour).</summary>
+    private static bool PairInZone(StrategyTickContext ctx, WorldVector2 a, WorldVector2 b)
+    {
+        if (ctx.PlayerAnchors.Count == 0) return true;
+        float radius = ctx.DematerializeRadius;
+        if (!float.IsFinite(radius) || radius <= 0f) radius = StrategyConstants.DematerializeRadiusMeters;
+        float radiusSq = radius * radius;
+        for (int i = 0; i < ctx.PlayerAnchors.Count; i++)
+        {
+            WorldVector2 anchor = ctx.PlayerAnchors[i];
+            if (anchor.DistanceSquaredTo(a) <= radiusSq || anchor.DistanceSquaredTo(b) <= radiusSq)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int GetPendingGrace(StrategyState state, string pair)
+    {
+        if (state.PendingGrace == null) return 0;
+        for (int i = 0; i < state.PendingGrace.Count; i++)
+        {
+            PendingGraceEntry? entry = state.PendingGrace[i];
+            if (entry != null && string.Equals(entry.Pair, pair, StringComparison.Ordinal))
+            {
+                return entry.Ticks;
+            }
+        }
+        return 0;
+    }
+
+    private static void SetPendingGrace(StrategyState state, string pair, int ticks)
+    {
+        state.PendingGrace ??= new List<PendingGraceEntry>();
+        int index = -1;
+        for (int i = 0; i < state.PendingGrace.Count; i++)
+        {
+            if (state.PendingGrace[i] != null && string.Equals(state.PendingGrace[i].Pair, pair, StringComparison.Ordinal))
+            {
+                index = i;
+                break;
+            }
+        }
+        if (ticks <= 0)
+        {
+            if (index >= 0) state.PendingGrace.RemoveAt(index);
+            return;
+        }
+        if (index >= 0)
+        {
+            state.PendingGrace[index].Ticks = ticks;
+            return;
+        }
+        var entry = new PendingGraceEntry { Pair = pair, Ticks = ticks };
+        int insert = state.PendingGrace.Count;
+        for (int i = 0; i < state.PendingGrace.Count; i++)
+        {
+            PendingGraceEntry? existing = state.PendingGrace[i];
+            if (existing == null || string.CompareOrdinal(existing.Pair, pair) > 0)
+            {
+                insert = i;
+                break;
+            }
+        }
+        state.PendingGrace.Insert(insert, entry);
+    }
+
+    private static bool HasPendingBreak(StrategyState state, string pair)
+    {
+        return state.PendingBreaks != null && state.PendingBreaks.Contains(pair);
+    }
+
+    /// <summary>7.6: closes breaking pairs whose sides are no longer pinned (runtime dematerialized both)
+    /// or whose units vanished, regardless of anchor positions; records them in BrokenPendingScratch.</summary>
+    private static void CloseCompletedBreaks(StrategyState state, StrategyTickContext ctx)
+    {
+        if (state.PendingBreaks == null || state.PendingBreaks.Count == 0) return;
+        for (int i = state.PendingBreaks.Count - 1; i >= 0; i--)
+        {
+            string pair = state.PendingBreaks[i] ?? "";
+            if (string.IsNullOrEmpty(pair) || !state.PendingPairs.Contains(pair)
+                || !TryParsePairKey(pair, out StrategyRecordKind kindA, out int idA, out StrategyRecordKind kindB, out int idB))
+            {
+                state.PendingBreaks.RemoveAt(i);
+                continue;
+            }
+            bool anyPinned = false;
+            if (TryGetUnit(state, kindA, idA, out UnitRef? ua) && ua != null) anyPinned |= IsPinnedUnit(ua);
+            if (TryGetUnit(state, kindB, idB, out UnitRef? ub) && ub != null) anyPinned |= IsPinnedUnit(ub);
+            if (anyPinned)
+            {
+                continue; // runtime force-dematerialization is still in progress
+            }
+            state.PendingBreaks.RemoveAt(i);
+            state.PendingPairs.Remove(pair);
+            ctx.BrokenPendingScratch.Add(pair);
+        }
+    }
+
+    private static void AddPendingBreak(StrategyState state, string pair)
+    {
+        state.PendingBreaks ??= new List<string>();
+        if (!state.PendingBreaks.Contains(pair))
+        {
+            int insert = state.PendingBreaks.Count;
+            for (int i = 0; i < state.PendingBreaks.Count; i++)
+            {
+                if (string.CompareOrdinal(state.PendingBreaks[i], pair) > 0)
+                {
+                    insert = i;
+                    break;
+                }
+            }
+            state.PendingBreaks.Insert(insert, pair);
+        }
+        SetPendingGrace(state, pair, 0);
+    }
+
+    /// <summary>7.6: removes grace/break entries whose pair is no longer in PendingPairs.</summary>
+    private static void PrunePendingMeta(StrategyState state)
+    {
+        List<string> pending = state.PendingPairs;
+        if (state.PendingGrace != null && state.PendingGrace.Count > 0)
+        {
+            state.PendingGrace.RemoveAll(g => g == null || !pending.Contains(g.Pair ?? ""));
+        }
+        if (state.PendingBreaks != null && state.PendingBreaks.Count > 0)
+        {
+            state.PendingBreaks.RemoveAll(p => string.IsNullOrEmpty(p) || !pending.Contains(p));
         }
     }
 

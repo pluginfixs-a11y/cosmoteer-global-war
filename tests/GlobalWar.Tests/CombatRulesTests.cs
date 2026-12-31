@@ -31,7 +31,7 @@ public class CombatRulesTests
     {
         Assert.Equal(0f, CombatRules.SunHeatScale(float.NaN));
         Assert.Equal(0f, CombatRules.SunHeatScale(float.PositiveInfinity));
-        Assert.Equal(1f, CombatRules.SunHeatScale(float.NegativeInfinity));
+        Assert.Equal(0f, CombatRules.SunHeatScale(float.NegativeInfinity)); // iceman-06: -Inf is not heat
     }
 
     [Theory]
@@ -104,7 +104,7 @@ public class CombatRulesTests
     {
         // NaN -> maximum decay (same safe floor as LerpFullToOnePercent(NaN)).
         Assert.Equal(1f, CombatRules.BeamRangeT(float.NaN));
-        Assert.Equal(0f, CombatRules.BeamRangeT(float.NegativeInfinity));
+        Assert.Equal(1f, CombatRules.BeamRangeT(float.NegativeInfinity)); // iceman-06: -Inf is minimum effect, not 100%
         Assert.Equal(1f, CombatRules.BeamRangeT(float.PositiveInfinity));
     }
 

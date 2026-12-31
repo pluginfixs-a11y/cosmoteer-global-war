@@ -250,8 +250,8 @@ public class StationLodTests
 
         string json = GlobalWarStateCodec.Serialize(save);
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(json, out _);
-        Assert.Equal(4, GlobalWarStateCodec.CurrentSchemaVersion);
-        Assert.Equal(4, loaded.SchemaVersion);
+        Assert.Equal(5, GlobalWarStateCodec.CurrentSchemaVersion);
+        Assert.Equal(5, loaded.SchemaVersion);
         StationRecord loadedStation = loaded.Strategy!.Stations[0];
         Assert.Equal(0.43f, loadedStation.Health);
         Assert.Equal(2.5f, loadedStation.Defense);
@@ -261,7 +261,7 @@ public class StationLodTests
         Assert.Equal(123, loadedOther.DestroyedAtTick);
         Assert.Equal(StrategyFactions.Pirates, loadedOther.FactionId);
 
-        // Schema stays v4: IsMaterialized is not serialized.
+        // Schema v5 (7.6): IsMaterialized is still not serialized.
         Assert.DoesNotContain("isMaterialized", json, StringComparison.OrdinalIgnoreCase);
     }
 

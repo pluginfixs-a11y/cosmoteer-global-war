@@ -1,0 +1,29 @@
+# Bughunt 7.6-prewave (ядро тика) — iceman-11 (core-strategysim)
+
+База: `b696ce8` (7.5.1). Область: `StrategySim.cs`, `AutoBattle.cs`, `RealBattleTracker.cs`, `FleetCommandRules.cs`, `StrategyRuntimeRules.cs`, `StrategyLifecycleRules.cs`. Факты — из `git show b696ce8:<path>`. Сверено с `docs/Tech_Sim.md`, `docs/Tech_War.md`, `specs/019-stage7/bughunt-7.5/audit.md` и `reports/INDEX.md` (дубли 01-1/01-2/01-3/01-4/01-5/07-4/12-1/12-2 не повторяю).
+
+Проверено чтением: все 6 файлов целиком (StrategySim.cs 1878 строк, AutoBattle.cs 169, RealBattleTracker.cs 264, FleetCommandRules.cs 195, StrategyRuntimeRules.cs 139, StrategyLifecycleRules.cs 89), Tech_Sim.md/Tech_War.md (секции 7.4/7.5/7.5.1), аудит/INDEX 7.5. Команды: `git show --name-only b696ce8 -- ...`, `git diff --name-only -- ...` (пусто по области), `git log -1 b696ce8`.
+
+## Находки
+
+[major] [src/GlobalWar.Core/Strategy/StrategySim.cs:763] — абстрактный автобой в `TickContacts` не проверяет, что сторона уже в другом pending-паре (например F:S с материализованной станцией) → сценарий: материализованная станция рядом с игроком, не-pinned флот атакует её (F:S пара есть/должна быть), тот же флот контактирует с не-pinned врагом вне радиуса материализации (`anyPinned=false`, `nearPlayer=false`): grid-ветка уходит в автобой (763-764), `AutoBattle.Resolve` наносит урон/снимает корабли и ставит `NextBattleTick = tick + 1800` (820-848); затем station-loop видит cooldown (795) и не создаёт F:S пару, а если пара уже была — keep-block её сохранит (bug ниже) и `TickStationSieges` заблокирует захват по cooldown (1049). Итог: лишний автобой + 30 мин кулдаун, осада материализованной станции сорвана. → минимальный фикс: перед 763-764 пропускать автобой, если любая сторона в другом pending-паре (`FleetCommandRules.HasOtherPendingPair(pending, KeyText(a.Kind,a.Id), pairKey)` или `KeyText(b.Kind,b.Id)`), при этом не трогать fallback дематериализованной пары (пара сама = pairKey). → риск фикса: нужно не сломать дематериализованный fallback (когда сама пара pending, но обе стороны не pinned/не near player) и не оставить «залипший» контакт без резолва. → проверка: код (grid-ветка 725-766 не вызывает `IsUnitInPendingPair/HasOtherPendingPair`; station-loop 801/1044 уже использует такой guard) | гипотеза по runtime-частоте (нужен тест: не-pinned флот в F:S pending + абстрактный контакт с третьим юнитом).
+
+[major] [src/GlobalWar.Core/Strategy/StrategySim.cs:883] — keep-block pending-пар не проверяет cooldown флота для station-пары (неполный фикс 01-2: создание 795 и захват 1049 проверяют, удержание — нет) → сценарий: F:S пара уже в `PendingPairs`, обе стороны pinned/материализованы, `fleet.NextBattleTick > tick` (кулдаун выставлен внешним автобоем/резолвом другого контакта); station-loop пропускает из-за cooldown (795) и не кладёт в `nearPairs`, но keep-block (883-927) не проверяет cooldown и добавляет пару в `nearPairs` (925), поэтому пара остаётся в `PendingPairs`, `RealBattleTracker` продолжает считать бой активным. → минимальный фикс: в keep-block при station-паре (`ua.IsStation`/`ub.IsStation`) дополнительно требовать `!StationPairAttacking`-совместимый cooldown (т.е. если атакующий флот на кулдауне — не держать) или явную проверку `tick < fleet.NextBattleTick`. → риск фикса: преждевременное снятие пары во время легитимного cooldown после real-battle (но после `ResolveRealBattle` пара уже удаляется в 1600 — окно в основном искусственное/сохранённое состояние). → проверка: код (883-927 нет проверки cooldown; 795/1049 есть) | гипотеза (нужен тест с вручную выставленным cooldown + существующей F:S парой).
+
+[minor] [src/GlobalWar.Core/Strategy/StrategySim.cs:772] — station-loop в `TickContacts` итерирует `state.Stations` в порядке списка, а при создании новой pending-пары пишет событие с инкрементом `LastEventId` (811-816) → сценарий: в один тик две материализованные станции одновременно входят в pending с разными флотами при нестабильном порядке `state.Stations` (после загрузки/мутаций списка) — порядок `BattlePendingReal`/ID событий различается между прогонами. → минимальный фикс: отсортировать станции по `Id` в локальный scratch/список перед station-loop (как сделано в `TickStations` 193-196 и в fleet-списках). → риск фикса: низкий, один проход сортировки по малому списку (до 16 materialized, но сортировать можно все/живые). → проверка: код (772-818 без сортировки; 193-196/251-254 есть сортировка) | гипотеза детерминизма.
+
+[quickwin] [src/GlobalWar.Core/Strategy/StrategySim.cs:883] — keep-block итерирует `HashSet<string> pending` (`foreach`, порядок перечисления не задан в .NET), но результат потом сортируется (930-931) и побочных эффектов нет → риск нулевой сейчас; оставить как есть, но не добавлять side effects в цикл. → проверка: код (883-931).
+
+## Примечания
+
+- Blocker не найден.
+- `AutoBattle.cs`: NaN/finite guards на здоровье/силе есть (50-56, 77-78, 116-126) — ок.
+- `RealBattleTracker.cs`: sibling-capture закрывается тихо один раз (129-133), `captured` только при смене владельца на фракцию другой стороны пары (122-147) — соответствует фиксу 01-3/12-1/12-2.
+- `StrategyRuntimeRules.cs`/`StrategyLifecycleRules.cs`: чистые функции, NaN/границы учтены; замечаний по тик-логике нет.
+- Непроверено: runtime-путь материализации (вне scope) и частота bug #1 в 50ч harness (нужен целевой тест).
+
+## Проверка reviewer (iceman-contributor-free, ses_d36378bfbffe6nJGR3jT25cBRl)
+
+- Подтвердил #1-#4 по b696ce8.
+- Неточность: в #1 точнее 838/842-843/847-848 (не «842-848»).
+- Упущено (тот же класс): grid nearPlayer-ветка 753-762 тоже без `HasOtherPendingPair` — pinned/near-player флот уже в F:S pending может получить второй pending-парный бой с pinned/near-player врагом; grid выполняется до station-loop (772), поэтому может блокировать создание station-пары через guard 801. Проверка: код | гипотеза (нужен тест).

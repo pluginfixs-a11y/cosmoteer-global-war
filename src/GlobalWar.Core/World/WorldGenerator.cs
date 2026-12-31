@@ -1015,7 +1015,11 @@ public static class WorldGenerator
             if (t.Id <= 0) errors.Add("tunnel pair has non-positive id " + t.Id);
             if (!tunnelIds.Add(t.Id)) errors.Add("duplicate tunnel pair id " + t.Id);
             if (t.AId == t.BId) errors.Add("tunnel pair " + t.Id + " has equal endpoints");
-            if (!tunnelEnds.Add(t.AId) || !tunnelEnds.Add(t.BId)) errors.Add("tunnel pair " + t.Id + " reuses an endpoint");
+            // Bugfix (iceman-13 major): evaluate BOTH Add calls before the check; short-circuit left
+            // BId unmarked when AId was already used, hiding later reuse of BId.
+            bool duplicateA = !tunnelEnds.Add(t.AId);
+            bool duplicateB = !tunnelEnds.Add(t.BId);
+            if (duplicateA || duplicateB) errors.Add("tunnel pair " + t.Id + " reuses an endpoint");
             StrategicPoint? a = model.StrategicPoints.FirstOrDefault(p => p.Id == t.AId);
             StrategicPoint? b = model.StrategicPoints.FirstOrDefault(p => p.Id == t.BId);
             if (a == null) errors.Add("tunnel pair " + t.Id + " endpoint A missing: " + t.AId);

@@ -1,0 +1,23 @@
+# Bughunt 7.6-prewave: combat / heat / damage (iceman-06)
+
+- Scope: `CombatPatches.cs`, `CombatRuntime.cs`, `DamageAttribution.cs`, `Core/Combat/CombatRules.cs`, `Core/Combat/SunHeatRays.cs`, `mod/mod.rules` (heat/range/damage), `docs/Tech_Combat.md` cross-check. Base facts from `b696ce8` (`git show b696ce8:<path>`).
+- Out of scope: Boost/7.6 features/coop. Audit 7.5 (`specs/019-stage7/bughunt-7.5/audit.md`, `reports/INDEX.md`) reviewed - no duplicate.
+- Checked: patch targets/priorities (340/330/320, 12 targets), GW-mode gates, sun kill/raycast/crew radii, deterministic ray seed, bullet falloff whitelist+origin, shield pooled damage path, beam range/ramp remap, mod.rules overrides (no missile/mine/utility/mining/tractor/manipulator), DamageAttribution wiring (`BoostPatches.Part.OnHealthChanged` prefix -> `Record`, `StrategyRuntime` reads `WasLastDamagedBy`).
+- No blocker found. Not run: in-game repro, tests/build (read-only bughunt).
+
+1. [major] [src/CosmoteerGlobalWar/CombatPatches.cs:128-149,163-215,245-279,105-114] — ship damaged/destroyed by 750m instant-kill loop is still raycast in the 30km heat loop in the same tick (no `null`/`ExistsInSim` guard) → `DetTransformPointFromWorld`/`RayCastFirst`/`DetWorldCenter` on destroyed ship can throw; `SunFixedUpdatePrefix` catch returns `false` in GW, disabling sun heat for all ships for that tick. Scenario: ship inside 750m is in both kill list and heat `shipList`; kill drops parts to 0, heat-ray loop (165-215) processes same ship. → Minimal fix: skip when `ship == null || !ship.ExistsInSim(sim)` before ray loop (same style as cleanup 434-455). → Risk: low. → Проверка: код; reviewer подтвердил; throw на destroyed ship — гипотеза.
+
+2. [major] [src/CosmoteerGlobalWar/CombatPatches.cs:191-213,105-114] — non-finite ship geometry is not guarded in heat-ray loop (`shipRadius`/`shipCenter`/`distToCenter`/`rayEnd`) → NaN/Inf can propagate into `Arc.FromCircleTangents`/`Mathx.Min`/`RayCastFirst`; prefix catch fail-closes GW sun heat for the whole tick. Scenario: one ship with NaN `DetWorldCenter`/bounding radius in 30km query. → Minimal fix: guard finite `shipCenter`/`shipRadius`/`distToCenter` and skip bad ship. → Risk: low. → Проверка: код (reviewer подтвердил), runtime impact — гипотеза.
+
+3. [minor] [src/GlobalWar.Core/Combat/CombatRules.cs:56-74] — `BeamRangeT` / `LerpFullToOnePercent` guard `NaN` only, not `±Infinity` → `-Infinity` falls through to full effect (`t <= 0` -> 0 in BeamRangeT => 100% range factor; LerpFullToOnePercent returns 1.0), fail-open damage/ramp. Scenario: corrupted `rawRangeT`/`rampUpT` = `-Infinity` gives 100% instead of minimum. → Minimal fix: replace `float.IsNaN(x)` with `!float.IsFinite(x)` in both methods (return min-effect value). → Risk: very low. → Проверка: код.
+
+4. [minor] [src/GlobalWar.Core/Combat/CombatRules.cs:31-49] — `SunHeatScale` guards `NaN` but not `-Infinity` → `-Infinity` returns 1.0 (max heat); `+Infinity` returns 0. Scenario: corrupted distance yields max sun heat. → Minimal fix: `if (!float.IsFinite(distanceMeters)) return 0f;` (fail-safe). → Risk: very low. → Проверка: код (reviewer подтвердил).
+
+5. [minor] [src/CosmoteerGlobalWar/CombatPatches.cs:615-630] — `ClampCoveragePostfix` applies `* WeaponRangeMultiplier` to coverage of all weapons globally (no whitelist, no GW gate), including missiles/mines/utility → conflicts with 7.2 “ракеты/торпеды/мины оставить как в ванили; утилитарные лучи не трогать”. Docs note deferred (`docs/Tech_Combat.md:143`). → Minimal fix: whitelist/gate by weapon/bullet kind. → Risk: medium (ID mapping). → Проверка: код+docs (reviewer подтвердил, known/deferred).
+
+6. [minor] [src/CosmoteerGlobalWar/CombatPatches.cs:252-258,105-114] — crew-kill loop has no per-ship try/catch/`ExistsInSim` guard; any throw (unexpected crew/soul state) is caught by `SunFixedUpdatePrefix` and fail-closes GW sun heat for that tick. Scenario: one bad crew object in 1875m circle. → Minimal fix: per-crew try/catch or guard. → Risk: low. → Проверка: код (найдено reviewer).
+
+7. [quickwin] [src/CosmoteerGlobalWar/CombatRuntime.cs:88-101] — fallback origin path (`Origins` miss) sets origin=current, distance 0, so first observed frame returns falloff 1.0 (over-damage), then distance understates true travel. Save-load reset noted in docs (`docs/Tech_Combat.md:147`). → Minimal fix: persist origin (non-trivial) / accept documented. → Risk: n/a (defer). → Проверка: код+docs (reviewer подтвердил).
+
+Summary: 0 blocker, 2 major, 4 minor, 1 quickwin. Main risk: GW sun-heat fail-closed on destroyed/NaN ship or bad crew during same tick. Reviewer (`opencode-go/iceman-contributor-free`) confirmed all 6 original points; line refs corrected; finding #6 added from reviewer.
+

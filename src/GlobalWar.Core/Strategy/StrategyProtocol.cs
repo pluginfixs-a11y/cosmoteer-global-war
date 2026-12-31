@@ -172,7 +172,8 @@ public static class StrategyAuthority
             {
                 return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "negative op id" };
             }
-            if (string.IsNullOrEmpty(op.Json) && op.Op != StrategyDeltaOpKind.Remove)
+            // Bugfix (iceman-04): whitespace-only payloads are not valid JSON either.
+            if (string.IsNullOrWhiteSpace(op.Json) && op.Op != StrategyDeltaOpKind.Remove)
             {
                 return new StrategyReject { Seq = delta.Seq, Reason = StrategyRejectReason.InvalidPayload, Detail = "empty op json" };
             }

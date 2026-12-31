@@ -324,11 +324,9 @@ internal static class BoostManager
             if (!double.IsNaN(state.LastNow) && now < state.LastNow)
             {
                 // Logical time rewound (rollback/load onto an existing ship): never feed a negative
-                // elapsed into phase transitions/Recovery; reset to Idle and restore the turn cap.
-                if (state.Timers.ForceIdle(now))
-                {
-                    SyncPhase(ship, state, now);
-                }
+                // elapsed into phase transitions/Recovery; cancel to Idle with shield snapshot restore
+                // and AiStarted reset (bugfix iceman-07 minor: ForceIdle alone zeroed shields).
+                ForceCancelToIdle(ship, state, now, "BOOST rewind cancel", "time-rewind");
             }
             state.LastNow = now;
 
@@ -336,6 +334,13 @@ internal static class BoostManager
             if (state.Timers.Phase != state.LastPhase)
             {
                 SyncPhase(ship, state, now);
+            }
+            // Bugfix (iceman-07 major): if the ship became ineligible during Charging/Active (lost its
+            // last engine/reactor), HandleToggle rejects and nothing else exited the boost, leaving
+            // weapons/shields disabled forever. Cancel to Idle and restore shields/AI flag.
+            if ((state.Timers.Phase == BoostPhase.Charging || state.Timers.Phase == BoostPhase.Active) && !IsEligible(ship))
+            {
+                ForceCancelToIdle(ship, state, now, "BOOST forced cancel", "ineligible");
             }
             if (state.Timers.Phase == BoostPhase.Active)
             {

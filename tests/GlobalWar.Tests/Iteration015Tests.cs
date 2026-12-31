@@ -497,9 +497,14 @@ public class Iteration015Tests
     [Fact]
     public void Migrate_MissingStep4_ThrowsInvalidData()
     {
+        // 7.6: production steps now contain 4->5; a registry without step 4 must fail explicitly.
         JsonObject root = ToNode(NewMain());
-        var ex = Assert.Throws<InvalidDataException>(() => GlobalWarStateMigrator.Migrate(root, 4, 5, GlobalWarStateMigrations.Steps));
+        var missing4 = new Dictionary<int, Action<JsonObject>>();
+        var ex = Assert.Throws<InvalidDataException>(() => GlobalWarStateMigrator.Migrate(root, 4, 5, missing4));
         Assert.Contains("No state migration", ex.Message);
+        // And the next unregistered version (5->6) is rejected by the production table.
+        var exNext = Assert.Throws<InvalidDataException>(() => GlobalWarStateMigrator.Migrate(root, 5, 6, GlobalWarStateMigrations.Steps));
+        Assert.Contains("No state migration", exNext.Message);
     }
 
     [Fact]

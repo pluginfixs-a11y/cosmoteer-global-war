@@ -362,6 +362,9 @@ internal sealed class RadarRuntime
                 _observer.HasBestShip = false;
                 _lastBestKey = "";
                 SelectedContactKey = null;
+                // Bugfix (iceman-08 minor): never leave SP lock log state across the MP transition.
+                _lockStates.Clear();
+                _lockSeen.Clear();
                 BestShip = null;
                 BestShipName = "";
                 ModEntry.Log("RADAR disabled reason=multiplayer");
@@ -522,6 +525,17 @@ internal sealed class RadarRuntime
         _coverage.Clear();
         // 017 (R14): drop sweep/time continuity of the observer after a live tuning swap.
         _observer.ResetStepState();
+        // Bugfix (iceman-08 minor): drop lock log state and the visible picture too so the next tick
+        // cannot suppress transitions as "already seen" or keep contacts built from the old tuning.
+        _lockStates.Clear();
+        _lockSeen.Clear();
+        _contactLog.Clear();
+        _rwrLog.Clear();
+        _observer.Contacts.Clear();
+        _observer.Locks.Clear();
+        _observer.Rwr.Clear();
+        _observer.EnemyTracks.Clear();
+        _observer.Migrations.Clear();
         // T68-fix: _modes was cleared (back to Cone), so force the next Step to refresh BestMode/labels/log;
         // _forceStep makes that happen even while the game is paused (zero-dt step at the end of Update).
         _initLogged = false;
@@ -1082,6 +1096,13 @@ internal sealed class RadarRuntime
             _observer.Rwr.Clear();
             _observer.EnemyTracks.Clear();
             _observer.Migrations.Clear();
+            // Bugfix (iceman-08 major/minor): drop sweep/time continuity and lock log state when the
+            // observer is lost, otherwise the next observer resumes with a stale step dt/last time
+            // and logs a false "released reason=lost".
+            _observer.ResetStepState();
+            _lockStates.Clear();
+            _lockSeen.Clear();
+            SelectedContactKey = null;
             BestShip = null;
             BestShipName = "";
             _enabled = false;

@@ -18,9 +18,9 @@ public static class CombatRules
     /// <summary>Sun burn scale from the sun center: 100% at &lt;= 10 km, 0 at &gt;= 30 km, linear between.</summary>
     public static float SunHeatScale(float distanceMeters)
     {
-        if (float.IsNaN(distanceMeters))
+        if (!float.IsFinite(distanceMeters))
         {
-            return 0f;
+            return 0f; // NaN/Inf: no heat (fail-safe; -Inf must not read as <= 10 km = full heat)
         }
         if (distanceMeters <= SunHeatFullRangeMeters)
         {
@@ -62,9 +62,9 @@ public static class CombatRules
     /// </summary>
     public static float BeamRangeT(float rawRangeT)
     {
-        if (float.IsNaN(rawRangeT))
+        if (!float.IsFinite(rawRangeT))
         {
-            return 1f; // same safe floor as LerpFullToOnePercent(NaN): minimum effect
+            return 1f; // same safe floor as LerpFullToOnePercent(NaN): minimum effect (-Inf must not give 100%)
         }
         float t = (rawRangeT - 0.25f) / 0.75f;
         return t <= 0f ? 0f : t >= 1f ? 1f : t;
@@ -73,9 +73,9 @@ public static class CombatRules
     /// <summary>Lerp([1, 1%], t) used by beam rules Hit/MediaEffectsScaleOverRange and OverRampUp.</summary>
     public static float LerpFullToOnePercent(float t)
     {
-        if (float.IsNaN(t))
+        if (!float.IsFinite(t))
         {
-            return MinRangeDamageFraction;
+            return MinRangeDamageFraction; // NaN/Inf: minimum effect (fail-safe)
         }
         t = t <= 0f ? 0f : t >= 1f ? 1f : t;
         return 1f + (MinRangeDamageFraction - 1f) * t;

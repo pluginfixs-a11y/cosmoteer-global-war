@@ -427,22 +427,35 @@ internal sealed class StationLodRuntime
             var busyIds = new List<int>(2);
             if (_matJob != null) busyIds.Add(_matJob.Id);
             if (_dematJob != null) busyIds.Add(_dematJob.Id);
+            // 7.6: stations of a zone-broken pending pair are force-dematerialized (bypass pending protection).
+            var breakingIds = new List<int>();
+            for (int i = 0; i < strategy.Stations.Count; i++)
+            {
+                StationRecord candidate = strategy.Stations[i];
+                if (candidate != null
+                    && StrategySim.IsUnitInPendingBreak(strategy, StrategyUnitKey.Text(StrategyRecordKind.Station, candidate.Id)))
+                {
+                    breakingIds.Add(candidate.Id);
+                }
+            }
             // 7.5.1: a station in a pending real battle is busy for the planner too; otherwise the
             // planner evicts it while RunPass skips its demat and a new candidate overflows the budget.
             for (int i = 0; i < strategy.Stations.Count; i++)
             {
                 StationRecord pendingStation = strategy.Stations[i];
                 if (pendingStation != null
+                    && !breakingIds.Contains(pendingStation.Id)
                     && FleetCommandRules.IsUnitInPendingPair(strategy, StrategyUnitKey.Text(StrategyRecordKind.Station, pendingStation.Id)))
                 {
                     busyIds.Add(pendingStation.Id);
                 }
             }
-            StationMaterializationPlan plan = StationMaterializationPlanner.Plan(strategy.Stations, anchors, busyIds);
+            StationMaterializationPlan plan = StationMaterializationPlanner.Plan(strategy.Stations, anchors, busyIds, breakingIds: breakingIds);
             for (int i = 0; i < plan.ToDematerialize.Count; i++)
             {
                 StationRecord station = plan.ToDematerialize[i];
-                if (FleetCommandRules.IsUnitInPendingPair(strategy, StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id)))
+                if (!breakingIds.Contains(station.Id)
+                    && FleetCommandRules.IsUnitInPendingPair(strategy, StrategyUnitKey.Text(StrategyRecordKind.Station, station.Id)))
                 {
                     continue; // 7.5: never dematerialize a station while it is in a real pending battle
                 }
@@ -481,14 +494,14 @@ internal sealed class StationLodRuntime
         }
     }
 
-    public void UpdateJobs(GameRoot game, StrategyState strategy, double now)
+    public void UpdateJobs(GameRoot game, StrategyState strategy, double now, IReadOnlyList<WorldVector2>? anchors = null)
     {
         DrainAbandoned();
         if (_matJob == null) return;
-        AdvanceMatJob(game, strategy, _matJob.MaxR, now, blockWait: false);
+        AdvanceMatJob(game, strategy, _matJob.MaxR, now, blockWait: false, anchors);
     }
 
-    public void FlushJobs(GameRoot game, StrategyState strategy)
+    public void FlushJobs(GameRoot game, StrategyState strategy, IReadOnlyList<WorldVector2>? anchors = null)
     {
         DrainAbandoned();
         if (_dematJob != null)
@@ -499,7 +512,9 @@ internal sealed class StationLodRuntime
         if (_matJob != null)
         {
             double now = game.Sim != null ? game.Sim.LogicalTime.Seconds : 0.0;
-            AdvanceMatJob(game, strategy, _matJob.MaxR, now, blockWait: true);
+            // Bugfix (reviewer 7.6 minor): pass anchors so the in-flight station materialization is
+            // cancelled on save/Bind when the anchor already left the 35 km zone.
+            AdvanceMatJob(game, strategy, _matJob.MaxR, now, blockWait: true, anchors);
         }
     }
 
@@ -574,6 +589,17 @@ internal sealed class StationLodRuntime
         DisposeShip(ship);
     }
 
+    private static float NearestAnchorDistance(WorldVector2 position, IReadOnlyList<WorldVector2> anchors)
+    {
+        float best = float.MaxValue;
+        for (int i = 0; i < anchors.Count; i++)
+        {
+            float distance = position.DistanceTo(anchors[i]);
+            if (distance < best) best = distance;
+        }
+        return best;
+    }
+
     private bool StartMaterialize(GameRoot game, StrategyState strategy, int stationId, float maxR, double now)
     {
         if (_matJob != null)
@@ -634,7 +660,7 @@ internal sealed class StationLodRuntime
         return true;
     }
 
-    private void AdvanceMatJob(GameRoot game, StrategyState strategy, float maxR, double now, bool blockWait)
+    private void AdvanceMatJob(GameRoot game, StrategyState strategy, float maxR, double now, bool blockWait, IReadOnlyList<WorldVector2>? anchors = null)
     {
         StationMatJob? job = _matJob;
         if (job == null) return;
@@ -687,6 +713,19 @@ internal sealed class StationLodRuntime
                 DisposeShip(ship);
                 _matJob = null;
                 HandleMaterializeFailure(job.Id, StrategyLifecycleRules.RecordMissingReason, now);
+                return;
+            }
+            // 7.6: cancel an in-flight station materialization when its pending pair broke by zone
+            // (PendingBreaks) or every anchor left the 35 km station exit zone: never commit a
+            // station the player already left / that must be force-dematerialized.
+            bool breaking = StrategySim.IsUnitInPendingBreak(strategy, StrategyUnitKey.Text(StrategyRecordKind.Station, job.Id));
+            bool outOfZone = anchors != null && anchors.Count > 0 && NearestAnchorDistance(live.Position, anchors) > StrategyConstants.StationDematerializeRadiusMeters;
+            if (breaking || outOfZone)
+            {
+                DisposeShip(ship);
+                _matJob = null;
+                ModEntry.LogOnce("STRAT station materialize cancel record=S" + job.Id.ToString(CultureInfo.InvariantCulture)
+                    + " reason=" + (breaking ? "pending-break" : "out-of-zone"));
                 return;
             }
             try
@@ -751,7 +790,15 @@ internal sealed class StationLodRuntime
         if (!_bindings.ContainsKey(stationId))
         {
             StationRecord? record = FindStation(strategy, stationId);
-            if (record != null) record.IsMaterialized = false;
+            if (record != null && record.IsMaterialized)
+            {
+                // Bugfix (iceman-03 minor): a stale materialized flag without a live binding is still a
+                // state mutation: notify the owner (LiveRevision/hash) and drop stale failure backoff.
+                record.IsMaterialized = false;
+                _failedMaterializations.Remove(stationId);
+                _failedDematerializations.Remove(stationId);
+                OnRecordMutated?.Invoke();
+            }
             return;
         }
         _dematJob = new StationDematJob { Id = stationId, StartedTs = System.Diagnostics.Stopwatch.GetTimestamp() };
@@ -788,6 +835,7 @@ internal sealed class StationLodRuntime
             record.IsMaterialized = false;
             _failedMaterializations.Remove(stationId);
             _failedDematerializations.Remove(stationId);
+            OnRecordMutated?.Invoke();
             double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - startedTs) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             ModEntry.Log("STRAT station dematerialize record=S" + stationId.ToString(CultureInfo.InvariantCulture)
                 + " hp=" + record.Health.ToString("0.000", CultureInfo.InvariantCulture)
@@ -815,6 +863,8 @@ internal sealed class StationLodRuntime
                 Unbind(stationId, removeShip: false, game.Sim);
                 record.IsMaterialized = false;
                 _failedDematerializations.Remove(stationId);
+                _failedMaterializations.Remove(stationId);
+                OnRecordMutated?.Invoke();
                 ModEntry.LogOnce("STRAT station demat removed record=S" + stationId.ToString(CultureInfo.InvariantCulture) + " " + ex.GetType().Name + ": " + ex.Message);
             }
         }
@@ -868,6 +918,14 @@ internal sealed class StationLodRuntime
         ship.Metadata.PlayerIndex = StrategyFactions.PlayerIndexFor(record.FactionId, StationBlueprintCatalog.IsCivilian(record.Kind));
         StrategyAdapter.SyncStationOwner(ship, record);
         StrategyAdapter.ApplyStationHealth(ship, record.Health);
+        // Bugfix (iceman-03 minor): dispose the replaced AI like AttachFleetAi does; Ship.AI setter
+        // only detaches, so repeated materialize/dematerialize cycles would leak modules.
+        ShipAI? oldAi = ship.AI;
+        if (oldAi != null)
+        {
+            ship.AI = null;
+            try { oldAi.Dispose(); } catch { }
+        }
         ship.AI = new ShipAI(aiRules);
 
         float heatSafeRadius = CombatRules.SunHeatMaxRangeMeters + (float)ship.WorldBoundingRadius + 500f;

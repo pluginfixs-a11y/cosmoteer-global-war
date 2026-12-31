@@ -56,6 +56,12 @@ public static class StrategicAI
                 FleetRecord fleet = state.Fleets[i];
                 if (fleet.FactionId == factionId && fleet.HuntPlayer)
                 {
+                    // Bugfix (iceman-14 minor): keep the strategic order while the fleet is in a
+                    // real pending battle; it is cleaned up when the battle ends.
+                    if (FleetCommandRules.IsUnitInPendingPair(state, StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id)))
+                    {
+                        continue;
+                    }
                     fleet.HuntPlayer = false;
                     fleet.State = FleetState.Patrol;
                     fleet.TargetPosition = null;

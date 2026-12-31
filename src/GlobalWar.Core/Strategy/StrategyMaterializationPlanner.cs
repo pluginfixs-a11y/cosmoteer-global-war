@@ -23,6 +23,8 @@ public sealed class PlannerRecord
     public bool IsCritical { get; set; }
     /// <summary>Unit is part of an active pending real-battle pair: never dematerialized, materialized out-of-radius/over-budget.</summary>
     public bool IsPendingPair { get; set; }
+    /// <summary>7.6: pair exceeded the out-of-zone grace window (PendingBreaks): force-dematerialize pinned records even inside a pending pair; never materialize.</summary>
+    public bool IsBreaking { get; set; }
 }
 
 public sealed class MaterializationPlan
@@ -157,6 +159,13 @@ public static class MaterializationPlanner
             {
                 continue;
             }
+            // 7.6: a zone-broken pending pair is force-dematerialized bypassing IsPendingPair protection.
+            if (r.IsBreaking)
+            {
+                plan.ToDematerialize.Add(r);
+                dematKeys.Add(key);
+                continue;
+            }
             if (r.IsPendingPair)
             {
                 keptPinned.Add(r);
@@ -236,7 +245,8 @@ public static class MaterializationPlanner
         {
             long key = Key(r.Kind, r.Id);
             // Pinned records stay materialized; a record evicted this pass must leave, not rematerialize.
-            if (pinned.Contains(key) || dematKeys.Contains(key) || busy.Contains(key))
+            // 7.6: breaking records are never (re)materialized, even when unpinned.
+            if (pinned.Contains(key) || dematKeys.Contains(key) || busy.Contains(key) || r.IsBreaking)
             {
                 continue;
             }

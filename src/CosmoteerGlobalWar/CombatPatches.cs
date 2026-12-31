@@ -164,53 +164,74 @@ internal static class CombatPatches
         sim.Ships.DetFindIntersectingWith(heatCircle.Inflate(rules.EffectsRadiusFactorShipQueryBuffer), shipList);
         foreach (Ship ship in shipList)
         {
-            HashSet<ID<ShipRules>>? ignoreShipTypes = rules.IgnoreShipTypes;
-            if (ignoreShipTypes != null && ignoreShipTypes.Contains(ship.Rules.ID))
+            // Bugfix (iceman-06 major): a ship destroyed/disposed by the 750 m kill loop above (or
+            // otherwise gone this tick) must not reach raycast/transform calls; a per-ship guarded
+            // body also keeps one bad ship from fail-closing GW sun heat for every other ship.
+            if (ship == null) continue;
+            try
             {
-                continue;
-            }
-            // 7.3 giant ore asteroids inherit IsAsteroid but have their own ID not listed in the sun's
-            // vanilla IgnoreShipTypes: never spend heat raycasts on any asteroid.
-            if (ship.Rules.IsAsteroid)
-            {
-                continue;
-            }
-            PlanetDoodad.ProximityEffects.CustomEffectInfo? fx = null;
-            if (rules.MediaEffects != null)
-            {
-                effects._shipEffects.TryGetValue(ship, out fx);
-                if (fx == null || fx.Node.Parent != ship)
+                if (ship.IsDisposed || !ship.ExistsInSim(sim) || ship.Rules == null) continue;
+                HashSet<ID<ShipRules>>? ignoreShipTypes = rules.IgnoreShipTypes;
+                if (ignoreShipTypes != null && ignoreShipTypes.Contains(ship.Rules.ID))
                 {
-                    fx = new PlanetDoodad.ProximityEffects.CustomEffectInfo(ship, MultiMediaEffectNode.Alloc(rules.MediaEffects, ship, Vector2.Zero, Direction.Zero));
-                    effects._shipEffects.AddOrUpdate(ship, fx);
-                    fx.Node.PlayContinuous();
+                    continue;
                 }
-                fx.Node.Parameters.Intensity = 0f;
-                fx.Points.Clear();
+                // 7.3 giant ore asteroids inherit IsAsteroid but have their own ID not listed in the sun's
+                // vanilla IgnoreShipTypes: never spend heat raycasts on any asteroid.
+                if (ship.Rules.IsAsteroid)
+                {
+                    continue;
+                }
+                PlanetDoodad.ProximityEffects.CustomEffectInfo? fx = null;
+                if (rules.MediaEffects != null)
+                {
+                    effects._shipEffects.TryGetValue(ship, out fx);
+                    if (fx == null || fx.Node.Parent != ship)
+                    {
+                        fx = new PlanetDoodad.ProximityEffects.CustomEffectInfo(ship, MultiMediaEffectNode.Alloc(rules.MediaEffects, ship, Vector2.Zero, Direction.Zero));
+                        effects._shipEffects.AddOrUpdate(ship, fx);
+                        fx.Node.PlayContinuous();
+                    }
+                    fx.Node.Parameters.Intensity = 0f;
+                    fx.Points.Clear();
+                }
+                float shipRadius = ship.WorldBoundingRadius + ArcShield.GetAllOnShip(ship).Max((Func<ArcShield, float?>)((ArcShield s) => s.WorldRadius)).GetValueOrDefault();
+                // Bugfix (iceman-06 major): non-finite geometry must not reach Arc/vector math.
+                if (!float.IsFinite(shipRadius) || shipRadius <= 0f) continue;
+                float diameter = shipRadius * 2f;
+                float raycastF = diameter * rules.RaycastsPerDiameterPerSecond * (float)fixedUpdater.Interval;
+                if (!float.IsFinite(raycastF) || raycastF <= 0f) continue;
+                int raycasts = (int)Mathx.Ceiling(raycastF);
+                for (int i = 0; i < raycasts; i++)
+                {
+                    Vector2 shipCenter = ship.DetWorldCenter;
+                    if (!float.IsFinite(shipCenter.X) || !float.IsFinite(shipCenter.Y)) break;
+                    Circle shipCircle = new Circle(in shipCenter, shipRadius);
+                    Arc arc = Arc.FromCircleTangents(in origin, in shipCircle) ?? Arc.ThreeSixty;
+                    // Deterministic per (fixed tick, ship, ray): never touches the shared Sim.Rand stream.
+                    float rayAngle = SunHeatRays.AngleRadians(
+                        fixedUpdater.FixedUpdateCount,
+                        (uint)ship.UniqueID.GetHashCode(),
+                        i,
+                        arc.NearEdge.ToRadians(),
+                        (float)arc.Width);
+                    if (!float.IsFinite(rayAngle)) break;
+                    Direction direction = new Direction(rayAngle);
+                    float distToCenter = origin.DistanceTo(in shipCenter);
+                    if (!float.IsFinite(distToCenter)) break;
+                    Vector2 rayEnd = origin + Vector2.FromAngle(direction) * Mathx.Min(distToCenter + shipRadius, heatCircle.Radius);
+                    Vector2 rayStart = rayEnd.TranslateToward(in origin, diameter);
+                    if (!float.IsFinite(rayEnd.X) || !float.IsFinite(rayEnd.Y) || !float.IsFinite(rayStart.X) || !float.IsFinite(rayStart.Y)) break;
+                    Vector2 localStart = ship.DetTransformPointFromWorld(rayStart);
+                    Vector2 localEnd = ship.DetTransformPointFromWorld(rayEnd);
+                    if (!float.IsFinite(localStart.X) || !float.IsFinite(localStart.Y) || !float.IsFinite(localEnd.X) || !float.IsFinite(localEnd.Y)) break;
+                    DoSunRaycast(effects, ship, localStart, ref localEnd, Category.Cat2 | Category.Cat9, fx);
+                    DoSunRaycast(effects, ship, localStart, ref localEnd, Category.Cat3, fx);
+                }
             }
-            float shipRadius = ship.WorldBoundingRadius + ArcShield.GetAllOnShip(ship).Max((Func<ArcShield, float?>)((ArcShield s) => s.WorldRadius)).GetValueOrDefault();
-            float diameter = shipRadius * 2f;
-            int raycasts = (int)Mathx.Ceiling(diameter * rules.RaycastsPerDiameterPerSecond * (float)fixedUpdater.Interval);
-            for (int i = 0; i < raycasts; i++)
+            catch (Exception ex)
             {
-                Vector2 shipCenter = ship.DetWorldCenter;
-                Circle shipCircle = new Circle(in shipCenter, shipRadius);
-                Arc arc = Arc.FromCircleTangents(in origin, in shipCircle) ?? Arc.ThreeSixty;
-                // Deterministic per (fixed tick, ship, ray): never touches the shared Sim.Rand stream.
-                float rayAngle = SunHeatRays.AngleRadians(
-                    fixedUpdater.FixedUpdateCount,
-                    (uint)ship.UniqueID.GetHashCode(),
-                    i,
-                    arc.NearEdge.ToRadians(),
-                    (float)arc.Width);
-                Direction direction = new Direction(rayAngle);
-                float distToCenter = origin.DistanceTo(in shipCenter);
-                Vector2 rayEnd = origin + Vector2.FromAngle(direction) * Mathx.Min(distToCenter + shipRadius, heatCircle.Radius);
-                Vector2 rayStart = rayEnd.TranslateToward(in origin, diameter);
-                Vector2 localStart = ship.DetTransformPointFromWorld(rayStart);
-                Vector2 localEnd = ship.DetTransformPointFromWorld(rayEnd);
-                DoSunRaycast(effects, ship, localStart, ref localEnd, Category.Cat2 | Category.Cat9, fx);
-                DoSunRaycast(effects, ship, localStart, ref localEnd, Category.Cat3, fx);
+                ModEntry.LogOnce("7.2 combat sun ship error: " + ex.GetType().Name + ": " + ex.Message);
             }
         }
 
@@ -253,7 +274,15 @@ internal static class CombatPatches
         sim.Crew.DetFindSpaceCrewIntersectingWith(crewCircle, crewList);
         foreach (SpaceCrew crew in crewList)
         {
-            crew.Soul.Kill(DeathCause.Fire);
+            // Bugfix (iceman-06 minor): one bad crew object must not fail-close the whole sun tick.
+            try
+            {
+                if (crew != null && crew.Soul != null) crew.Soul.Kill(DeathCause.Fire);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("7.2 combat sun crew error: " + ex.GetType().Name + ": " + ex.Message);
+            }
         }
     }
 

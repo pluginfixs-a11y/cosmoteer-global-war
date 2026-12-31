@@ -441,11 +441,22 @@ public class Iteration016Tests
     {
         GlobalWarSaveState dev = GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 425_000f, GlobalWarPlayMode.DevShow);
         JsonObject v4 = (JsonObject)JsonNode.Parse(GlobalWarStateCodec.Serialize(dev))!;
+        // Real v4 payload: schema 4 without the 7.6 pendingGrace/pendingBreaks fields.
+        v4["schemaVersion"] = 4;
+        JsonObject strategyNode = (JsonObject)v4["strategy"]!;
+        strategyNode.Remove("pendingGrace");
+        strategyNode.Remove("pendingBreaks");
         ((JsonObject)v4["profile"]!)["money"] = 50;
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v4.ToJsonString(), out int original);
         Assert.Equal(4, original);
+        Assert.Equal(5, loaded.SchemaVersion);
         Assert.Equal(GlobalWarPlayMode.DevShow, loaded.PlayMode);
         Assert.Equal(0, loaded.Profile.Money);
+
+        // T12 preserved for v4 Observer: non-zero money is corrupt (still rejected, not normalized).
+        JsonObject observer = (JsonObject)v4.DeepClone();
+        observer["playMode"] = "observer";
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(observer.ToJsonString()));
     }
 
     // ---------- T22: visibility sight radius guard ----------

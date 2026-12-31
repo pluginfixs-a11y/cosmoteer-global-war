@@ -312,7 +312,20 @@ internal sealed class AsteroidFieldLod
                     toRemove.Add(pair.Key);
                     continue;
                 }
-                if (MinDistance(ship.WorldCenter, anchors) > leadRadius + HysteresisMeters + pair.Value.SpawnRadiusMeters)
+                // Bugfix (iceman-05 major): reading WorldCenter on a disposing/partially removed rock
+                // must not abort the whole LOD tick (the tick timer was already advanced, so LOD would
+                // silently stop updating).
+                float distance;
+                try
+                {
+                    distance = MinDistance(ship.WorldCenter, anchors);
+                }
+                catch (Exception ex)
+                {
+                    ModEntry.LogOnce("WORLD asteroids position error: " + ex.GetType().Name + ": " + ex.Message);
+                    continue;
+                }
+                if (distance > leadRadius + HysteresisMeters + pair.Value.SpawnRadiusMeters)
                 {
                     toRemove.Add(pair.Key);
                 }
@@ -324,14 +337,27 @@ internal sealed class AsteroidFieldLod
                 {
                     continue;
                 }
+                Ship ship = active.Ship;
+                // Bugfix (iceman-05 major + Goldfish): remove from the sim first; a throwing Remove must
+                // keep the rock in _active (slot still accounted) so it is retried, never leaked untracked.
+                try
+                {
+                    if (ship.ExistsInSim(sim))
+                    {
+                        sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // Bugfix (reviewer minor): keep the destroyed flag consistent with _active: the rock
+                    // is still tracked (slot accounted) and will be retried next tick.
+                    _destroyedRocks.Remove(key);
+                    ModEntry.LogOnce("WORLD asteroids remove error: " + ex.GetType().Name + ": " + ex.Message);
+                    continue;
+                }
                 _active.Remove(key);
                 _activeSlots -= active.Weight;
                 if (_activeSlots < 0) _activeSlots = 0;
-                Ship ship = active.Ship;
-                if (ship.ExistsInSim(sim))
-                {
-                    sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
-                }
                 _removedSinceLog++;
                 _totalRemoved++;
             }
@@ -355,7 +381,20 @@ internal sealed class AsteroidFieldLod
                     {
                         continue;
                     }
-                    float d = MinDistance(pair.Value.Ship.WorldCenter, anchors);
+                    float d;
+                    try
+                    {
+                        d = MinDistance(pair.Value.Ship.WorldCenter, anchors);
+                    }
+                    catch (Exception ex)
+                    {
+                        ModEntry.LogOnce("WORLD asteroids giant evict position error: " + ex.GetType().Name + ": " + ex.Message);
+                        continue;
+                    }
+                    if (!float.IsFinite(d))
+                    {
+                        continue;
+                    }
                     if (!found || d > farDist || (d == farDist && CompareRockKey(pair.Key, farKey) > 0))
                     {
                         found = true;
@@ -368,13 +407,21 @@ internal sealed class AsteroidFieldLod
                     break;
                 }
                 ActiveRock active = _active[farKey];
+                try
+                {
+                    if (active.Ship.ExistsInSim(sim))
+                    {
+                        sim.Ships.Remove(active.Ship, dispose: true, handleLostShip: false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ModEntry.LogOnce("WORLD asteroids giant evict remove error: " + ex.GetType().Name + ": " + ex.Message);
+                    break; // keep the rock tracked with its slot; retry next tick
+                }
                 _active.Remove(farKey);
                 _activeSlots -= active.Weight;
                 if (_activeSlots < 0) _activeSlots = 0;
-                if (active.Ship.ExistsInSim(sim))
-                {
-                    sim.Ships.Remove(active.Ship, dispose: true, handleLostShip: false);
-                }
                 _removedSinceLog++;
                 _totalRemoved++;
                 need -= active.Weight;
@@ -966,10 +1013,17 @@ internal sealed class AsteroidFieldLod
         for (int i = 0; i < cleanup.Count; i++)
         {
             Ship stale = cleanup[i];
-            if (stale.ExistsInSim(sim))
+            try
             {
-                sim.Ships.Remove(stale, dispose: true, handleLostShip: false);
-                _totalRemoved++;
+                if (stale.ExistsInSim(sim))
+                {
+                    sim.Ships.Remove(stale, dispose: true, handleLostShip: false);
+                    _totalRemoved++;
+                }
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("WORLD asteroids cleanup remove error: " + ex.GetType().Name + ": " + ex.Message);
             }
         }
         if (adopted > 0 || snapped > 0 || cleanup.Count > 0)

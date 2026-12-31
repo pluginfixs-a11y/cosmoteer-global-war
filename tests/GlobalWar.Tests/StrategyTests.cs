@@ -789,7 +789,9 @@ public class StrategyTests
     public void Tick_PinnedRecord_NeverLosesShipsToAutobattle()
     {
         // Far from any anchor (so the normal path would resolve an auto-battle), but fleet A is
-        // materialized (pinned): contacts must stay pending and its ships must stay untouched.
+        // materialized (pinned): 7.6 never opens a pending pair outside the 35 km zone and never
+        // lets the abstract auto-battle touch live ships; the runtime dematerializes the pinned
+        // record first, after which the abstract layer resolves the contact.
         var anchor = new WorldVector2(0f, 0f);
         var posA = new WorldVector2(100_000f, 100_000f);
         var posB = new WorldVector2(101_000f, 100_000f);
@@ -814,11 +816,21 @@ public class StrategyTests
         }
         fleetA.Ships[0].IsPinned = true;
         StrategySim.Tick(state, Context(anchor));
-        Assert.Contains(state.Events, e => e.Kind == StrategyEventKind.BattlePendingReal);
+        Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattlePendingReal);
         Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
+        Assert.Empty(state.PendingPairs);
         Assert.Single(fleetA.Ships);
         Assert.Single(fleetB.Ships);
         Assert.Equal(1f, fleetA.Ships[0].HealthFraction);
+        // Still untouched after more ticks while the pinned record awaits dematerialization.
+        StrategySim.Tick(state, Context(anchor));
+        Assert.DoesNotContain(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
+        Assert.Equal(1f, fleetA.Ships[0].HealthFraction);
+        Assert.Single(fleetB.Ships);
+        // Once the runtime dematerializes fleet A (IsPinned=false), the far contact auto-battles.
+        fleetA.Ships[0].IsPinned = false;
+        for (int i = 0; i < 3; i++) StrategySim.Tick(state, Context(anchor));
+        Assert.Contains(state.Events, e => e.Kind == StrategyEventKind.BattleResolved);
     }
 
     [Fact]

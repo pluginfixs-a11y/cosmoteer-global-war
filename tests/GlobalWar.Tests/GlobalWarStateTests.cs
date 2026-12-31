@@ -121,7 +121,7 @@ public class GlobalWarStateTests
         v2.Remove("strategy");
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v2.ToJsonString(), out int originalVersion);
         Assert.Equal(2, originalVersion);
-        Assert.Equal(4, loaded.SchemaVersion);
+        Assert.Equal(5, loaded.SchemaVersion);
         Assert.NotNull(loaded.Strategy);
         Assert.True(loaded.WorldSpawned);
         Assert.Contains(loaded.World!.AsteroidFields, f => f.Id == 9001 && f.RadiusMeters == radius);
@@ -138,7 +138,7 @@ public class GlobalWarStateTests
         v2.Remove("strategy");
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v2.ToJsonString(), out int originalVersion);
         Assert.Equal(2, originalVersion);
-        Assert.Equal(4, loaded.SchemaVersion);
+        Assert.Equal(5, loaded.SchemaVersion);
         Assert.True(loaded.WorldSpawned);
         Assert.Equal(originalWorldJson, WorldGenerator.CanonicalJson(loaded.World!));
         Assert.NotNull(loaded.Strategy);
@@ -197,7 +197,7 @@ public class GlobalWarStateTests
             state.Profile.FleetSlots = 4;
 
             string json = GlobalWarStateCodec.Serialize(state);
-            Assert.Contains("\"schemaVersion\": 4", json);
+            Assert.Contains("\"schemaVersion\": 5", json);
             Assert.Contains("\"world\":", json);
             Assert.Contains("\"strategy\":", json);
             Assert.Contains("\"difficulty\": \"hard\"", json);
@@ -350,10 +350,11 @@ public class GlobalWarStateTests
     [Fact]
     public void Production_Migrations_SchemaV3ContainsV1AndV2Steps()
     {
-        Assert.Equal(4, GlobalWarStateCodec.CurrentSchemaVersion);
+        Assert.Equal(5, GlobalWarStateCodec.CurrentSchemaVersion);
         Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(1));
         Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(2));
         Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(3));
+        Assert.True(GlobalWarStateMigrations.Steps.ContainsKey(4));
 
         JsonObject v1 = ToNode(NewMain());
         v1["schemaVersion"] = 1;
@@ -362,7 +363,7 @@ public class GlobalWarStateTests
         v1.Remove("strategy");
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v1.ToJsonString(), out int originalVersion);
         Assert.Equal(1, originalVersion);
-        Assert.Equal(4, loaded.SchemaVersion);
+        Assert.Equal(5, loaded.SchemaVersion);
         Assert.Equal(123456789UL, loaded.Seed);
         Assert.Equal(425_000f, loaded.WorldRadiusMeters);
         Assert.NotNull(loaded.World);
@@ -602,7 +603,7 @@ public class GlobalWarStateTests
         GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(v3.ToJsonString(), out int originalVersion);
 
         Assert.Equal(3, originalVersion);
-        Assert.Equal(4, loaded.SchemaVersion);
+        Assert.Equal(5, loaded.SchemaVersion);
         StrategyState s = loaded.Strategy!;
         Assert.Equal(originalTick + 123, s.Tick);
         Assert.Equal(originalFleets, s.Fleets.Count);

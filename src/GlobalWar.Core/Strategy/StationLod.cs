@@ -153,7 +153,8 @@ public static class StationMaterializationPlanner
         IReadOnlyCollection<int>? busyIds = null,
         int budget = StrategyConstants.StationSlotBudget,
         float materializeRadiusMeters = StrategyConstants.StationMaterializeRadiusMeters,
-        float dematerializeRadiusMeters = StrategyConstants.StationDematerializeRadiusMeters)
+        float dematerializeRadiusMeters = StrategyConstants.StationDematerializeRadiusMeters,
+        IReadOnlyCollection<int>? breakingIds = null)
     {
         if (stations == null) throw new ArgumentNullException(nameof(stations));
         if (anchors == null) throw new ArgumentNullException(nameof(anchors));
@@ -171,6 +172,8 @@ public static class StationMaterializationPlanner
             throw new ArgumentOutOfRangeException(nameof(materializeRadiusMeters), "materialize radius must not exceed dematerialize radius");
         }
         var busy = busyIds == null ? new HashSet<int>() : new HashSet<int>(busyIds);
+        // 7.6: stations in a zone-broken pending pair are force-dematerialized (breaking beats busy/pending protection).
+        var breaking = breakingIds == null ? new HashSet<int>() : new HashSet<int>(breakingIds);
         var distances = new Dictionary<int, float>(stations.Count);
         for (int i = 0; i < stations.Count; i++)
         {
@@ -195,6 +198,13 @@ public static class StationMaterializationPlanner
             StationRecord station = stations[i];
             if (!station.IsMaterialized)
             {
+                continue;
+            }
+            if (breaking.Contains(station.Id))
+            {
+                // 7.6: force-dematerialize a station whose pending pair exceeded the out-of-zone grace.
+                plan.ToDematerialize.Add(station);
+                dematIds.Add(station.Id);
                 continue;
             }
             if (busy.Contains(station.Id))
@@ -241,7 +251,7 @@ public static class StationMaterializationPlanner
         for (int i = 0; i < stations.Count; i++)
         {
             StationRecord station = stations[i];
-            if (station.IsMaterialized || dematIds.Contains(station.Id) || busy.Contains(station.Id))
+            if (station.IsMaterialized || dematIds.Contains(station.Id) || busy.Contains(station.Id) || breaking.Contains(station.Id))
             {
                 continue;
             }

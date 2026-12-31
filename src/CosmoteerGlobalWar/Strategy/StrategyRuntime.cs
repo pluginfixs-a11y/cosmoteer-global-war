@@ -31,6 +31,10 @@ internal sealed class StrategyRuntime
     private const double PassIntervalSimSeconds = 0.25;
     private const double TransientRetrySimSeconds = 5.0;
     private const string DeadMappingReason = "dead mapping";
+    private const string MaterializeCancelledPrefix = "cancelled: ";
+    private const string MaterializeCancelledOutOfZone = "cancelled: out of zone";
+    private const string MaterializeCancelledRecordGone = "cancelled: record gone";
+    private const int BreakingDematMaxAttempts = 3;
 
     private struct FailedMaterialization
     {
@@ -86,11 +90,16 @@ internal sealed class StrategyRuntime
     private readonly Dictionary<int, Ship> _shipsByRecordId = new Dictionary<int, Ship>();
     private readonly Dictionary<int, LiveRecordBinding> _bindings = new Dictionary<int, LiveRecordBinding>();
     private readonly Dictionary<long, double> _failedDematerializations = new Dictionary<long, double>();
+    private readonly Dictionary<long, int> _dematFailureCounts = new Dictionary<long, int>();
+    private float _lastMaxR;
     private readonly List<WorldVector2> _anchors = new List<WorldVector2>();
     private readonly Dictionary<long, FailedMaterialization> _failedMaterializations = new Dictionary<long, FailedMaterialization>();
     private readonly RealBattleTracker _battles = new RealBattleTracker();
     private readonly StationLodRuntime _stationLod = new StationLodRuntime();
     private readonly Dictionary<long, string> _commandTargets = new Dictionary<long, string>();
+    private readonly HashSet<long> _runPassBreakingScratch = new HashSet<long>();
+    private readonly HashSet<string> _brokenPairsScratch = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> _silentPairsScratch = new HashSet<string>(StringComparer.Ordinal);
     private MaterializeJob? _matJob;
     private DematerializeJob? _dematJob;
     private StrategyTickContext? _ctx;
@@ -143,8 +152,11 @@ internal sealed class StrategyRuntime
         _bindings.Clear();
         _failedMaterializations.Clear();
         _failedDematerializations.Clear();
+        _dematFailureCounts.Clear();
         _battles.Reset();
         _commandTargets.Clear();
+        _runPassBreakingScratch.Clear();
+        _brokenPairsScratch.Clear();
         _matJob = null;
         _dematJob = null;
         lock (_saveLock)
@@ -269,6 +281,7 @@ internal sealed class StrategyRuntime
             // until the clock catches up, so drop them (new game/load clears them there too).
             _failedMaterializations.Clear();
             _failedDematerializations.Clear();
+            _dematFailureCounts.Clear();
             _stationLod.ClearFailures();
         }
         double dt = Math.Min(Math.Max(0.0, now - _lastTickTime), 60.0);
@@ -279,9 +292,10 @@ internal sealed class StrategyRuntime
         // i5: LiveRevision only advances when a materialized record actually moved, so the
         // IntegrityHash cache stays valid while fleets sit still.
         float liveMaxR = state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction;
+        _lastMaxR = liveMaxR;
         SyncLivePositions(liveMaxR);
         _stationLod.SyncLive(game, state, strategy, liveMaxR);
-        _stationLod.UpdateJobs(game, strategy, now);
+        _stationLod.UpdateJobs(game, strategy, now, _anchors);
         int ticks = 0;
         StrategyTickContext ctx = EnsureContext(state);
         while (_tickAccumulator >= 1.0 && ticks < 60)
@@ -289,6 +303,19 @@ internal sealed class StrategyRuntime
             _tickAccumulator -= 1.0;
             FillPlayerAssets(game, strategy, ctx);
             StrategySim.Tick(strategy, ctx);
+            // 7.6: pending pairs whose zone break completed this tick close their tracked real battle
+            // silently (the abstract layer resolves the contact after the transition cooldown).
+            if (ctx.BrokenPendingScratch.Count > 0)
+            {
+                for (int b = 0; b < ctx.BrokenPendingScratch.Count; b++)
+                {
+                    string brokenPair = ctx.BrokenPendingScratch[b];
+                    if (_brokenPairsScratch.Add(brokenPair))
+                    {
+                        ModEntry.Log("STRAT pending break pair=" + brokenPair + " reason=out-of-zone");
+                    }
+                }
+            }
             ticks++;
             LogTick(strategy);
         }
@@ -346,7 +373,20 @@ internal sealed class StrategyRuntime
         }
         if (_dematJob != null)
         {
-            bool dematDone = AdvanceDematerializeJob(game, strategy, StrategyRuntimeRules.DematerializationFrameBudgetMs, out _);
+            StrategyRecordKind dematJobKind = _dematJob.Kind;
+            int dematJobId = _dematJob.Id;
+            bool dematDone = false;
+            try
+            {
+                dematDone = AdvanceDematerializeJob(game, strategy, StrategyRuntimeRules.DematerializationFrameBudgetMs, out _);
+            }
+            catch (Exception ex)
+            {
+                // 7.6/iceman: a throwing commit must not leave _dematJob stuck forever.
+                _dematJob = null;
+                ModEntry.LogOnce("STRAT demat error record=" + RecordIdText(dematJobKind, dematJobId) + ": " + ex.GetType().Name + ": " + ex.Message);
+                RecordDematerializeFailure(game, strategy, dematJobKind, dematJobId, now);
+            }
             if (dematDone)
             {
                 _liveRevision++;
@@ -704,6 +744,11 @@ internal sealed class StrategyRuntime
                 _observerAnchorDeband = _anchors[0];
             }
         }
+        else
+        {
+            // Bugfix (iceman-01 minor): stale Observer deband must not stick to a non-Observer anchor.
+            _observerAnchorDeband = null;
+        }
     }
 
     private void RunPass(GameRoot game, GlobalWarSaveState state, StrategyState strategy, double now)
@@ -719,17 +764,19 @@ internal sealed class StrategyRuntime
             float maxR = state.World!.RadiusMeters * StrategyInitializer.MaxPositionFraction;
             HashSet<long> pendingKeys = _runPassPendingScratch;
             BuildPendingKeySet(strategy, pendingKeys);
+            HashSet<long> breakingKeys = _runPassBreakingScratch;
+            BuildBreakingKeySet(strategy, breakingKeys);
             var records = new List<PlannerRecord>(strategy.Fleets.Count + strategy.Convoys.Count);
             var pinned = new HashSet<long>();
             for (int i = 0; i < strategy.Fleets.Count; i++)
             {
                 AddPlannerRecord(StrategyRecordKind.Fleet, strategy.Fleets[i].Id, strategy.Fleets[i].Position,
-                    strategy.Fleets[i].Ships, strategy.Fleets[i].FactionId, pendingKeys, now, records, pinned);
+                    strategy.Fleets[i].Ships, strategy.Fleets[i].FactionId, pendingKeys, breakingKeys, now, records, pinned);
             }
             for (int i = 0; i < strategy.Convoys.Count; i++)
             {
                 AddPlannerRecord(StrategyRecordKind.Convoy, strategy.Convoys[i].Id, strategy.Convoys[i].Position,
-                    strategy.Convoys[i].Ships, strategy.Convoys[i].FactionId, pendingKeys, now, records, pinned);
+                    strategy.Convoys[i].Ships, strategy.Convoys[i].FactionId, pendingKeys, breakingKeys, now, records, pinned);
             }
             var busyKeys = new HashSet<long>();
             if (_matJob != null)
@@ -745,7 +792,7 @@ internal sealed class StrategyRuntime
             // Half-live records (partial adopt/preflight) are rolled back to full snapshots first,
             // so nothing stays half-materialized near the player.
             // Review 018: one mixed record (or one normal record) per pass, never both in the same pass.
-            bool mixedAttempted = DematerializeMixedRecords(game, strategy, maxR, now, pendingKeys, busyKeys);
+            bool mixedAttempted = DematerializeMixedRecords(game, strategy, maxR, now, pendingKeys, breakingKeys, busyKeys);
             for (int i = 0; i < plan.ToDematerialize.Count && !mixedAttempted; i++)
             {
                 PlannerRecord rec = plan.ToDematerialize[i];
@@ -761,8 +808,8 @@ internal sealed class StrategyRuntime
                 catch (Exception ex)
                 {
                     // One broken record must not starve dematerialization of the others this pass.
-                    _failedDematerializations[dematKey] = now + TransientRetrySimSeconds;
                     ModEntry.LogOnce("STRAT demat error record=" + RecordIdText(rec.Kind, rec.Id) + ": " + ex.GetType().Name + ": " + ex.Message);
+                    RecordDematerializeFailure(game, strategy, rec.Kind, rec.Id, now);
                 }
                 // H1-M1/H4-B1: at most one record is dematerialized per 0.25 s pass so a long exit
                 // does not encode/remove many records (hundreds of ms) in a single frame.
@@ -963,8 +1010,20 @@ internal sealed class StrategyRuntime
             bool inCombat = pendingKeys.Contains(key);
             if (!target.HasValue)
             {
-                CancelAiBoostWithoutTarget(game, convoy.Ships, now);
-                continue;
+                if (inCombat)
+                {
+                    // Bugfix (iceman-02 major): a convoy in a real battle must still get commands toward
+                    // the live pair target even when its trade/mining endpoint vanished.
+                    target = convoy.Position;
+                    mode = convoy.Kind == ConvoyKind.Trade
+                        ? (convoy.State == ConvoyState.EnRoute || convoy.State == ConvoyState.Unloading ? "trade-to" : "trade-from")
+                        : (convoy.State == ConvoyState.EnRoute || convoy.State == ConvoyState.Loading ? "mine-field" : "mine-home");
+                }
+                else
+                {
+                    CancelAiBoostWithoutTarget(game, convoy.Ships, now);
+                    continue;
+                }
             }
             IssueMoveForPinnedUnit(game, strategy, convoy.Ships, key, RecordIdText(StrategyRecordKind.Convoy, convoy.Id), target.Value, mode, maxR, nextTargets, inCombat, now, allowAiBoost: false, preferredStationId: 0);
         }
@@ -1299,18 +1358,26 @@ internal sealed class StrategyRuntime
         List<ShipRecord> ships,
         int factionId,
         HashSet<long> pendingKeys,
+        HashSet<long> breakingKeys,
         double now,
         List<PlannerRecord> records,
         HashSet<long> pinned)
     {
         long key = MaterializationPlanner.Key(kind, id);
         bool inPending = pendingKeys.Contains(key);
+        bool isBreaking = breakingKeys.Contains(key);
         bool pinnedNow = StrategySim.IsPinned(ships);
         if (pinnedNow && !HasAnyLiveMapping(ships))
         {
             // Ghost pin: the record claims to be materialized but no live Ship exists behind it.
             ClearNonLivePins(ships);
             pinnedNow = false;
+        }
+        if (!pinnedNow && _anchors.Count > 0 && NearestAnchorDistance(position) > StrategyConstants.DematerializeRadiusMeters)
+        {
+            // 7.6: an unpinned record outside the 35 km exit zone is not materialized (anchors left);
+            // pinned records still enter the plan so step 1 dematerializes them normally.
+            return;
         }
         if (inPending && _failedMaterializations.TryGetValue(key, out FailedMaterialization failed) && failed.Permanent)
         {
@@ -1341,7 +1408,8 @@ internal sealed class StrategyRuntime
             Position = position,
             ShipCount = ships.Count,
             IsCritical = StrategyRules.IsCritical(factionId),
-            IsPendingPair = inPending
+            IsPendingPair = inPending,
+            IsBreaking = isBreaking
         });
         if (pinnedNow)
         {
@@ -1498,6 +1566,12 @@ internal sealed class StrategyRuntime
             failReason = "empty record";
             return false;
         }
+        if (!StrategySim.IsPinned(ships) && _anchors.Count > 0 && NearestAnchorDistance(basePos) > StrategyConstants.DematerializeRadiusMeters)
+        {
+            // 7.6: never start materializing a record outside the 35 km exit zone (anchors left).
+            failReason = MaterializeCancelledOutOfZone;
+            return false;
+        }
         int liveCount = 0;
         bool removedLead = false;
         List<int>? deadMappedIds = null;
@@ -1546,6 +1620,9 @@ internal sealed class StrategyRuntime
                 StrategySim.NotifyShipLost(strategy, deadId, strategy.Tick, basePos);
                 ModEntry.LogOnce("STRAT preflight lost record=" + RecordIdText(kind, recordId) + " ship=" + deadId.ToString(CultureInfo.InvariantCulture));
             }
+            // Bugfix (iceman-02 minor): a dead lead promoted another ship; never reuse a cached
+            // command target computed for the old lead.
+            _commandTargets.Remove(MaterializationPlanner.Key(kind, recordId));
             failReason = DeadMappingReason;
             return false;
         }
@@ -1586,6 +1663,25 @@ internal sealed class StrategyRuntime
         {
             return true;
         }
+        // 7.6: cancel an in-flight job when its unit vanished or every anchor left the 35 km exit
+        // zone: roll back the spawned ships instead of finishing a record the player already left.
+        if (!TryGetUnitPosition(strategy, job.Kind, job.Id, out WorldVector2 jobUnitPos))
+        {
+            RollbackMaterializeJob(game, job);
+            _matJob = null;
+            failReason = MaterializeCancelledRecordGone;
+            ModEntry.LogOnce("STRAT materialize cancel record=" + RecordIdText(job.Kind, job.Id) + " reason=record-gone");
+            return false;
+        }
+        if (_anchors.Count > 0 && NearestAnchorDistance(jobUnitPos) > StrategyConstants.DematerializeRadiusMeters)
+        {
+            RollbackMaterializeJob(game, job);
+            _matJob = null;
+            failReason = MaterializeCancelledOutOfZone;
+            ModEntry.LogOnce("STRAT materialize cancel record=" + RecordIdText(job.Kind, job.Id) + " reason=out-of-zone");
+            return false;
+        }
+        List<ShipRecord>? currentUnitShips = FindRecordShips(strategy, job.Kind, job.Id);
         // Review major: the frame budget is measured from this frame's start, not from job start;
         // otherwise every later frame would stop after exactly one ship regardless of its cost.
         long frameStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1596,6 +1692,12 @@ internal sealed class StrategyRuntime
             ShipRecord shipRecord = job.Ships[index];
             job.NextIndex++;
             job.Processed++;
+            if (currentUnitShips == null || !currentUnitShips.Contains(shipRecord))
+            {
+                // 7.6: the snapshot ship was removed from the unit while the job was in flight
+                // (auto-battle/loss): never spawn deleted records.
+                continue;
+            }
             if (!_shipsByRecordId.ContainsKey(shipRecord.Id))
             {
                 Vector2 pos = StrategyAdapter.FormationPosition(job.BasePos, index, job.MaxR);
@@ -1665,10 +1767,13 @@ internal sealed class StrategyRuntime
     private bool HandleMaterializeFailure(StrategyState strategy, StrategyRecordKind kind, int id, string failReason, double now)
     {
         long key = MaterializationPlanner.Key(kind, id);
-        if (failReason == DeadMappingReason)
+        if (failReason == DeadMappingReason
+            || (failReason != null && failReason.StartsWith(MaterializeCancelledPrefix, StringComparison.Ordinal)))
         {
+            // 7.6: zone/job cancellations are not failures; the record stays snapshot-only and can
+            // materialize again when the anchors return.
             _failedMaterializations.Remove(key);
-            return true;
+            return false;
         }
         if (!StrategyLifecycleRules.ShouldRecordFailure(failReason))
         {
@@ -1684,6 +1789,8 @@ internal sealed class StrategyRuntime
             // H1-n1: a record with broken snapshot bytes gets exactly one reset to its summary,
             // then the next pass materializes it from the blueprint (scaled by H1-B1).
             _failedMaterializations.Remove(key);
+            // Bugfix (iceman-01 minor): the record's StateBytes changed; invalidate live-revision caches.
+            _liveRevision++;
             ModEntry.LogOnce("STRAT state reset record=" + RecordIdText(kind, id) + " reason=decode-failed");
             return false;
         }
@@ -1698,6 +1805,94 @@ internal sealed class StrategyRuntime
             ModEntry.LogOnce("STRAT materialize partial registry record=" + RecordIdText(kind, id));
         }
         return false;
+    }
+
+    /// <summary>7.6: counts consecutive dematerialization failures; a breaking pending pair that keeps
+    /// failing (EncodeShipState/Remove throw) is failed closed after BreakingDematMaxAttempts so the
+    /// pair never hangs with pinned ships and the abstract layer can take over.</summary>
+    private void RecordDematerializeFailure(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int id, double now)
+    {
+        long key = MaterializationPlanner.Key(kind, id);
+        // Bugfix (reviewer 7.6 minor): count only CONSECUTIVE retries. If the previous failure's
+        // backoff already elapsed (or there was none), this is a fresh failure streak.
+        bool consecutive = _failedDematerializations.TryGetValue(key, out double previousUntil) && now < previousUntil;
+        _failedDematerializations[key] = now + TransientRetrySimSeconds;
+        int count = consecutive && _dematFailureCounts.TryGetValue(key, out int previousCount) ? previousCount : 0;
+        count++;
+        _dematFailureCounts[key] = count;
+        if (count < BreakingDematMaxAttempts)
+        {
+            return;
+        }
+        string unitKey = StrategyUnitKey.Text(kind, id);
+        if (!StrategySim.IsUnitInPendingBreak(strategy, unitKey))
+        {
+            return;
+        }
+        FailClosedBreakingRecord(game, strategy, kind, id, key);
+    }
+
+    /// <summary>7.6 fail-closed for a breaking record whose dematerialization keeps throwing: keep the
+    /// summary (health/crew captured from the live ships), remove the live ships, clear stale
+    /// StateBytes and IsPinned so Core closes the broken pair and the abstract layer takes over.
+    /// Rematerialization later falls back to blueprint + summary (H1-B1).</summary>
+    private void FailClosedBreakingRecord(GameRoot game, StrategyState strategy, StrategyRecordKind kind, int id, long key)
+    {
+        List<ShipRecord>? ships = FindRecordShips(strategy, kind, id);
+        if (ships == null)
+        {
+            return;
+        }
+        int dropped = 0;
+        for (int i = 0; i < ships.Count; i++)
+        {
+            ShipRecord record = ships[i];
+            if (!_shipsByRecordId.TryGetValue(record.Id, out Ship? ship) || ship == null)
+            {
+                continue;
+            }
+            try
+            {
+                if (!ship.IsDisposed && ship.ExistsInSim(game.Sim) && !IsJunkShip(ship))
+                {
+                    StrategyAdapter.CaptureSummary(ship, record);
+                    // Bugfix (reviewer 7.6 minor): a live ship near the world wall can be beyond 0.9R;
+                    // keep the record position valid for the save (ValidateStrategy).
+                    if (_lastMaxR > 0f)
+                    {
+                        record.Position = StrategyInitializer.ClampToDisk(record.Position, _lastMaxR);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT demat fail-closed summary error record=" + RecordIdText(kind, id) + ": " + ex.GetType().Name + ": " + ex.Message);
+            }
+            try
+            {
+                if (!ship.IsDisposed && ship.ExistsInSim(game.Sim))
+                {
+                    game.Sim.Ships.Remove(ship, dispose: true, handleLostShip: false);
+                    dropped++;
+                }
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT demat fail-closed remove error record=" + RecordIdText(kind, id) + ": " + ex.GetType().Name + ": " + ex.Message);
+            }
+            _shipsByRecordId.Remove(record.Id);
+            _bindings.Remove(record.Id);
+            record.IsPinned = false;
+            record.StateBytes = null;
+            record.StateBytesVersion = 0;
+        }
+        ClearNonLivePins(ships);
+        _failedMaterializations.Remove(key);
+        _failedDematerializations.Remove(key);
+        _dematFailureCounts.Remove(key);
+        _commandTargets.Remove(key);
+        _liveRevision++;
+        ModEntry.LogOnce("STRAT demat fail-closed record=" + RecordIdText(kind, id) + " ships=" + dropped.ToString(CultureInfo.InvariantCulture));
     }
 
     private void RollbackMaterializeJob(GameRoot game, MaterializeJob job)
@@ -1764,6 +1959,10 @@ internal sealed class StrategyRuntime
                 {
                     ModEntry.LogOnce("STRAT materialize dead cleanup error: " + ex.GetType().Name + ": " + ex.Message);
                 }
+                // Bugfix (iceman-01 major): the dead spawned ship's record must be lost like any other
+                // ship (event + removal from the unit); otherwise it stayed in currentUnitShips forever
+                // as an unbound, unpinned ghost.
+                StrategySim.NotifyShipLost(strategy, rec.Id, strategy.Tick, rec.Position);
                 continue;
             }
             if (job.Spawned[i].Blueprint)
@@ -1830,12 +2029,26 @@ internal sealed class StrategyRuntime
     private void FlushJobs(GameRoot? game, StrategyState strategy)
     {
         if (game == null) return;
-        _stationLod.FlushJobs(game, strategy);
+        _stationLod.FlushJobs(game, strategy, _anchors);
         int guard = 0;
         while (_dematJob != null && guard++ < 100000)
         {
-            if (!AdvanceDematerializeJob(game, strategy, double.MaxValue, out bool inProgress) && inProgress)
+            StrategyRecordKind dematKind = _dematJob.Kind;
+            int dematId = _dematJob.Id;
+            try
             {
+                if (!AdvanceDematerializeJob(game, strategy, double.MaxValue, out bool inProgress) && inProgress)
+                {
+                    break;
+                }
+            }
+            catch (Exception ex)
+            {
+                // iceman-01: a throwing demat must not abort save/Bind before the state is flushed.
+                _dematJob = null;
+                double crashNow = game.Sim != null ? game.Sim.LogicalTime.Seconds : 0.0;
+                ModEntry.LogOnce("STRAT demat error record=" + RecordIdText(dematKind, dematId) + ": " + ex.GetType().Name + ": " + ex.Message);
+                RecordDematerializeFailure(game, strategy, dematKind, dematId, crashNow);
                 break;
             }
         }
@@ -2046,9 +2259,10 @@ internal sealed class StrategyRuntime
             }
             catch (Exception ex)
             {
-                _failedDematerializations[dematKey] = job.Now + TransientRetrySimSeconds;
                 ModEntry.LogOnce("STRAT capture error record=" + RecordIdText(job.Kind, job.Id) + " ship=" + record.Id + ": " + ex.GetType().Name + ": " + ex.Message);
                 _dematJob = null;
+                double failNow = game.Sim != null ? game.Sim.LogicalTime.Seconds : job.Now;
+                RecordDematerializeFailure(game, strategy, job.Kind, job.Id, failNow);
                 return false;
             }
             double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - frameStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -2072,6 +2286,7 @@ internal sealed class StrategyRuntime
             ClearNonLivePins(job.Ships);
             _failedMaterializations.Remove(dematKey);
             _failedDematerializations.Remove(dematKey);
+            _dematFailureCounts.Remove(dematKey);
             return;
         }
         int removed = 0;
@@ -2101,6 +2316,7 @@ internal sealed class StrategyRuntime
         ClearNonLivePins(job.Ships);
         _failedMaterializations.Remove(dematKey);
         _failedDematerializations.Remove(dematKey);
+        _dematFailureCounts.Remove(dematKey);
         _commandTargets.Remove(dematKey);
         if (unitPosition.HasValue)
         {
@@ -2142,7 +2358,7 @@ internal sealed class StrategyRuntime
     /// stay stuck near the player: dematerialize the live part so the record becomes a complete snapshot
     /// and can be rematerialized as a whole later.
     /// </summary>
-    private bool DematerializeMixedRecords(GameRoot game, StrategyState strategy, float maxR, double now, HashSet<long> pendingKeys, HashSet<long> busyKeys)
+    private bool DematerializeMixedRecords(GameRoot game, StrategyState strategy, float maxR, double now, HashSet<long> pendingKeys, HashSet<long> breakingKeys, HashSet<long> busyKeys)
     {
         if (_shipsByRecordId.Count == 0 || _dematJob != null)
         {
@@ -2152,7 +2368,7 @@ internal sealed class StrategyRuntime
         {
             FleetRecord fleet = strategy.Fleets[i];
             long key = MaterializationPlanner.Key(StrategyRecordKind.Fleet, fleet.Id);
-            if (!StrategyRuntimeRules.ShouldDematerializeMixed(IsMixedRegistry(fleet.Ships), pendingKeys.Contains(key), busyKeys.Contains(key)))
+            if (!StrategyRuntimeRules.ShouldDematerializeMixed(IsMixedRegistry(fleet.Ships), pendingKeys.Contains(key) && !breakingKeys.Contains(key), busyKeys.Contains(key)))
             {
                 continue;
             }
@@ -2166,7 +2382,7 @@ internal sealed class StrategyRuntime
         {
             ConvoyRecord convoy = strategy.Convoys[i];
             long key = MaterializationPlanner.Key(StrategyRecordKind.Convoy, convoy.Id);
-            if (!StrategyRuntimeRules.ShouldDematerializeMixed(IsMixedRegistry(convoy.Ships), pendingKeys.Contains(key), busyKeys.Contains(key)))
+            if (!StrategyRuntimeRules.ShouldDematerializeMixed(IsMixedRegistry(convoy.Ships), pendingKeys.Contains(key) && !breakingKeys.Contains(key), busyKeys.Contains(key)))
             {
                 continue;
             }
@@ -2479,12 +2695,27 @@ internal sealed class StrategyRuntime
             }
             // 7.5: materialized stations participate in real battles under S<id>.
             _stationLod.AppendMaterializedKeys(_materializedKeys);
-            resolutions = _battles.Sync(strategy, _materializedKeys, strengthOf, factionOf);
+            // 7.6: silent-close set = pairs Core already closed by zone break + pairs still breaking
+            // (PendingBreaks): as soon as one side is dematerialized the tracker must drop the battle
+            // silently instead of resolving a draw "separated" before the other side is dematerialized.
+            _silentPairsScratch.Clear();
+            foreach (string brokenPair in _brokenPairsScratch) _silentPairsScratch.Add(brokenPair);
+            if (strategy.PendingBreaks != null)
+            {
+                for (int i = 0; i < strategy.PendingBreaks.Count; i++)
+                {
+                    string breakingPair = strategy.PendingBreaks[i];
+                    if (!string.IsNullOrEmpty(breakingPair)) _silentPairsScratch.Add(breakingPair);
+                }
+            }
+            resolutions = _battles.Sync(strategy, _materializedKeys, strengthOf, factionOf, _silentPairsScratch);
         }
         else
         {
             resolutions = new List<RealBattleResolution>();
         }
+        _brokenPairsScratch.Clear();
+        _silentPairsScratch.Clear();
         List<int>? dead = null;
         foreach (KeyValuePair<int, Ship> kv in _shipsByRecordId)
         {
@@ -2662,6 +2893,15 @@ internal sealed class StrategyRuntime
 
     private static void ApplyRealBattleResolutions(StrategyState strategy, WorldModel world, List<RealBattleResolution> resolutions)
     {
+        // Bugfix (iceman-02 minor): fail closed with a log instead of an NRE when World is missing.
+        if (world == null)
+        {
+            if (resolutions.Count > 0)
+            {
+                ModEntry.LogOnce("STRAT realbattle skip reason=no-world count=" + resolutions.Count.ToString(CultureInfo.InvariantCulture));
+            }
+            return;
+        }
         for (int i = 0; i < resolutions.Count; i++)
         {
             RealBattleResolution r = resolutions[i];
@@ -2967,6 +3207,44 @@ internal sealed class StrategyRuntime
             if (TryParseUnitKeyLong(pair.AsSpan(0, colon), out long keyA)) keys.Add(keyA);
             if (TryParseUnitKeyLong(pair.AsSpan(colon + 1), out long keyB)) keys.Add(keyB);
         }
+    }
+
+    /// <summary>7.6: parses PendingBreaks pairs into long unit keys for PlannerRecord.IsBreaking.</summary>
+    private static void BuildBreakingKeySet(StrategyState strategy, HashSet<long> keys)
+    {
+        keys.Clear();
+        if (strategy.PendingBreaks == null || strategy.PendingBreaks.Count == 0) return;
+        for (int i = 0; i < strategy.PendingBreaks.Count; i++)
+        {
+            string pair = strategy.PendingBreaks[i];
+            if (string.IsNullOrEmpty(pair)) continue;
+            int colon = pair.IndexOf(':');
+            if (colon <= 1 || colon >= pair.Length - 1) continue;
+            if (TryParseUnitKeyLong(pair.AsSpan(0, colon), out long keyA)) keys.Add(keyA);
+            if (TryParseUnitKeyLong(pair.AsSpan(colon + 1), out long keyB)) keys.Add(keyB);
+        }
+    }
+
+    private static bool TryGetUnitPosition(StrategyState strategy, StrategyRecordKind kind, int id, out WorldVector2 position)
+    {
+        position = default;
+        if (kind == StrategyRecordKind.Fleet)
+        {
+            for (int i = 0; i < strategy.Fleets.Count; i++)
+            {
+                if (strategy.Fleets[i].Id == id) { position = strategy.Fleets[i].Position; return true; }
+            }
+            return false;
+        }
+        if (kind == StrategyRecordKind.Convoy)
+        {
+            for (int i = 0; i < strategy.Convoys.Count; i++)
+            {
+                if (strategy.Convoys[i].Id == id) { position = strategy.Convoys[i].Position; return true; }
+            }
+            return false;
+        }
+        return false;
     }
 
     private static bool TryParseUnitKeyLong(ReadOnlySpan<char> text, out long key)

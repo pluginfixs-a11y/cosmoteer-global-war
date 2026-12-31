@@ -125,6 +125,12 @@ public static class AutoBattle
             loser[i].HealthFraction = MathF.Max(0.05f, hp - loserDamage);
         }
 
+        // 7.6: abstract combat changes HealthFraction and removes ships, so any pre-battle StateBytes
+        // snapshot of the survivors is stale: clear it or rematerialization would roll back the
+        // auto-battle damage. Remat then uses the blueprint + summary fallback (H1-B1: health/crew).
+        InvalidateSnapshots(winner);
+        InvalidateSnapshots(loser);
+
         if (aIsWinner)
         {
             result.LostA = winnerLost;
@@ -138,6 +144,17 @@ public static class AutoBattle
             result.LostB = winnerLost;
             result.EmptyA = loser.Count == 0;
             result.EmptyB = winner.Count == 0;
+        }
+    }
+
+    private static void InvalidateSnapshots(List<ShipRecord> ships)
+    {
+        for (int i = 0; i < ships.Count; i++)
+        {
+            ShipRecord ship = ships[i];
+            if (ship == null) continue;
+            ship.StateBytes = null;
+            ship.StateBytesVersion = 0;
         }
     }
 

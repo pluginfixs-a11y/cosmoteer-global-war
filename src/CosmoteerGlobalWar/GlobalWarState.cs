@@ -194,6 +194,8 @@ public static class GlobalWarStateRules
         if (strategy.Sectors == null) errors.Add("strategy.sectors is null");
         if (strategy.Events == null) errors.Add("strategy.events is null");
         if (strategy.PendingPairs == null) errors.Add("strategy.pendingPairs is null");
+        if (strategy.PendingGrace == null) errors.Add("strategy.pendingGrace is null");
+        if (strategy.PendingBreaks == null) errors.Add("strategy.pendingBreaks is null");
         if (strategy.Factions == null) errors.Add("strategy.factions is null");
         if (strategy.War == null) errors.Add("strategy.war is null");
         if (strategy.Tuning == null) errors.Add("strategy.tuning is null");
@@ -308,6 +310,43 @@ public static class GlobalWarStateRules
             if (!ValidPendingUnit(left, fleetIds, convoyIds, livingStationIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + left);
             if (!ValidPendingUnit(right, fleetIds, convoyIds, livingStationIds)) errors.Add("strategy.pendingPairs[" + i + "] unknown unit " + right);
         }
+        // 7.6 (schema v5): grace counters and breaking pairs must reference existing pending pairs,
+        // be canonically sorted and within the grace window.
+        string? prevGracePair = null;
+        for (int i = 0; i < strategy.PendingGrace.Count; i++)
+        {
+            PendingGraceEntry? grace = strategy.PendingGrace[i];
+            if (grace == null) { errors.Add("strategy.pendingGrace[" + i + "] is null"); continue; }
+            string pair = grace.Pair ?? "";
+            if (pair.Length == 0) { errors.Add("strategy.pendingGrace[" + i + "] is empty"); continue; }
+            if (prevGracePair != null && string.CompareOrdinal(prevGracePair, pair) >= 0) errors.Add("strategy.pendingGrace not sorted or duplicate at " + pair);
+            prevGracePair = pair;
+            if (!seenPairs.Contains(pair)) errors.Add("strategy.pendingGrace[" + i + "] unknown pair " + pair);
+            if (grace.Ticks <= 0 || grace.Ticks >= StrategyConstants.PendingBreakGraceTicks) errors.Add("strategy.pendingGrace[" + i + "] invalid ticks " + grace.Ticks);
+        }
+        string? prevBreak = null;
+        for (int i = 0; i < strategy.PendingBreaks.Count; i++)
+        {
+            string pair = strategy.PendingBreaks[i] ?? "";
+            if (pair.Length == 0) { errors.Add("strategy.pendingBreaks[" + i + "] is empty"); continue; }
+            if (prevBreak != null && string.CompareOrdinal(prevBreak, pair) >= 0) errors.Add("strategy.pendingBreaks not sorted or duplicate at " + pair);
+            prevBreak = pair;
+            if (!seenPairs.Contains(pair)) errors.Add("strategy.pendingBreaks[" + i + "] unknown pair " + pair);
+            if (strategy.PendingGrace.Count > 0)
+            {
+                for (int g = 0; g < strategy.PendingGrace.Count; g++)
+                {
+                    if (strategy.PendingGrace[g] != null && string.Equals(strategy.PendingGrace[g].Pair, pair, StringComparison.Ordinal))
+                    {
+                        errors.Add("strategy.pendingBreaks[" + i + "] also in pendingGrace " + pair);
+                        break;
+                    }
+                }
+            }
+        }
+        // Bugfix (iceman-04 + Goldfish): negative LastEventId is corrupt even with an empty events list
+        // (the first AddEvent would produce id 0, which ValidateStrategy then rejects).
+        if (strategy.LastEventId < 0) errors.Add("strategy.lastEventId is negative: " + strategy.LastEventId);
         long prevEventId = long.MinValue;
         for (int i = 0; i < strategy.Events.Count; i++)
         {
@@ -454,7 +493,7 @@ public static class GlobalWarStateRules
                 if (station != null && station.DestroyedAtTick <= 0 && station.Health > 0f) stationIds.Add(station.Id);
             }
         }
-        return strategy.PendingPairs.RemoveAll(pair =>
+        int removed = strategy.PendingPairs.RemoveAll(pair =>
         {
             if (string.IsNullOrEmpty(pair)) return false;
             int colon = pair.IndexOf(':');
@@ -463,6 +502,10 @@ public static class GlobalWarStateRules
             string right = pair.Substring(colon + 1);
             return !ValidPendingUnit(left, fleetIds, convoyIds, stationIds) || !ValidPendingUnit(right, fleetIds, convoyIds, stationIds);
         });
+        // 7.6: grace/break bookkeeping for pruned pairs is dropped as well.
+        strategy.PendingGrace?.RemoveAll(g => g == null || !strategy.PendingPairs.Contains(g.Pair ?? ""));
+        strategy.PendingBreaks?.RemoveAll(p => string.IsNullOrEmpty(p) || !strategy.PendingPairs.Contains(p));
+        return removed;
     }
 
     /// <summary>Cheap structural base64 check (no allocation/decoding of large StateBytes).</summary>
@@ -674,8 +717,30 @@ public static class GlobalWarStateMigrations
     {
         [1] = MigrateV1ToV2,
         [2] = MigrateV2ToV3,
-        [3] = MigrateV3ToV4
+        [3] = MigrateV3ToV4,
+        [4] = MigrateV4ToV5
     };
+
+    /// <summary>
+    /// 7.6 (H5-8): v5 adds the pending-pair zone-break bookkeeping to strategy. A v4 save had none of
+    /// it (pairs never broke by zone), so the step only adds explicit empty lists and keeps every
+    /// other field untouched.
+    /// </summary>
+    private static void MigrateV4ToV5(JsonObject root)
+    {
+        if (!root.TryGetPropertyValue("strategy", out JsonNode? strategyNode) || strategyNode is not JsonObject strategy)
+        {
+            throw new InvalidDataException("State JSON v4 migration missing strategy object");
+        }
+        if (!strategy.ContainsKey("pendingGrace"))
+        {
+            strategy["pendingGrace"] = new JsonArray();
+        }
+        if (!strategy.ContainsKey("pendingBreaks"))
+        {
+            strategy["pendingBreaks"] = new JsonArray();
+        }
+    }
 
     private static void MigrateV3ToV4(JsonObject root)
     {
@@ -714,23 +779,47 @@ public static class GlobalWarStateMigrations
         root["strategy"] = JsonNode.Parse(StrategyHash.CanonicalJson(strategy));
     }
 
-    private static void RemoveNullProperties(JsonNode? node)
+    // Bugfix (iceman-04 major): only stage-6 (schema v4) additions may have explicit nulls in a v3
+    // save (new value properties on old records / new nested objects). A null anywhere else (position,
+    // health, id, enum number, ...) must stay and fail deserialization instead of silently becoming
+    // the C# default (0 / Vector2.Zero), which could pass ValidateState.
+    private static readonly HashSet<string> Stage6NullAllowedKeys = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "defense", "destroyedAtTick", "targetStationId", "huntPlayer", "lastOrderTick",
+        "controlA", "controlB", "fullControlTicks", "ownerSinceTick"
+    };
+
+    private static readonly HashSet<string> Stage6NewObjects = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "factions", "tuning", "war"
+    };
+
+    private static void RemoveNullProperties(JsonNode? node, bool stage6Object = false)
     {
         if (node is JsonObject obj)
         {
             var keys = new List<string>();
-            var children = new List<JsonNode?>();
+            var children = new List<KeyValuePair<string, JsonNode>>();
             foreach (KeyValuePair<string, JsonNode?> kv in obj)
             {
-                if (kv.Value == null) keys.Add(kv.Key);
-                else children.Add(kv.Value);
+                if (kv.Value == null)
+                {
+                    if (stage6Object || Stage6NullAllowedKeys.Contains(kv.Key)) keys.Add(kv.Key);
+                }
+                else
+                {
+                    children.Add(new KeyValuePair<string, JsonNode>(kv.Key, kv.Value));
+                }
             }
             foreach (string key in keys) obj.Remove(key);
-            foreach (JsonNode? child in children) RemoveNullProperties(child);
+            foreach (KeyValuePair<string, JsonNode> child in children)
+            {
+                RemoveNullProperties(child.Value, stage6Object || Stage6NewObjects.Contains(child.Key));
+            }
         }
         else if (node is JsonArray arr)
         {
-            foreach (JsonNode? item in arr) RemoveNullProperties(item);
+            foreach (JsonNode? item in arr) RemoveNullProperties(item, stage6Object);
         }
     }
 
@@ -879,7 +968,7 @@ public static class GlobalWarStateMigrations
 
 public static class GlobalWarStateCodec
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
 
     private static readonly string[] RequiredTopLevel = { "schemaVersion", "seed", "difficulty", "worldRadiusMeters", "playMode", "profile", "world", "worldSpawned", "strategy" };
     private static readonly string[] RequiredProfile = { "owner", "money", "reputation", "shipSlots", "fleetSlots" };
@@ -987,7 +1076,7 @@ public static class GlobalWarStateCodec
         // is normalized regardless of schema version; Observer v4 with money != 0 stays rejected.
         if (state.Profile != null && state.Profile.Money != 0
             && Enum.IsDefined(typeof(GlobalWarPlayMode), state.PlayMode) && state.PlayMode != GlobalWarPlayMode.Main
-            && (version < CurrentSchemaVersion || state.PlayMode == GlobalWarPlayMode.DevShow))
+            && (version < 4 || state.PlayMode == GlobalWarPlayMode.DevShow))
         {
             state.Profile.Money = 0;
         }

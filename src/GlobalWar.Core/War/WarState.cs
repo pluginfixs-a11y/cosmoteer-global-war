@@ -307,6 +307,12 @@ public static class WarSystem
             FleetRecord hunter = state.Fleets[i];
             if (hunter.FactionId == winnerFaction && hunter.HuntPlayer)
             {
+                // Bugfix (iceman-14 minor): never drop the strategic order of a fleet that is in a
+                // real pending battle right now; its order is cleaned up when the battle ends.
+                if (FleetCommandRules.IsUnitInPendingPair(state, StrategyUnitKey.Text(StrategyRecordKind.Fleet, hunter.Id)))
+                {
+                    continue;
+                }
                 hunter.HuntPlayer = false;
                 hunter.State = FleetState.Patrol;
                 hunter.TargetPosition = null;
@@ -331,6 +337,17 @@ public static class WarSystem
             if (f.FactionId == loserFaction && f.HomeStationId != 0 && StrategySim.IsPinned(f.Ships))
             {
                 pinnedHomes.Add(f.HomeStationId);
+            }
+        }
+        // Bugfix (iceman-14 minor): pinned loser convoys keep their endpoints too, so those stations
+        // must not be converted to pirates either.
+        for (int i = 0; i < state.Convoys.Count; i++)
+        {
+            ConvoyRecord c = state.Convoys[i];
+            if (c.FactionId == loserFaction && StrategySim.IsPinned(c.Ships))
+            {
+                if (c.FromStationId != 0) pinnedHomes.Add(c.FromStationId);
+                if (c.ToStationId != 0) pinnedHomes.Add(c.ToStationId);
             }
         }
         for (int i = 0; i < state.Stations.Count; i++)
@@ -366,7 +383,8 @@ public static class WarSystem
             // materialized hunter cannot keep chasing the player after capitulation.
             if (StrategySim.IsPinned(fleet.Ships))
             {
-                if (fleet.FactionId == loserFaction)
+                if (fleet.FactionId == loserFaction
+                    && !FleetCommandRules.IsUnitInPendingPair(state, StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id)))
                 {
                     fleet.State = FleetState.Patrol;
                     fleet.TargetPosition = null;
@@ -386,8 +404,9 @@ public static class WarSystem
                 fleet.TargetStationId = 0;
                 fleet.HuntPlayer = false;
                 fleet.LastOrderTick = 0;
-                if (stationById.TryGetValue(fleet.HomeStationId, out StationRecord? home)
-                    && (home.FactionId != fleet.FactionId || home.DestroyedAtTick > 0 || home.Health <= 0f))
+                // Bugfix (iceman-14 minor): a missing home record is as invalid as a mismatched one.
+                bool homeMissing = !stationById.TryGetValue(fleet.HomeStationId, out StationRecord? home);
+                if (homeMissing || home!.FactionId != fleet.FactionId || home.DestroyedAtTick > 0 || home.Health <= 0f)
                 {
                     StationRecord? nextHome = NearestLivingStation(pirateStations, fleet.Position, excludeId: 0);
                     if (nextHome != null)
@@ -422,25 +441,31 @@ public static class WarSystem
             {
                 convoy.FactionId = FactionModel.Pirates;
             }
-            bool fromValid = stationById.TryGetValue(convoy.FromStationId, out StationRecord? fromStation)
-                && fromStation.FactionId == convoy.FactionId && fromStation.DestroyedAtTick == 0 && fromStation.Health > 0f;
-            bool toValid = stationById.TryGetValue(convoy.ToStationId, out StationRecord? toStation)
-                && toStation.FactionId == convoy.FactionId && toStation.DestroyedAtTick == 0 && toStation.Health > 0f;
-            if (!fromValid)
+            // Bugfix (iceman-14 major): retarget endpoints to pirate stations ONLY for convoys that are
+            // pirates now (converted loser remnants or already pirates). Winner/trader/miner/mercenary
+            // convoys must never be silently redirected to a pirate station.
+            if (convoy.FactionId == FactionModel.Pirates)
             {
-                StationRecord? nextFrom = NearestLivingStation(pirateStations, convoy.Position, excludeId: toValid ? convoy.ToStationId : 0);
-                if (nextFrom != null)
+                bool fromValid = stationById.TryGetValue(convoy.FromStationId, out StationRecord? fromStation)
+                    && fromStation.FactionId == convoy.FactionId && fromStation.DestroyedAtTick == 0 && fromStation.Health > 0f;
+                bool toValid = stationById.TryGetValue(convoy.ToStationId, out StationRecord? toStation)
+                    && toStation.FactionId == convoy.FactionId && toStation.DestroyedAtTick == 0 && toStation.Health > 0f;
+                if (!fromValid)
                 {
-                    convoy.FromStationId = nextFrom.Id;
-                    fromValid = true;
+                    StationRecord? nextFrom = NearestLivingStation(pirateStations, convoy.Position, excludeId: toValid ? convoy.ToStationId : 0);
+                    if (nextFrom != null)
+                    {
+                        convoy.FromStationId = nextFrom.Id;
+                        fromValid = true;
+                    }
                 }
-            }
-            if (!toValid)
-            {
-                StationRecord? nextTo = NearestLivingStation(pirateStations, convoy.Position, excludeId: fromValid ? convoy.FromStationId : 0);
-                if (nextTo != null)
+                if (!toValid)
                 {
-                    convoy.ToStationId = nextTo.Id;
+                    StationRecord? nextTo = NearestLivingStation(pirateStations, convoy.Position, excludeId: fromValid ? convoy.FromStationId : 0);
+                    if (nextTo != null)
+                    {
+                        convoy.ToStationId = nextTo.Id;
+                    }
                 }
             }
             for (int s = 0; s < convoy.Ships.Count; s++)

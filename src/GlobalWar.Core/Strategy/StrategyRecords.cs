@@ -193,6 +193,16 @@ public sealed class StrategyEvent
     public string Summary { get; set; } = "";
 }
 
+/// <summary>
+/// 7.6: consecutive ticks a pending real-battle pair has spent outside every anchor's 35 km zone
+/// (schema v5). Non-zero entries only; sorted by Pair (ordinal); each Pair is in PendingPairs.
+/// </summary>
+public sealed class PendingGraceEntry
+{
+    public string Pair { get; set; } = "";
+    public int Ticks { get; set; }
+}
+
 public sealed class StrategyState
 {
     public int Version { get; set; } = 1;
@@ -204,6 +214,10 @@ public sealed class StrategyState
     public List<SectorState> Sectors { get; set; } = new List<SectorState>();
     public List<StrategyEvent> Events { get; set; } = new List<StrategyEvent>();
     public List<string> PendingPairs { get; set; } = new List<string>();
+    /// <summary>7.6: out-of-zone grace counters per pending pair (schema v5, sorted by Pair; empty when in zone).</summary>
+    public List<PendingGraceEntry> PendingGrace { get; set; } = new List<PendingGraceEntry>();
+    /// <summary>7.6: pending pairs that exceeded the grace window and wait for runtime force-dematerialization (sorted).</summary>
+    public List<string> PendingBreaks { get; set; } = new List<string>();
     public long LastEventId { get; set; }
     public int NextFleetId { get; set; }
     public int NextConvoyId { get; set; }
@@ -233,13 +247,15 @@ public sealed class StrategyState
             NextShipId = NextShipId,
             Factions = new FactionState
             {
-                Reputation = Factions == null
+                Reputation = Factions == null || Factions.Reputation == null
                     ? new SortedDictionary<int, float>()
                     : new SortedDictionary<int, float>(Factions.Reputation)
             },
             Tuning = Tuning == null ? new StrategyTuning() : CloneTuning(Tuning),
             War = CloneWar(War),
-            PendingPairs = PendingPairs == null ? new List<string>() : new List<string>(PendingPairs)
+            PendingPairs = PendingPairs == null ? new List<string>() : new List<string>(PendingPairs),
+            PendingGrace = ClonePendingGrace(PendingGrace),
+            PendingBreaks = PendingBreaks == null ? new List<string>() : new List<string>(PendingBreaks)
         };
         if (Fleets != null)
         {
@@ -353,6 +369,19 @@ public sealed class StrategyState
             }
         }
         return clone;
+    }
+
+    private static List<PendingGraceEntry> ClonePendingGrace(List<PendingGraceEntry>? grace)
+    {
+        var list = new List<PendingGraceEntry>();
+        if (grace == null) return list;
+        for (int i = 0; i < grace.Count; i++)
+        {
+            PendingGraceEntry g = grace[i];
+            if (g == null) { list.Add(null!); continue; }
+            list.Add(new PendingGraceEntry { Pair = g.Pair, Ticks = g.Ticks });
+        }
+        return list;
     }
 
     private static List<ShipRecord> CloneShips(List<ShipRecord>? ships)

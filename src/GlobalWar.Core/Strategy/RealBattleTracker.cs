@@ -67,12 +67,16 @@ public sealed class RealBattleTracker
         StrategyState state,
         IReadOnlyCollection<string> materializedUnitKeys,
         Func<string, float> strengthOf,
-        Func<string, int> factionOf)
+        Func<string, int> factionOf,
+        IReadOnlyCollection<string>? silentClosePairs = null)
     {
         if (state == null) throw new ArgumentNullException(nameof(state));
         if (materializedUnitKeys == null) throw new ArgumentNullException(nameof(materializedUnitKeys));
         if (strengthOf == null) throw new ArgumentNullException(nameof(strengthOf));
         if (factionOf == null) throw new ArgumentNullException(nameof(factionOf));
+        var silent = silentClosePairs == null || silentClosePairs.Count == 0
+            ? null
+            : new HashSet<string>(silentClosePairs, StringComparer.Ordinal);
         HashSet<string> materialized = _materializedScratch;
         materialized.Clear();
         foreach (string unitKey in materializedUnitKeys)
@@ -107,6 +111,12 @@ public sealed class RealBattleTracker
             string pairKey = toClose[i];
             Battle b = _battles[pairKey];
             _battles.Remove(pairKey);
+            // 7.6: a pair broken because every anchor left the 35 km zone is handed to the abstract
+            // layer instead: drop the tracked battle silently (no double RealBattleResolved).
+            if (silent != null && silent.Contains(pairKey))
+            {
+                continue;
+            }
             string keyA = UnitKey(b.KindA, b.IdA);
             string keyB = UnitKey(b.KindB, b.IdB);
             float sA = strengthOf(keyA);
@@ -159,6 +169,12 @@ public sealed class RealBattleTracker
         {
             string pairKey = state.PendingPairs[i] ?? "";
             if (_battles.ContainsKey(pairKey))
+            {
+                continue;
+            }
+            // 7.6: a breaking pair (zone break in progress) is handed to the abstract layer and must
+            // never (re)open a tracked real battle.
+            if (silent != null && silent.Contains(pairKey))
             {
                 continue;
             }

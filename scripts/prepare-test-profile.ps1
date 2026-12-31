@@ -66,7 +66,7 @@ if (-not $enabledMatch.Success) { throw "EnabledMods block not found in $dst" }
 $enabledReplacement = "EnabledMods`n`t[`n`t`t`"$yaml`"`n`t`t`"$modFwd`"`n`t]"
 $text = $text.Substring(0, $enabledMatch.Index) + $enabledReplacement + $text.Substring($enabledMatch.Index + $enabledMatch.Length)
 
-$trustedReplacement = "TrustedMods`n`t[`n`t`t`"$modFwd`"`n`t]"
+$trustedReplacement = "TrustedMods`n`t[`n`t`t`"$yaml`"`n`t`t`"$modFwd`"`n`t]"
 $trustedMatch = [regex]::Match($text, '(?s)TrustedMods\s*\[\s*.*?\s*\]')
 if ($trustedMatch.Success) {
     $text = $text.Substring(0, $trustedMatch.Index) + $trustedReplacement + $text.Substring($trustedMatch.Index + $trustedMatch.Length)

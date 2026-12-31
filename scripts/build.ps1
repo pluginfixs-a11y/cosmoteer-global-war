@@ -31,7 +31,7 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 # smoke cannot leave a half-assembled build\mod (DLLs without mod.rules/ships/strings).
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item -Path (Join-Path $mod '*') -Destination $out -Recurse -Force
-foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll', 'mod.rules', 'strings', 'ships', 'doodads', 'ships\giant_asteroid')) {
+foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll', 'mod.rules', 'strings', 'ships', 'doodads', 'ships\giant_asteroid', 'ships\super_engine', 'ships\heavy_grid')) {
     $path = Join-Path $out $required
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing build output: $path" }
 }
@@ -53,7 +53,15 @@ if (-not $SkipTests) {
         $loopOut | Write-Output
         throw "SimHarness --stage7-loop --hours 0.1 --determinism failed (exit $LASTEXITCODE)"
     }
-    Write-Output "SimHarness smoke ok: --quick --determinism, --stage7-loop --hours 0.1 --determinism"
+    $zoneOut = & dotnet run -c Release --no-build --project $harness -- --observer-zones --hours 0.1 --determinism 2>&1
+    $zoneText = $zoneOut -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $zoneText -notmatch 'DETERMINISM ok' -or $zoneText -notmatch 'invariants=0' `
+        -or $zoneText -notmatch 'pendingEnd=0' -or $zoneText -notmatch 'breaks=[1-9]' -or $zoneText -notmatch 'demat=[1-9]' `
+        -or $zoneText -notmatch 'mat=[1-9]' -or $zoneText -notmatch 'autobattles=[1-9]') {
+        $zoneOut | Write-Output
+        throw "SimHarness --observer-zones --hours 0.1 --determinism failed (exit $LASTEXITCODE)"
+    }
+    Write-Output "SimHarness smoke ok: --quick --determinism, --stage7-loop --hours 0.1 --determinism, --observer-zones --hours 0.1 --determinism"
 }
 
 Write-Output "Build ready: $out"

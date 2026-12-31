@@ -88,6 +88,16 @@ public static class MapDescriptions
                 top = control[i];
             }
         }
+        // Bugfix (iceman-13): a sector whose only control belongs to the neutral pseudo-faction (-1) is
+        // classified Neutral by HexSectors; never describe it as "Controlled by Neutral".
+        if (top.FactionId < 0)
+        {
+            return new MapDescription
+            {
+                Key = P + "DescSectorNeutral",
+                Args = new[] { I(q), I(r), I(pointCount) }
+            };
+        }
         string key = sectorClass == SectorClass.Contested ? P + "DescSectorContested" : P + "DescSectorControlled";
         return new MapDescription
         {

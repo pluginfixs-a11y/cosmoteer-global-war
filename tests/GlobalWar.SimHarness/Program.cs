@@ -26,6 +26,7 @@ internal static class Program
         double bucketMinutes = 5.0;
         bool determinism = false;
         bool stage7Loop = false;
+        bool observerZones = false;
         // 018 (F32): every value flag is bounds/format/finite checked; never throw IndexOutOfRange/FormatException.
         static bool HasValue(string[] a, int index) => index + 1 < a.Length;
         for (int i = 0; i < args.Length; i++)
@@ -96,6 +97,9 @@ internal static class Program
                 case "--stage7-loop":
                     stage7Loop = true;
                     break;
+                case "--observer-zones":
+                    observerZones = true;
+                    break;
                 default:
                     Console.Error.WriteLine("Unknown argument: " + args[i]);
                     return 2;
@@ -111,6 +115,10 @@ internal static class Program
         {
             Console.Error.WriteLine("Invalid --hours value (rounds to 0 ticks)");
             return 2;
+        }
+        if (observerZones)
+        {
+            return RunObserverZones(hours, seed, radius, determinism, reportPath);
         }
         if (stage7Loop)
         {
@@ -369,6 +377,264 @@ internal static class Program
         public bool Outside;
         public string Hash = "";
         public int PendingAtEnd;
+    }
+
+    private sealed class ObserverZonesResult
+    {
+        public long Ticks;
+        public long PendingEvents;
+        public long Autobattles;
+        public long Breaks;
+        public long Dematerializations;
+        public long Materializations;
+        public bool Invariants;
+        public bool Negative;
+        public bool Nan;
+        public bool Outside;
+        public string Hash = "";
+        public int PendingAtEnd;
+    }
+
+    /// <summary>7.6: Observer zone-transition contract smoke. Two hostile pinned fleets at HomeSpawn,
+    /// camera anchor moves out (2 km/tick -> 60 km), pending pair breaks after the 10-tick grace,
+    /// planner force-dematerializes it, Core closes the pair, abstract auto-battle fires after the
+    /// 120-tick transition cooldown; the anchor returns -> rematerialize -> new pending pair; then
+    /// the anchor jumps 60 km and the same cycle breaks the pair again.&lt;/summary&gt;
+    private static int RunObserverZones(double hours, ulong seed, float radius, bool determinism, string? reportPath)
+    {
+        ObserverZonesResult first = RunObserverZonesOnce(hours, seed, radius);
+        string line = string.Format(
+            CultureInfo.InvariantCulture,
+            "OBSERVER_ZONES hours={0:0.##} ticks={1} pendingEvents={2} breaks={3} demat={4} mat={5} autobattles={6} pendingEnd={7} invariants={8} negative={9} nan={10} outside={11} stateHash={12}",
+            hours, first.Ticks, first.PendingEvents, first.Breaks, first.Dematerializations, first.Materializations, first.Autobattles,
+            first.PendingAtEnd, first.Invariants ? 1 : 0, first.Negative ? 1 : 0, first.Nan ? 1 : 0, first.Outside ? 1 : 0, first.Hash);
+        Console.WriteLine(line);
+        if (determinism)
+        {
+            ObserverZonesResult second = RunObserverZonesOnce(hours, seed, radius);
+            bool secondClean = !second.Invariants && !second.Negative && !second.Nan && !second.Outside;
+            // Compare every counter the gate validates, not only the hash.
+            bool ok = secondClean && second.Hash == first.Hash && second.Ticks == first.Ticks
+                && second.PendingEvents == first.PendingEvents && second.Breaks == first.Breaks
+                && second.Dematerializations == first.Dematerializations && second.Materializations == first.Materializations
+                && second.Autobattles == first.Autobattles && second.PendingAtEnd == first.PendingAtEnd;
+            Console.WriteLine("DETERMINISM " + (ok ? "ok" : "FAIL") + " hash1=" + first.Hash + " hash2=" + second.Hash);
+            if (!ok) return 3;
+        }
+        bool failed = first.Invariants || first.Negative || first.Nan || first.Outside
+            || first.PendingEvents < 2 || first.Breaks < 2 || first.Dematerializations < 2
+            || first.Materializations < 1 || first.Autobattles < 1 || first.PendingAtEnd != 0;
+        if (!string.IsNullOrEmpty(reportPath))
+        {
+            var report = new Dictionary<string, object?>
+            {
+                ["observerZones"] = true,
+                ["hours"] = hours,
+                ["ticks"] = first.Ticks,
+                ["pendingEvents"] = first.PendingEvents,
+                ["breaks"] = first.Breaks,
+                ["materializations"] = first.Materializations,
+                ["dematerializations"] = first.Dematerializations,
+                ["autobattles"] = first.Autobattles,
+                ["pendingEnd"] = first.PendingAtEnd,
+                ["invariants"] = first.Invariants,
+                ["stateHash"] = first.Hash
+            };
+            string? dir = Path.GetDirectoryName(reportPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(reportPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+        }
+        return failed ? 1 : 0;
+    }
+
+    private static ObserverZonesResult RunObserverZonesOnce(double hours, ulong seed, float radius)
+    {
+        WorldModel world = WorldGenerator.Generate(seed, radius);
+        StrategyState state = StrategyInitializer.Create(seed, radius, world);
+        FleetRecord? fleetA = state.Fleets.FirstOrDefault(f => f.FactionId == FactionModel.CoalitionA && f.Ships.Count > 0);
+        FleetRecord? fleetB = state.Fleets.FirstOrDefault(f => f.FactionId == FactionModel.CoalitionB && f.Ships.Count > 0);
+        if (fleetA == null || fleetB == null)
+        {
+            throw new InvalidOperationException("Initial strategy state has no fleets for both coalitions");
+        }
+        WorldVector2 home = world.HomeSpawn;
+        const float halfGap = 1500f; // 3 km apart, well inside ContactMeters (8 km)
+        for (int i = 0; i < fleetA.Ships.Count; i++) fleetA.Ships[i].IsPinned = true;
+        for (int i = 0; i < fleetB.Ships.Count; i++) fleetB.Ships[i].IsPinned = true;
+        state.Fleets = new List<FleetRecord> { fleetA, fleetB }.OrderBy(f => f.Id).ToList();
+        var fleetIds = new HashSet<int>(state.Fleets.Select(f => f.Id));
+        state.PendingPairs = state.PendingPairs.Where(p =>
+        {
+            int c = p.IndexOf(':');
+            if (c <= 1) return false;
+            string l = p.Substring(0, c);
+            string r = p.Substring(c + 1);
+            return l[0] == 'F' && r[0] == 'F' && fleetIds.Contains(int.Parse(l.Substring(1), CultureInfo.InvariantCulture))
+                && fleetIds.Contains(int.Parse(r.Substring(1), CultureInfo.InvariantCulture));
+        }).ToList();
+        int lowFleetId = Math.Min(fleetA.Id, fleetB.Id);
+        int highFleetId = Math.Max(fleetA.Id, fleetB.Id);
+        string pairKey = "F" + lowFleetId.ToString(CultureInfo.InvariantCulture) + ":F" + highFleetId.ToString(CultureInfo.InvariantCulture);
+
+        var ctx = new StrategyTickContext { World = world };
+        ctx.PlayerAnchors.Add(home);
+        var result = new ObserverZonesResult();
+        float maxR = radius * StrategyInitializer.MaxPositionFraction + 1f;
+        var worldSectorKeys = new HashSet<long>();
+        for (int i = 0; i < world.Sectors.Count; i++) worldSectorKeys.Add(((long)world.Sectors[i].Q << 32) ^ (uint)world.Sectors[i].R);
+        var fieldIds = new HashSet<int>();
+        for (int i = 0; i < world.AsteroidFields.Count; i++) fieldIds.Add(world.AsteroidFields[i].Id);
+
+        // Phases: 0 wait first pending; 1 anchor slides out 2 km/tick; 2 wait break + auto-battle;
+        // 3 anchor back -> materialize -> new pending; 4 anchor jumps 60 km; 5 wait pair closed.
+        int stage = 0;
+        float anchorOffset = 0f;
+        bool wasBreaking = false;
+        bool stateBytesChecked = false;
+        long lastEventId = 0;
+        long totalTicks = (long)Math.Round(hours * 3600.0);
+        for (long t = 0; t < totalTicks; t++)
+        {
+            // Keep the two synthetic fleets in contact next to HomeSpawn; the AI must not walk them away.
+            fleetA.Position = new WorldVector2(home.X - halfGap, home.Y);
+            fleetB.Position = new WorldVector2(home.X + halfGap, home.Y);
+            foreach (FleetRecord f in new[] { fleetA, fleetB })
+            {
+                f.State = FleetState.Patrol;
+                f.TargetPosition = null;
+                f.TargetStationId = 0;
+                f.HuntPlayer = false;
+            }
+            ctx.PlayerAnchors[0] = new WorldVector2(home.X + anchorOffset, home.Y);
+
+            StrategySim.Tick(state, ctx);
+            result.Ticks++;
+
+            for (int e = 0; e < state.Events.Count; e++)
+            {
+                StrategyEvent ev = state.Events[e];
+                if (ev.Id <= lastEventId) continue;
+                lastEventId = ev.Id;
+                if (ev.Kind == StrategyEventKind.BattlePendingReal) result.PendingEvents++;
+                if (ev.Kind == StrategyEventKind.BattleResolved) result.Autobattles++;
+            }
+            bool breakingNow = state.PendingBreaks.Count > 0;
+            if (breakingNow && !wasBreaking) result.Breaks++;
+            wasBreaking = breakingNow;
+
+            // After the abstract auto-battle both sides' stale StateBytes (emulated capture marker)
+            // must be dropped so a later rematerialization falls back to blueprint + summary.
+            if (result.Autobattles > 0 && !stateBytesChecked)
+            {
+                stateBytesChecked = true;
+                foreach (FleetRecord f in new[] { fleetA, fleetB })
+                {
+                    foreach (ShipRecord s in f.Ships)
+                    {
+                        if (s.StateBytes != null || s.StateBytesVersion != 0) result.Invariants = true;
+                    }
+                }
+            }
+
+            // Exercise the real Core planner contour every tick (same shape as the live runtime).
+            var plannerRecords = new List<PlannerRecord>(2);
+            var pendingKeys = new HashSet<long>();
+            for (int i = 0; i < state.PendingPairs.Count; i++)
+            {
+                if (StrategySim.TryParsePairKey(state.PendingPairs[i], out StrategyRecordKind pka, out int pia, out StrategyRecordKind pkb, out int pib))
+                {
+                    pendingKeys.Add(MaterializationPlanner.Key(pka, pia));
+                    pendingKeys.Add(MaterializationPlanner.Key(pkb, pib));
+                }
+            }
+            var pinnedKeys = new HashSet<long>();
+            foreach (FleetRecord f in new[] { fleetA, fleetB })
+            {
+                long fk = MaterializationPlanner.Key(StrategyRecordKind.Fleet, f.Id);
+                plannerRecords.Add(new PlannerRecord
+                {
+                    Kind = StrategyRecordKind.Fleet,
+                    Id = f.Id,
+                    Position = f.Position,
+                    ShipCount = f.Ships.Count,
+                    IsCritical = StrategyRules.IsCritical(f.FactionId),
+                    IsPendingPair = pendingKeys.Contains(fk),
+                    IsBreaking = StrategySim.IsUnitInPendingBreak(state, RealBattleTracker.UnitKey(StrategyRecordKind.Fleet, f.Id))
+                });
+                if (StrategySim.IsPinned(f.Ships)) pinnedKeys.Add(fk);
+            }
+            var anchorList = new List<WorldVector2> { ctx.PlayerAnchors[0] };
+            MaterializationPlan plan = MaterializationPlanner.Plan(plannerRecords, pinnedKeys, anchorList, StrategyConstants.RealShipBudget, StrategyConstants.MaterializeRadiusMeters, StrategyConstants.DematerializeRadiusMeters, Array.Empty<long>());
+            foreach (PlannerRecord demat in plan.ToDematerialize)
+            {
+                FleetRecord? f = demat.Id == fleetA.Id ? fleetA : demat.Id == fleetB.Id ? fleetB : null;
+                if (f == null || !StrategySim.IsPinned(f.Ships)) continue;
+                // Emulate runtime dematerialization: unpin + capture StateBytes marker.
+                for (int i = 0; i < f.Ships.Count; i++)
+                {
+                    f.Ships[i].IsPinned = false;
+                    f.Ships[i].StateBytes = "ctr76";
+                    f.Ships[i].StateBytesVersion = StrategyConstants.MaxStateBytesVersion;
+                }
+                result.Dematerializations++;
+            }
+            foreach (PlannerRecord mat in plan.ToMaterialize)
+            {
+                FleetRecord? f = mat.Id == fleetA.Id ? fleetA : mat.Id == fleetB.Id ? fleetB : null;
+                if (f == null || f.Ships.Count == 0 || StrategySim.IsPinned(f.Ships)) continue;
+                // Emulate runtime materialization: pin the abstract ships.
+                for (int i = 0; i < f.Ships.Count; i++) f.Ships[i].IsPinned = true;
+                result.Materializations++;
+            }
+
+            switch (stage)
+            {
+                case 0:
+                    if (state.PendingPairs.Contains(pairKey) && state.PendingBreaks.Count == 0)
+                    {
+                        stage = 1;
+                    }
+                    break;
+                case 1:
+                    anchorOffset = MathF.Min(60_000f, anchorOffset + 2_000f);
+                    if (result.Breaks >= 1) stage = 2;
+                    break;
+                case 2:
+                    if (state.PendingPairs.Count == 0 && result.Autobattles >= 1)
+                    {
+                        // Anchor returns home; synthetic fast-forward of the 1800-tick abstract
+                        // battle cooldown so the second near real battle fits the 0.1 h gate.
+                        anchorOffset = 0f;
+                        fleetA.NextBattleTick = 0;
+                        fleetB.NextBattleTick = 0;
+                        stage = 3;
+                    }
+                    break;
+                case 3:
+                    if (result.Materializations >= 1 && state.PendingPairs.Contains(pairKey))
+                    {
+                        anchorOffset = 60_000f; // jump 60 km out of the zone in one tick
+                        stage = 4;
+                    }
+                    break;
+                case 4:
+                    if (result.Breaks >= 2) stage = 5;
+                    break;
+            }
+
+            if (t % 60 == 0 && state.Tick > 100)
+            {
+                string copyJson = StrategyHash.CanonicalJson(state);
+                StrategyState copy = StrategyHash.Deserialize(copyJson);
+                if (StrategyHash.Compute(copy) != StrategyHash.Compute(state)) result.Invariants = true;
+            }
+            Validate(state, maxR, worldSectorKeys, fieldIds, ref result.Negative, ref result.Nan, ref result.Outside, ref result.Invariants);
+            if (result.Negative || result.Nan || result.Outside || result.Invariants) break;
+            if (stage == 5 && state.PendingPairs.Count == 0 && state.PendingBreaks.Count == 0) break;
+        }
+        result.PendingAtEnd = state.PendingPairs.Count;
+        result.Hash = StrategyHash.Compute(state);
+        return result;
     }
 
     private static int RunStage7Loop(double hours, ulong seed, float radius, bool determinism, string? reportPath)
@@ -757,7 +1023,12 @@ internal static class Program
         var fleetIds = state.PendingPairs.Count > 0 ? new HashSet<int>() : null;
         var convoyIds = state.PendingPairs.Count > 0 ? new HashSet<int>() : null;
         var stationRefs = new HashSet<int>();
-        for (int i = 0; i < state.Stations.Count; i++) stationRefs.Add(state.Stations[i].Id);
+        var livingStationIds = new HashSet<int>();
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            stationRefs.Add(state.Stations[i].Id);
+            if (state.Stations[i].DestroyedAtTick <= 0 && state.Stations[i].Health > 0f) livingStationIds.Add(state.Stations[i].Id);
+        }
         var shipIds = new HashSet<int>();
         foreach (FleetRecord fleet in state.Fleets)
         {
@@ -913,18 +1184,50 @@ internal static class Program
             }
             if (sectorKeys.Count != worldSectorKeys.Count) invariants = true;
         }
+        var pendingSet = new HashSet<string>(StringComparer.Ordinal);
         string? prevPair = null;
         for (int i = 0; i < state.PendingPairs.Count; i++)
         {
             string pair = state.PendingPairs[i] ?? "";
             if (prevPair != null && string.CompareOrdinal(prevPair, pair) >= 0) invariants = true;
             prevPair = pair;
+            pendingSet.Add(pair);
             int colon = pair.IndexOf(':');
             if (colon <= 1 || colon >= pair.Length - 1) { invariants = true; continue; }
             string left = pair.Substring(0, colon);
             string right = pair.Substring(colon + 1);
             if (string.CompareOrdinal(left, right) >= 0) invariants = true;
-            if (!PendingUnitExists(left, fleetIds, convoyIds) || !PendingUnitExists(right, fleetIds, convoyIds)) invariants = true;
+            if (!PendingUnitExists(left, fleetIds, convoyIds, livingStationIds) || !PendingUnitExists(right, fleetIds, convoyIds, livingStationIds)) invariants = true;
+        }
+        // 7.6: pending grace/break bookkeeping must reference existing pending pairs, stay sorted and disjoint.
+        string? prevGrace = null;
+        for (int i = 0; i < state.PendingGrace.Count; i++)
+        {
+            PendingGraceEntry? grace = state.PendingGrace[i];
+            if (grace == null || string.IsNullOrEmpty(grace.Pair) || !pendingSet.Contains(grace.Pair)
+                || grace.Ticks <= 0 || grace.Ticks >= StrategyConstants.PendingBreakGraceTicks)
+            {
+                invariants = true;
+                continue;
+            }
+            if (prevGrace != null && string.CompareOrdinal(prevGrace, grace.Pair) >= 0) invariants = true;
+            prevGrace = grace.Pair;
+        }
+        string? prevBreak = null;
+        for (int i = 0; i < state.PendingBreaks.Count; i++)
+        {
+            string broken = state.PendingBreaks[i] ?? "";
+            if (broken.Length == 0 || !pendingSet.Contains(broken))
+            {
+                invariants = true;
+                continue;
+            }
+            if (prevBreak != null && string.CompareOrdinal(prevBreak, broken) >= 0) invariants = true;
+            prevBreak = broken;
+            for (int g = 0; g < state.PendingGrace.Count; g++)
+            {
+                if (state.PendingGrace[g] != null && state.PendingGrace[g].Pair == broken) invariants = true;
+            }
         }
     }
 
@@ -941,11 +1244,13 @@ internal static class Program
         foreach (float v in ship.Cargo.Values) CheckValue(v, ref negative, ref nan);
     }
 
-    private static bool PendingUnitExists(string key, HashSet<int>? fleetIds, HashSet<int>? convoyIds)
+    private static bool PendingUnitExists(string key, HashSet<int>? fleetIds, HashSet<int>? convoyIds, HashSet<int>? livingStationIds)
     {
-        if (key.Length < 2 || fleetIds == null || convoyIds == null) return false;
-        if (!int.TryParse(key.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return false;
+        if (key.Length < 2 || fleetIds == null || convoyIds == null || livingStationIds == null) return false;
+        if (key.Length > 2 && key[1] == '0') return false; // canonical keys only (no leading zeros)
+        if (!int.TryParse(key.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id <= 0) return false;
         if (key[0] == 'F') return fleetIds.Contains(id);
-        return key[0] == 'C' && convoyIds.Contains(id);
+        if (key[0] == 'C') return convoyIds.Contains(id);
+        return key[0] == 'S' && livingStationIds.Contains(id);
     }
 }
