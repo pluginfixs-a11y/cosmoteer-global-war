@@ -74,9 +74,9 @@
 
 - Новая логика торможения и flight assist в полёте: прямой полёт к точке без дрейфа/спирали; торможение у цели и остановка в радиусе прибытия; ручное торможение K без `MoveCommand`; повторный запуск после Recovery без кулдауна. Проверяет владелец по чеклисту ниже (по договорённости в игре это делает владелец, агент проверяет только краши).
 - `LIMIT DIST>100km`: полёт за 100 км от центра, камера (`ClampWorldViewLoc`), pathfinder (`IsPassable`), возврат.
-- Срыв зарядки уроном (`BOOST charge cancelled by damage`): не воспроизводился.
+- Срыв зарядки уроном (`BOOST charge cancelled by damage`): проверен 31.12.2026 (7.8, итерация 026, см. ниже).
 - `super_engine` save/load: сохранение/загрузка корабля и игры с деталью; точный текст/поведение сейва без мода.
-- Потолок x10 (нужно 5 сверх-двигателей при массе <= 3000 т) и поведение на крупных кораблях.
+- Потолок x10 (нужно 5 сверх-двигателей при массе <= 3000 т) проверен 31.12.2026 (7.8, `globalwar.boost_probe`, 106.7 т, m=10); поведение на крупных кораблях - только формулы/тесты `BoostMathTests`.
 - Кооп 2-4, реальный кооп 2 ПК (стоп-гейт G1, Этап 2).
 
 ## Чеклист владельцу в игре
@@ -149,3 +149,11 @@
 
 - Итог 020 (после правок ревью): 498/498 тестов, `PATCHES applied=30 failed=0`, 50 ч `stateHash=60a271252146656e` `DETERMINISM ok` `invariants=0`, чистый смоук 30/0 + `STRAT blueprints ok=44 missing=0`, dev-зонд удалён. Ванильный обзор ~410 м закрыт постфиксом `combat.weapon.SensorSightRadius` (x4; после багфикса 30.12.2026 - глобально во всех режимах вместе с rules x4, см. `Tech_Combat.md`); повторный бой 10v10 после него не перезапускался.
 - Багфикс 7.1/7.2 (30.12.2026, 12 багхантеров, `specs/019-stage7/bughunt-7.1-7.2/`): исправлены sight x4 (глобально), утечка visual-эффекта жара вне 30 км, fail-closed runtime-ошибки жара, солнце-безопасная раскладка мира/стратегии (HomeSpawn/точки/поля/станции/флоты/конвои вне 30 км, fallback пиратских баз на 100k, heat-push+overlap в `StrategyAdapter.CreateShip`), `Crew` default -1 с валидатором `<-1`, `BeamRangeT(NaN)=1`, кэш ID falloff/снимок `MaxRange`, скрипты install/build/prepare (чистка payload, все top-level ассеты, проверка до очистки, portable профиль), тесты/доки. Лимиты вне GW (стена 2M, скорость Infinity) и `MaxBorders` (только наследующие `base_ship.rules`) - принятое глобальное поведение, задокументировано. Новые числа/хеши - в `7.2-combat`/`bughunt-7.1-7.2/audit.md`.
+
+## Итерация 026 (31.12.2026, 7.8): потолок x10, логи буста и конвоев ИИ в игре
+
+- x10 проверен в игре: тестовый чертёж `globalwar.boost_probe` (`mod/ships/boost_probe/`, генератор `scripts/build_boost_probe_ship.py`: `Model-L` + 5 `globalwar.super_engine` + 1 `cosmoteer.shield_gen_small` + structure-подложка, 54 детали), масса 106.7 т (<=3000 т) -> `BOOST toggle ... plannedM=10 super=5 mass=106,7` и `BOOST ship=... Idle->Charging m=10 super=5`; ванильный `Model-S` (65.7 т, 0 сверх-двигателей) -> `plannedM=5 super=0` (`m=5`). В Charging/Active/Recovery `SystemsEnabled=false`, `Weapon.HasPermissionToFire()=0`, `ArcShield.ValidateShieldHit()=false` (лог `SCENE boost ... systems=0 shieldHit=0 weaponFire=0`); до старта в Idle щит заряжен (`shields=6000`), после Recovery->Idle системы снова включены. Детали и логи - `docs/Tech_Combat.md` §7.8, `specs/019-stage7/7.8-mvp/audit.md`.
+- Срыв зарядки уроном проверен: `BOOST charge cancelled by damage ship=... phase=Charging` + `Charging->Recovery` (корабль с 5 сверх-двигателями в 0.8 км от флотов B, hp 0.998/1.000). Строка добавлена в `BoostManager.OnPartDamaged` (human, только Charging; поведение не изменилось).
+- ИИ (Q113): добавлены логи `BOOST ai start ship=... -> Charging plannedM=...` в `TryStartAiBoost` и `BOOST ai cancel ship=... phase=... reason=...` для AI-стартовавших в `ForceCancelToIdle` (раньше писались только для human). В игре: `mvpai` - `BOOST ai start ... plannedM=5` за 30 км до врага, `BOOST ai cancel ... phase=Active reason=combat` при сближении до 30 км (`HasHostileNearby`), после контакта активных AI-бустов 0.
+- QuickSave/QuickLoad в середине боя с активным бустом: `BOOST snapshot cancel` перед снимком, после загрузки буст `Idle` (не сериализуется, `PrepareBoostSnapshotsForSave`), сцена/сейв без дублей (`STRAT adopt tagged=20 stale=0` в момент боя, `tagged=83 stale=0` в штатном сейве).
+- `BoostMathTests`: добавлены границы `ComputeMultiplier(5, 3000)=10`, `(0, 3000)=5`, `(5, 3001)<10`; `BoostProbeBlueprintTests` проверяет регистрацию чертежа, meta/hash и whitelist `build.ps1`.

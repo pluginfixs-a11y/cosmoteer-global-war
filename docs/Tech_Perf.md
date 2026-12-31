@@ -98,7 +98,7 @@
 - ПК: Ryzen 5 5600 (6/12), 32 ГБ RAM, RX 580 (вывод), Windows 10 19045; игра Cosmoteer 0.30.5a, RU, 1920x1080 Dpi125, ClockScale x1, Observer (якорь = камера), `--no-audio`.
 - Профиль `.test-run`: `scripts/prepare-test-profile.ps1` копирует сборку `build\mod` и настройки владельца; запуск `steam -applaunch 799600 --rootsavepath <repo>\.test-run\save --rootcachepath <repo>\.test-run\cache --no-audio`, кнопка Continue (сохранение Observer 425k `Quick-Save 2026-12-31_03-08-02.savedgame`, сид мира `141296857001809201`, схема v5, `NormalPlus`), после появления `SCENE start` в логе - снять паузу (Space; игра стартует на паузе).
 - Сид состава сцен: `123456789` (выбор чертежей `BlueprintCatalog.Pick` и раскладка); сид мира - из сейва.
-- Инструмент: временный сценарный хук `G2Scenario` (`gw-scene.json` в `Mods\globalwar`, см. §7.3) + штатный `WorldPerfProbe` + строки `STRAT tick`, `RADAR tick`/`RADAR scene`, `SCENE done` в `global-war.log`; хелпер `D:\Temp\gw77_measure.ps1` (не в репо) прогоняет одну сцену N повторов и копирует лог в `D:\Temp\gw77_<scene>.log`, сводка - `D:\Temp\gw77_summary.ps1`.
+- Инструмент: временный сценарный хук `G2Scenario` (`gw-scene.json` в `Mods\globalwar`, см. §7.3; удалён после приёмки 7.8 31.12.2026, см. §7.6) + штатный `WorldPerfProbe` + строки `STRAT tick`, `RADAR tick`/`RADAR scene`, `SCENE done` в `global-war.log`; хелпер `D:\Temp\gw77_measure.ps1` (не в репо) прогоняет одну сцену N повторов и копирует лог в `D:\Temp\gw77_<scene>.log`, сводка - `D:\Temp\gw77_summary.ps1`.
 
 ### 7.2 Сцены, длительность, повторы, пороги
 
@@ -133,7 +133,7 @@
 
 Лимиты размера состояния в `SCENE done`: `stateJsonChars` <= 4 000 000 (базовый StateJson ~1.76-1.86 МБ, сценарии G2 не должны его превышать), `stateBytes` + `protectedBytes` <= 2 000 000 символов base64 (отдельной константы `StateBytesBudgetBytes` в коде нет; protected = pinned или pending-пара, `StrategyRuntimeRules.IsProtectedFromPrune`; критические фракции - только приоритет при вытеснении).
 
-### 7.4 Результаты замеров (финальная сборка 632 теста, `GlobalWar.dll` SHA256 `6A56FF2D…`, `A_GlobalWarCore.dll` `A0FAE13B…`)
+### 7.4 Результаты замеров (сборка 7.7: 632 теста, `GlobalWar.dll` SHA256 `6A56FF2D…`, `A_GlobalWarCore.dll` `A0FAE13B…`; финал 7.8: 635 тестов, `GlobalWar.dll` `3DBD0596…`, `A_GlobalWarCore.dll` `8008C8E6…`, см. §7.6)
 
 Стенд: `.test-run`, канонический сейв `Quick-Save 2026-12-31_03-08-02.savedgame` (перед каждой сценой `.test-run\Saved Games` очищается до него, `AutoSave=false` в профиле), 3 повтора на сцену; в сводке - худший повтор (`min` по `fpsAvg/fpsMin/fpsP5`, `max` по `frameMsP95/frameMsMax`). Логи: `D:\Temp\gw77_<scene>.log`; сводка: `D:\Temp\gw77_summary.ps1`. Все сцены: `SCENE validate errors=0`, `probesClosed=1` на повтор, `end=resolved` у боев и `end=closed` у observer.
 
@@ -160,3 +160,18 @@
 - Целевые пороги по `fpsAvg` выполнены: `normal` 80.4 (>=60), `heavy` 164.5 (>=60), бои 15/25/50 - 160.4/157.8/133.2 (>=60). `stasis100` `fpsMin>=30` выполнен (49.0). `battle50` держит >=60 FPS в 95% кадров (`fpsP5=62.0`, `frameMsP95=14.3-16.1 мс`), средние 133-143 FPS.
 - Формальный порог `fpsMin>=30` (1000 / худший одиночный кадр) **не выполнен**: `battle50` 1.7-11.4 (одиночные кадры 87/91/605 мс, у r3 `suspends=1`), `observer` 7.7-15.4 (65-129 мс, в т.ч. кадры кодирования `StateBytes` при демате), `heavy` в худшем повторе 17.5 (57.2 мс; повторы 60.8 и 49.5 прошли). В логах видны периодические ~100.2 с всплески и фоновые задачи машины (диагностика `slowAt`), а также отдельные пики дематериализации/GC; sustained-картина (avg/p5/p95) стабильна.
 - **Решение владельца 31.12.2026 (вариант 1, через смотрителя):** G2 принят по **sustained-метрикам** (`fpsAvg`/`fpsP5`: в `battle50` avg 133-143 / p5 62, `normal`/`heavy`/`stasis100`/бои 15/25 - средние в норме), одиночные пики `fpsMin` (`battle50` 1.7-11.4, `observer` 7.7-15.4 из-за демата/GC, `heavy` 17.5 в 1 из 3) зафиксированы как известный фон/аномалии одиночных кадров. Шаги Q143 A/B/D **не применяются** (`RealShipBudget=200`, `MaxPendingShips=300`, боевые сцены на Medium). **G2 и 7.7 закрыты 31.12.2026.**
+
+### 7.6 MVP 10v10 (7.8, 31.12.2026): метрики battle-зонда
+
+Сцены 7.8 запускались временным хуком (`gw-scene.json`, `G2Scenario`) и после приёмки 7.8 хук удалён: в финальной DLL строк `SCENE`/`DEV77`/`gw-scene` = 0, без файла сцен хук был тихим. Штатный battle-зонд `WorldPerfProbe` (`BeginBattle`/`End`, `WORLD perf label=battle`) остаётся в сборке. Стенд тот же, что в §7.1: канонический Observer-сейв `Quick-Save 2026-12-31_03-08-02.savedgame`, профиль `.test-run`, `AutoSave=false`, ClockScale x1.
+
+Состав: A (фракция 0) `Kingfisher` x10, B (фракция 1) `Flamelicker` x10, позиции `HomeSpawn +/- 2000 м`, сид `123456789`, лимит 600 тиков. Замеры по методике §7.2 (battle-зонд от полной материализации сторон до `RealBattleResolved`), 2 повтора одним запуском:
+
+| повтор | fpsAvg | fpsMin | fpsP5 | frameMsP95 | frameMsMax | frames | elapsedSec | ships | end |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 161.9 | 15.1 | 121.8 | 8.21 | 66.03 | 34127 | 210.8 | 69 | resolved |
+| 2 | 162.6 | 22.7 | 121.5 | 8.23 | 44.04 | 35107 | 215.9 | 76 | resolved |
+
+- Худший повтор по sustained-критерию владельца (31.12.2026, §7.5): `fpsAvg` 161.9 >= 60, `fpsP5` 121.5 >= 30. `fpsMin` 15.1 - одиночный кадр 66 мс (`slowFrames=4`, `slowAt` в логе, `suspends=0`), тот же фоновый всплеск машины, что в 7.7; Q143 A/B/D не применялись.
+- Логи: `D:\Temp\gw78_mvp10v10.log` (2 повтора), скриншот `D:\Temp\gw78_mvp10v10.png`; критерии MVP (урон/потери/победитель/дубли/фракции) - `specs/019-stage7/7.8-mvp/audit.md`.
+- Дополнительно battle-зонд в сценах 7.8: `mvpboost` fpsAvg 156.7 / fpsP5 119.1 (end=cancelled, 29 с), `mvpzone` fpsAvg 161.7 / fpsP5 121.6 (end=closed, 53 с).

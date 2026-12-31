@@ -654,6 +654,7 @@ internal static class BoostManager
             return false;
         }
         var saved = new List<ShieldResourceSnapshot>(state.ShieldSnapshots);
+        bool aiStarted = state.AiStarted;
         if (state.Timers.ForceIdle(now))
         {
             SyncPhase(ship, state, now);
@@ -661,7 +662,10 @@ internal static class BoostManager
         RestoreShieldSnapshot(ship, saved);
         state.AiStarted = false;
         state.LastNow = now;
-        if (ship.IsHumanPlayerShip)
+        // 7.8: AI cancels (BOOST ai cancel ... reason=combat/cancel/damaged) must be visible in the
+        // log even though coalition AI ships are not human-player ships; human snapshot cancels keep
+        // their existing line.
+        if (ship.IsHumanPlayerShip || aiStarted)
         {
             ModEntry.Log(logPrefix + " ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" phase=" + phase + " reason=" + reason + " at=" + now.ToString("0.###"));
         }
@@ -717,6 +721,9 @@ internal static class BoostManager
         }
         state.LastNow = now;
         state.AiStarted = true;
+        // 7.8: AI boost start is not a human ship transition (OnTransition logs human ships only),
+        // so log the start explicitly for Q113 evidence: AI boosts only out of combat on a MoveCommand.
+        ModEntry.Log("BOOST ai start ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" -> Charging plannedM=" + multiplier.ToString("0.###") + " super=" + super + " mass=" + mass.ToString("0.#") + " recovery=" + recovery.ToString("0.##") + " at=" + now.ToString("0.###"));
         SyncPhase(ship, state, now);
         return true;
     }
@@ -854,7 +861,12 @@ internal static class BoostManager
         }
         if (state.Timers.ForceRecovery(now))
         {
-            // SyncPhase/OnTransition logs the Charging->Recovery transition for the human ship; no duplicate log here.
+            // 7.8: explicit evidence for the damage-interrupt negative scenario; SyncPhase then logs the
+            // Charging->Recovery transition for the human ship.
+            if (ship.IsHumanPlayerShip)
+            {
+                ModEntry.Log("BOOST charge cancelled by damage ship=" + ShipId(ship) + " name=\"" + ShipName(ship) + "\" phase=Charging at=" + now.ToString("0.###"));
+            }
             SyncPhase(ship, state, now);
         }
     }

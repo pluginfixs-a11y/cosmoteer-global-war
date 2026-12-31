@@ -146,3 +146,37 @@
 
 - Команды: fallback-Move к живой цели pending-пары сверяет `MoveCommand.Location` с `FormationPosition(moveTarget, i, maxR)` (допуск 100 м) — движущаяся цель вне радара не теряется; pinned-флот без стратегической цели в pending-паре получает команды через fallback `fleet.Position` (Attack/Move к живой цели пары); без цели и без боя AI-буст отменяется (`CancelAiBoostWithoutTarget`), конвои тоже — Q113 не оставляет разгон в запрещённом режиме.
 - Снимок/экипаж: `CreateShip` после decode и установки `spawnPos` чистит legacy confirmed `AttackCommand` (Move идёт в `spawnPos`); станция в `TryGetLiveShipForUnit` проверяет `ExistsInSim`/junk; `CollectPendingKeys` заменён на scratch `_runPassPendingScratch`.
+## 7.8 (итерация 026, 31.12.2026): MVP 10v10, сверх-разгон x5-x10 в бою, негативные сценарии
+
+Проверено в `.test-run` (канонический Observer-сейв, `AutoSave=false`, профиль `.test-run`, сид состава `123456789`; временный сценарный хук `gw-scene.json` удалён после приёмки 7.8, в финальной DLL его строк нет). Логи: `D:\Temp\gw78_{mvp10v10,mvpboost,mvpai,mvpzone,qsl}.log`, скриншоты `D:\Temp\gw78_{mvp10v10,mvpboost,mvpai,mvpzone}.png`, итог - `specs/019-stage7/7.8-mvp/audit.md`.
+
+### MVP 10v10 (`mvp10v10`, 2 повтора одного сида)
+
+- Одна система, 2 фракции A (0) и B (1): A - `Kingfisher` x10, B - `Flamelicker` x10 (Medium, `BlueprintCatalog.Pick`), позиции `HomeSpawn +/- 2000 м` (4 км < 8 км контакт), 20 `ShipRecord`, `State=Patrol`; бой идут сами (только команды `StrategyRuntime`, ручных нет).
+- Повтор 1: `RealBattleResolved` на тике 211 (лимит 600), победитель `winner=0`, `dmgA=1.000` (B потеряла 10/10), `dmgB=0.445` (A потеряла 4/10), `dup=0`, `nan=0`, `extra=0`, `pairs=0`, `factions=0/1`. Повтор 2: тик 216, `winner=0`, `dmgA=1.000`, `dmgB=0.397`, потери 3/10 и 10/10, `dup=0`, `nan=0`, `extra=0`. Все `CRIT` ok=1 в обоих повторах; `SCENE validate errors=0`.
+- FPS (battle-зонд 7.7, таблица 7.6 `Tech_Perf.md`): r1 `fpsAvg=161.9`/`fpsMin=15.1`/`fpsP5=121.8`, r2 `162.6`/`22.7`/`121.5`; sustained-критерий владельца (31.12.2026) выполнен (`fpsAvg>=60`, `fpsP5>=30` по худшему повтору), `fpsMin` - одиночные фоновые всплески.
+
+### Сверх-разгон в бою (`mvpboost`)
+
+- Чертёж `globalwar.boost_probe` (генератор `scripts/build_boost_probe_ship.py`, `mod/ships/boost_probe/`): шаблон `Model-L` + 5 `globalwar.super_engine` + 1 `cosmoteer.shield_gen_small` + 8 structure-клеток, 54 детали, масса в игре 106.7 т (<=3000 т). Второй корабль игрока - ванильный стартовый `Model-S` (масса 65.7 т, 0 сверх-двигателей). Оба `PlayerIndex=0` (`human=1`, SP `HumanPlayersIndexes=[0]`), в Observer-сейве.
+- В бою (battle-зонд активен) нажатием тем же путём, что K (`BoostManager.HandleToggle`): `boost_probe` -> `BOOST toggle ... plannedM=10 super=5 mass=106,7` и `BOOST ship=... Idle->Charging m=10 super=5`, `Model-S` -> `plannedM=5 super=0` (`Idle->Charging m=5`). Через 10 с оба `Charging->Active` (`m=10`/`m=5`), затем под огнём B в `Active` получен урон (`SCENE boost hit tag=boost/plain phase=Active systems=0`), после ручной отмены `Active->Recovery` и `Recovery->Idle`.
+- Щиты/оружие выключены в Charging/Active/Recovery: `SCENE boost ... systems=0 shieldHit=0 weaponFire=0` (проверялись `ShipBoostState.SystemsEnabled`, `ArcShield.ValidateShieldHit`, `Weapon.HasPermissionToFire()`), до старта в Idle `systems=1 shieldRes=5900 weaponFire>0` (на спавне `shields=6000`). В Active/Recovery `shieldRes` логировался наблюдением (ванильный `BatteryConsumer` может подзаряжать хранилище при `!SystemsEnabled`, `ValidateShieldHit=false` не даёт щиту принимать урон; `ZeroShields` пишет 0 на входе в Charging и Idle).
+- Срыв разгона уроном: третий корабль игрока (`boost_probe`) в 0.8 км от B получил урон в Charging -> `BOOST charge cancelled by damage ship=... phase=Charging` + `Charging->Recovery` (hp 0.998 против 1.000 на входе в Charging), затем `Recovery->Idle systems=1`. Лог добавлен в `BoostManager.OnPartDamaged` (только лог, поведение прежнее).
+- ИИ в бою: `SCENE aiboost active=0` (у кораблей A/B нет не-Idle состояния буста, `BOOST ai start` для них нет).
+- `CRIT x10/x5/systemsOff/weaponsOff/shieldsOff/damageCancel/idleRestored/aiboost` все ok=1.
+
+### ИИ: разгон только вне боя, отмена при сближении (`mvpai`)
+
+- A (`Kingfisher` x10, `State=Patrol` + `TargetPosition` -> `mode=move`, `AllowAiBoost=true`) стартует в 34 км от B (`Flamelicker` x10, `Patrol`), A в 9 км и B в 25 км от камеры. `HasHostileNearby` 30 км не находит врага -> `TryStartAiBoost` -> `BOOST ai start ship=... name="Kingfisher" -> Charging plannedM=5 super=0 mass=238,6` (лог добавлен в `TryStartAiBoost`); при сближении до 30 км `NotifyAiCombat` -> `BOOST ai cancel ship=... phase=Active reason=combat` для всех 10 кораблей A (лог `ForceCancelToIdle` теперь пишется и для AI-стартовавших, не только human); после контакта `activeA=0 activeB=0`, `violation=0`, `CRIT aiBoostOutOfCombat/aiCancelOnContact/aiNoBoostInCombat` ok=1. Контакт 30 км (`HasHostileNearby`) - первый контур; pending-пара 8 км (`NotifyAiCombatForPendingPairs`) - второй, в этой сцене сработал первый.
+
+### Уход за 35 км (`mvpzone`)
+
+- После первой потери (`live=19 pairs=1`, 43.8 с) камера уходит на +45 км -> break пары, `STRAT dematerialize` обеих сторон F90001/F90002, автобой: `SCENE zone result real=0 battle=1 pending=0 live=0 dup=0 nan=0 extra=0`, `CRIT zone ok=1` (dematBoth=1, resolvedOnce=1, autobattle=1).
+
+### QuickSave/Load в середине боя (`qsl`)
+
+- В `mvpboost` на Active-фазе отправлены Ctrl+S (QuickSave) и Ctrl+L (QuickLoad): `BOOST snapshot cancel ship=... name="boost_probe"/"Model-S" phase=Active reason=snapshot` (буст не сериализуется, `PrepareBoostSnapshotsForSave` снимает его перед снимком), затем `MODE loaded` (новый GameRoot/менеджер), `STRAT adopt tagged=20 stale=0`, `SCENE remove probes n=3` (пробы удалены по тегу `globalwar.probe` до baseline), сцена стартует заново с чистыми `Idle`/`shields=6000`, снова доходит до всех `CRIT` и `SCENE ALLDONE`; дублей и ошибок нет.
+
+### Не проверено (7.8)
+
+- MP 2 ПК и кооп (этап 13); поведение разгона на 300k/600k и на крупных кораблях (>3000 т, x<10 - только формулы `BoostMath` и тесты); длительный бой 10v10 сверх 10 мин (лимит 600 тиков не превышался: 211/216 тиков); визуал разгона на глаз (скриншоты в `D:\Temp\gw78_*.png` - только как факт кадра, числа в логах).

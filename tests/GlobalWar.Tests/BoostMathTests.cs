@@ -58,6 +58,9 @@ public class BoostMathTests
 
         Assert.Equal(5.0, BoostMath.ComputeMultiplier(0, 1000, cfg), 6);
         Assert.Equal(10.0, BoostMath.ComputeMultiplier(5, 1000, cfg), 6);
+        Assert.Equal(10.0, BoostMath.ComputeMultiplier(5, 3000.0, cfg), 6);
+        Assert.Equal(5.0, BoostMath.ComputeMultiplier(0, 3000.0, cfg), 6);
+        Assert.True(BoostMath.ComputeMultiplier(5, 3001.0, cfg) < 10.0);
         Assert.Equal(10.0, BoostMath.ComputeMultiplier(50, 1000, cfg), 6);
         Assert.Equal(2.5, BoostMath.ComputeMultiplier(0, 30000, cfg), 6);
         Assert.Equal(7.5, BoostMath.ComputeMultiplier(5, 30000, cfg), 6);

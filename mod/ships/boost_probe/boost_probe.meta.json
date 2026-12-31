@@ -1,0 +1,83 @@
+{
+  "id": "globalwar.boost_probe",
+  "file": "boost_probe.ship.png",
+  "template": "Model-L",
+  "parts": 54,
+  "hull_parts": 40,
+  "super_engines": 5,
+  "shield_generators": 1,
+  "structure_filler": 8,
+  "doors": 26,
+  "width_tiles": 26,
+  "height_tiles": 14,
+  "min_x": -20,
+  "max_x": 5,
+  "min_y": -7,
+  "max_y": 6,
+  "png_sha256": "5d2ff94006c07bdbf2f94e99f8033cdd453d770d14a2c07b1d80edf973be2b5d",
+  "png_bytes": 5739,
+  "image_size": 512,
+  "embedded_bytes": 1351,
+  "source_template": "Data/builtin_ships/Starter/Model-L.ship.png",
+  "generator": "scripts/build_boost_probe_ship.py",
+  "super_engines_positions": [
+    [
+      -20,
+      -1
+    ],
+    [
+      -18,
+      -1
+    ],
+    [
+      -16,
+      -1
+    ],
+    [
+      -14,
+      -1
+    ],
+    [
+      -12,
+      -1
+    ]
+  ],
+  "shield_position": [
+    -10,
+    -1
+  ],
+  "structure_cells": [
+    [
+      -4,
+      1
+    ],
+    [
+      -4,
+      0
+    ],
+    [
+      -4,
+      -1
+    ],
+    [
+      -4,
+      -2
+    ],
+    [
+      -5,
+      -2
+    ],
+    [
+      -6,
+      -2
+    ],
+    [
+      -7,
+      -2
+    ],
+    [
+      -8,
+      -2
+    ]
+  ]
+}
