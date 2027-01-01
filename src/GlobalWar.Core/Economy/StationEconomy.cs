@@ -461,18 +461,33 @@ public static class EconomyRules
     {
         var recovered = new SortedDictionary<string, float>(StringComparer.Ordinal);
         if (ship == null || station == null) return recovered;
-        if (!Enum.IsDefined(typeof(ShipRole), ship.Role) || !Enum.IsDefined(typeof(ShipClass), ship.Class)) return recovered;
+        SortedDictionary<string, float> shares = SalvageShares(ship, tuning);
+        foreach (KeyValuePair<string, float> kv in shares)
+        {
+            float added = AddStock(station, kv.Key, kv.Value, OverflowCap);
+            if (added > 0f) recovered[kv.Key] = added;
+        }
+        return recovered;
+    }
+
+    /// <summary>
+    /// 8.7: raw salvageable shares of a lost ship (SalvageFraction of its material cost, rounded),
+    /// without crediting any station. RecordShipLosses stores them in a WreckRecord; WreckRules.Tick
+    /// later credits the nearest living station (or loses them on expiry).
+    /// </summary>
+    public static SortedDictionary<string, float> SalvageShares(ShipRecord? ship, StrategyTuning? tuning)
+    {
+        var shares = new SortedDictionary<string, float>(StringComparer.Ordinal);
+        if (ship == null || !Enum.IsDefined(typeof(ShipRole), ship.Role) || !Enum.IsDefined(typeof(ShipClass), ship.Class)) return shares;
         tuning ??= new StrategyTuning();
         float fraction = float.IsFinite(tuning.SalvageFraction) ? Math.Clamp(tuning.SalvageFraction, 0f, 1f) : 0.4f;
-        if (fraction <= 0f) return recovered;
+        if (fraction <= 0f) return shares;
         ShipCost cost = GetShipCost(ship.Class, ship.Role, tuning);
         foreach (KeyValuePair<string, float> kv in cost.Resources)
         {
             float amount = Round3(kv.Value * fraction);
-            if (amount <= 0f) continue;
-            float added = AddStock(station, kv.Key, amount, OverflowCap);
-            if (added > 0f) recovered[kv.Key] = added;
+            if (amount > 0f && ResourceCatalog.IsKnown(kv.Key)) shares[kv.Key] = amount;
         }
-        return recovered;
+        return shares;
     }
 }

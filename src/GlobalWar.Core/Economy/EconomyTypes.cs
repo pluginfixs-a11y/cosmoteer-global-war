@@ -58,6 +58,11 @@ public sealed class EconomyState
     public long NormalTripTicksTotal { get; set; }
     public float SuperEngineSupplyUsed { get; set; }
     public float NormalSupplyUsed { get; set; }
+    // 8.7: wreck accounting counters (active wrecks live in StrategyState.Wrecks).
+    public long WrecksCreated { get; set; }
+    public long WrecksSalvaged { get; set; }
+    public long WrecksExpired { get; set; }
+    public long WrecksDiscarded { get; set; }
 }
 
 /// <summary>

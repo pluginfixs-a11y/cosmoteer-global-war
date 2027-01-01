@@ -22,6 +22,7 @@ internal static class BoostPatches
 {
     private static int _tickErrors;
     private static int _tunnelTickErrors;
+    private static int _anchorTickErrors;
     // Reviewer 8.6b: true only while Command.GetDesiredLinearSRA is on the stack; the angular axis
     // (GetDesiredRotationalSRA) also calls CalculateDecelerationDistance and must not be zeroed.
     [ThreadStatic] private static bool _linearSraCall;
@@ -106,6 +107,19 @@ internal static class BoostPatches
         finally
         {
             _linearSraCall = false;
+        }
+        // 8.7: anchor hold and GlobalWar solar gravity run last and in their own error scope.
+        try
+        {
+            AnchorManager.Tick(__instance);
+        }
+        catch (Exception ex)
+        {
+            _anchorTickErrors++;
+            if (_anchorTickErrors <= 5 || _anchorTickErrors % 100 == 0)
+            {
+                ModEntry.Log("ANCHOR tick error #" + _anchorTickErrors + ": " + ex);
+            }
         }
     }
 

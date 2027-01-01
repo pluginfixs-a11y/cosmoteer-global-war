@@ -121,5 +121,13 @@ public sealed class StrategyTuning
     public int TunnelActivationCooldownTicks { get; set; } = 900;
     public int TunnelMaxActiveTunnels { get; set; } = 3;
 
+    // 8.7 (schema v6 additive): wreck records - salvage delay/radius, lifetime, cap and the share of
+    // a destroyed station's lost stock that lands in its wreck (rest is recorded as Lost immediately).
+    public int WreckLifetimeTicks { get; set; } = 7200;
+    public int WreckSalvageDelayTicks { get; set; } = 600;
+    public float WreckSalvageRadiusMeters { get; set; } = 60_000f;
+    public int MaxWrecks { get; set; } = 64;
+    public float StationWreckSalvageFraction { get; set; } = 0.25f;
+
     public const float DefaultStationDefense = 1f;
 }

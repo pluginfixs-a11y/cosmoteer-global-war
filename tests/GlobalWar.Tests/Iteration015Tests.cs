@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using GlobalWar.Core.AI;
 using GlobalWar.Core.Factions;
+using GlobalWar.Core.Stations;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.War;
 using GlobalWar.Core.World;
@@ -189,12 +190,29 @@ public class Iteration015Tests
             new ShipLoss(6, new WorldVector2(5f, 5f)),
             new ShipLoss(7, new WorldVector2(6f, 6f))
         };
-        foreach (ShipLoss loss in lossList)
+        // 8.7: wrecks get sequential ids in loss order; compare batch and single calls for the same input order.
+        StrategyState shuffled = a.CloneForSave();
+        List<ShipLoss> orderedLosses = lossList.OrderBy(l => l.ShipId).ToList();
+        foreach (ShipLoss loss in orderedLosses)
         {
             Assert.True(StrategySim.NotifyShipLost(a, loss.ShipId, 50, loss.Position));
         }
-        Assert.Equal(lossList.Count, StrategySim.NotifyShipsLost(b, lossList, 50));
+        Assert.Equal(orderedLosses.Count, StrategySim.NotifyShipsLost(b, orderedLosses, 50));
         Assert.Equal(StrategyHash.Compute(a), StrategyHash.Compute(b));
+        // 8.7 (goldfish drift minor): a shuffled single-call order assigns different sequential wreck ids
+        // (hash differs by design), but the wreck set (source, kind, cargo) must be identical to the ordered run.
+        foreach (ShipLoss loss in lossList)
+        {
+            Assert.True(StrategySim.NotifyShipLost(shuffled, loss.ShipId, 50, loss.Position));
+        }
+        static string WreckSignature(StrategyState s)
+        {
+            return string.Join("|", s.Wrecks!.OrderBy(w => w.SourceId).Select(w =>
+                w.SourceId + ":" + w.Kind + ":" + string.Join(",", w.Cargo.Select(kv => kv.Key + "=" + kv.Value))));
+        }
+        Assert.Equal(a.Wrecks!.Count, shuffled.Wrecks!.Count);
+        Assert.Equal(WreckSignature(a), WreckSignature(shuffled));
+        Assert.Equal(a.Wrecks!.Count, a.Wrecks!.Select(w => w.Id).Distinct().Count());
         Assert.Empty(a.Fleets);
         Assert.Empty(a.Convoys);
         Assert.Empty(a.PendingPairs);

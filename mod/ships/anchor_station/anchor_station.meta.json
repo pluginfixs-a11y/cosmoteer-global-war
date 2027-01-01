@@ -1,0 +1,27 @@
+{
+  "id": "globalwar.anchor_station",
+  "file": "anchor_station.ship.png",
+  "template": "Model-L",
+  "parts": 41,
+  "hull_parts": 40,
+  "anchor_part": "globalwar.station_anchor",
+  "anchor_position": [
+    -4,
+    -5
+  ],
+  "structure_filler": 0,
+  "doors": 26,
+  "width_tiles": 12,
+  "height_tiles": 14,
+  "min_x": -6,
+  "max_x": 5,
+  "min_y": -7,
+  "max_y": 6,
+  "png_sha256": "be887bb74d7b6e6acfd03bd8e8c332629ac397cba9feff46250b4d00064d0a19",
+  "png_bytes": 5585,
+  "image_size": 512,
+  "embedded_bytes": 1259,
+  "source_template": "Data/builtin_ships/Starter/Model-L.ship.png",
+  "generator": "scripts/build_anchor_station_ship.py",
+  "structure_cells": []
+}

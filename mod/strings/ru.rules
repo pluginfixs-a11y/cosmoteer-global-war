@@ -6,6 +6,9 @@ Parts
 	GlobalWarSuperEngine = "Сверх-двигатель"
 	GlobalWarSuperEngineIcon = "Сверх-двигатель"
 	GlobalWarSuperEngineDesc = "Экспериментальный двигатель для сверх-разгона. Работает только при зарядке и полёте на сверх-скорости. Дорогой, поздний этап."
+	GlobalWarStationAnchor = "Якорь станции"
+	GlobalWarStationAnchorIcon = "Якорь станции"
+	GlobalWarStationAnchorDesc = "Удерживает корабль или станцию в точке включения, пока включён и запитан. Тратит заряд батареи."
 }
 GlobalWar
 {

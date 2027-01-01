@@ -231,6 +231,11 @@ internal static class TunnelManager
                 {
                     continue;
                 }
+                // 8.7 seam: stations/anchor holds are never aligned by a tunnel corridor.
+                if (StationLodRuntime.HasStationTag(ship) || AnchorManager.HasActiveAnchor(ship))
+                {
+                    continue;
+                }
                 var body = ship.Physics?.Body;
                 if (body == null)
                 {
@@ -361,6 +366,13 @@ internal static class TunnelManager
                     ClearShip(ship, now, tick, "junk");
                     continue;
                 }
+                // 8.7 seam (iceman-02): stations and ships holding an active anchor are never dragged or
+                // aligned by a tunnel corridor.
+                if (StationLodRuntime.HasStationTag(ship) || AnchorManager.HasActiveAnchor(ship))
+                {
+                    ClearShip(ship, now, tick, "station");
+                    continue;
+                }
                 var body = ship.Physics?.Body;
                 if (body == null)
                 {
@@ -381,6 +393,28 @@ internal static class TunnelManager
                             hit = active[i];
                             break;
                         }
+                    }
+                }
+                // iceman-02 minor: avoid creating corridor state/cache for ships with no hit and no prior state.
+                bool hasState = States.TryGetValue(ship, out ShipTunnelState? existingState);
+                bool needsRewindCheck = hasState && existingState != null && !double.IsNaN(existingState.LastNow) && now + 1e-6 < existingState.LastNow;
+                if (hit == null && !hasState)
+                {
+                    // iceman-03 major: a tick that threw between cache.Active=true and Inside=true could
+                    // leave a stale active factor cache on a ship with no state: never skip that case.
+                    bool staleCache = Factors.TryGetValue(ship, out TunnelFactorCache? existingCache) && existingCache != null && existingCache.Active;
+                    if (!staleCache)
+                    {
+                        continue;
+                    }
+                }
+                if (hit == null && hasState && !existingState!.Inside && !needsRewindCheck)
+                {
+                    bool staleCache = Factors.TryGetValue(ship, out TunnelFactorCache? existingCache) && existingCache != null && existingCache.Active;
+                    if (!staleCache)
+                    {
+                        existingState.LastNow = now;
+                        continue;
                     }
                 }
                 ShipTunnelState state = States.GetValue(ship, _ => new ShipTunnelState());

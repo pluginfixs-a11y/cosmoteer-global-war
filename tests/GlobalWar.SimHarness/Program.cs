@@ -380,6 +380,12 @@ internal static class Program
             state.Company?.SuperEnginesOwned ?? 0, state.Company?.SuperEnginesBought ?? 0,
             state.Company?.SuperEngineSpend ?? 0f, state.Company?.SuperEngineConvoysSent ?? 0,
             supplySuper, supplyNormal));
+        // 8.7: wreck accounting summary (console; other summary lines keep their format).
+        Console.WriteLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "WRECK active={0} created={1} salvaged={2} expired={3} discarded={4}",
+            state.Wrecks?.Count ?? 0, state.Economy?.WrecksCreated ?? 0, state.Economy?.WrecksSalvaged ?? 0,
+            state.Economy?.WrecksExpired ?? 0, state.Economy?.WrecksDiscarded ?? 0));
         if (determinism)
         {
             // Second independent run with the same seed/world: state hash and counts must match.
@@ -429,8 +435,14 @@ internal static class Program
                 && e2.NormalTripTicksTotal == e1.NormalTripTicksTotal
                 && e2.SuperEngineSupplyUsed == e1.SuperEngineSupplyUsed
                 && e2.NormalSupplyUsed == e1.NormalSupplyUsed;
+            bool wreckEqual = e1 != null && e2 != null
+                && e2.WrecksCreated == e1.WrecksCreated
+                && e2.WrecksSalvaged == e1.WrecksSalvaged
+                && e2.WrecksExpired == e1.WrecksExpired
+                && e2.WrecksDiscarded == e1.WrecksDiscarded
+                && (state.Wrecks?.Count ?? 0) == (second.Wrecks?.Count ?? 0);
             bool ok = hash2 == hash && second.Fleets.Count == state.Fleets.Count && second.Convoys.Count == state.Convoys.Count
-                && second.LastEventId == state.LastEventId && second.Tick == state.Tick && companyEqual && marketEqual;
+                && second.LastEventId == state.LastEventId && second.Tick == state.Tick && companyEqual && marketEqual && wreckEqual;
             Console.WriteLine("DETERMINISM " + (ok ? "ok" : "FAIL") + " hash1=" + hash + " hash2=" + hash2);
             if (!ok) return 3;
         }
@@ -534,6 +546,11 @@ internal static class Program
                 ["normalAvgTripTicks"] = avgNormalTicks,
                 ["superEngineSupplyUsed"] = supplySuper,
                 ["normalSupplyUsed"] = supplyNormal,
+                ["wrecksActive"] = state.Wrecks?.Count ?? 0,
+                ["wrecksCreated"] = state.Economy?.WrecksCreated ?? 0,
+                ["wrecksSalvaged"] = state.Economy?.WrecksSalvaged ?? 0,
+                ["wrecksExpired"] = state.Economy?.WrecksExpired ?? 0,
+                ["wrecksDiscarded"] = state.Economy?.WrecksDiscarded ?? 0,
                 ["companySuperEnginesOwned"] = state.Company?.SuperEnginesOwned ?? 0,
                 ["companySuperEnginesBought"] = state.Company?.SuperEnginesBought ?? 0,
                 ["companySuperEngineSpend"] = state.Company?.SuperEngineSpend ?? 0f,
@@ -1547,11 +1564,11 @@ internal static class Program
                 if (state.PendingGrace[g] != null && state.PendingGrace[g].Pair == broken) invariants = true;
             }
         }
-        ValidateEconomy(state, fieldIds, fieldOres, stationRefs, ref invariants);
+        ValidateEconomy(state, fieldIds, fieldOres, stationRefs, maxR, ref outside, ref invariants);
     }
 
     /// <summary>8.1 (schema v6): harness mirror of GlobalWarStateRules.ValidateEconomy.</summary>
-    private static void ValidateEconomy(StrategyState state, HashSet<int> fieldIds, Dictionary<int, string> fieldOres, HashSet<int> stationRefs, ref bool invariants)
+    private static void ValidateEconomy(StrategyState state, HashSet<int> fieldIds, Dictionary<int, string> fieldOres, HashSet<int> stationRefs, float maxR, ref bool outside, ref bool invariants)
     {
         EconomyState? economy = state.Economy;
         if (economy == null || economy.Deposits == null || economy.ShipOrders == null)
@@ -1605,6 +1622,33 @@ internal static class Program
             || economy.SuperEngineTripTicksTotal < 0 || economy.NormalTripTicksTotal < 0) invariants = true;
         if (!float.IsFinite(economy.SuperEngineSupplyUsed) || economy.SuperEngineSupplyUsed < 0f) invariants = true;
         if (!float.IsFinite(economy.NormalSupplyUsed) || economy.NormalSupplyUsed < 0f) invariants = true;
+        // 8.7 wrecks: counters, sorted ids, cargo, ticks, NextWreckId.
+        if (economy.WrecksCreated < 0 || economy.WrecksSalvaged < 0 || economy.WrecksExpired < 0 || economy.WrecksDiscarded < 0) invariants = true;
+        if (state.Wrecks != null)
+        {
+            int prevWreckId = int.MinValue;
+            int maxWreckId = 0;
+            foreach (GlobalWar.Core.Stations.WreckRecord? w in state.Wrecks)
+            {
+                if (w == null) { invariants = true; continue; }
+                if (w.Id <= 0 || w.Id <= prevWreckId) invariants = true;
+                prevWreckId = w.Id;
+                if (w.Id > maxWreckId) maxWreckId = w.Id;
+                if (!Enum.IsDefined(typeof(GlobalWar.Core.Stations.WreckKind), w.Kind)) invariants = true;
+                if (w.SourceId < 0 || w.FactionId < -1 || w.FactionId > 5) invariants = true;
+                if (float.IsNaN(w.Position.X) || float.IsNaN(w.Position.Y) || w.Position.Length > maxR) outside = true;
+                if (w.CreatedTick < 0 || w.CreatedTick > state.Tick || w.ExpireTick < w.CreatedTick + 1) invariants = true;
+                if (w.Cargo == null || w.Cargo.Count == 0) invariants = true;
+                else
+                {
+                    foreach (KeyValuePair<string, float> kv in w.Cargo)
+                    {
+                        if (!ResourceCatalog.IsKnown(kv.Key) || !float.IsFinite(kv.Value) || kv.Value <= 0f) invariants = true;
+                    }
+                }
+            }
+            if (state.NextWreckId <= maxWreckId || state.NextWreckId <= 0) invariants = true;
+        }
         if (economy.ConvoyOrders == null) invariants = true;
         else
         {

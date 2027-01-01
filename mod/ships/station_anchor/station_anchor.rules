@@ -1,0 +1,151 @@
+// 8.7 (O-14): globalwar.station_anchor - 2x2 anchor block. Starts switched off (on_off toggle Default=0).
+// While powered (BatteryStorage has battery delivered by crew) and switched on, AnchorManager holds the
+// ship at its activation point (Activating pull -> Anchored pin) and drains the stored battery.
+// Mass = cell area * Density (2x2 * 2.5), durability = MaxHealth, energy = battery storage.
+Part : <./Data/ships/terran/base_med_part_terran_overclock.rules>/Part
+{
+	NameKey = "Parts/GlobalWarStationAnchor"
+	IconNameKey = "Parts/GlobalWarStationAnchorIcon"
+	ID = globalwar.station_anchor
+	EditorGroup = "Utilities"
+	DescriptionKey = "Parts/GlobalWarStationAnchorDesc"
+	Resources
+	[
+		[steel, 80]
+		[coil, 50]
+		[tritanium, 20]
+		[hyperium, 10]
+	]
+	Size = [2, 2]
+	PhysicalRect = [0, 0, 2, 2]
+	SaveRect = &PhysicalRect
+	BoundingRectType = Physical
+	SelectionPriority = 1
+	MaxHealth = 5000
+	Density = 2.5
+	TypeCategories = [uses_power]
+	ProhibitBelow = 0
+	ProhibitAbove = 0
+	ProhibitLeft = 0
+	ProhibitRight = 0
+	Prohibits = [default]
+	ProhibitedBy = [default]
+	IsRotateable = true
+	IsFlippable = false
+	EditorIcon
+	{
+		Texture
+		{
+			File = "icon.png"
+			SampleMode = Linear
+		}
+		Size = [64, 64]
+	}
+	Components : ^/0/Components
+	{
+		IsOperational
+		{
+			Type = MultiToggle
+			Toggles = [PowerToggle, BatteryStorage, ScorchedToggle]
+			Mode = All
+		}
+
+		PowerToggle
+		{
+			Type = UIToggle
+			ToggleID = "on_off"
+			Default = 0
+			RequiresCommand = false
+		}
+
+		ScorchedToggle
+		{
+			Type = StatusToggle
+			StatusType = cosmoteer.scorched
+			MinStatusValue = 1
+			Invert = true
+		}
+
+		BatteryStorage
+		{
+			Type = ResourceStorage
+			ResourceType = battery
+			MaxResources = 2000
+			ReceiveResourceMediaEffects = &/COMMON_EFFECTS/PowerDeliver
+		}
+
+		Graphics
+		{
+			Type = Graphics
+			Location = [1, 1]
+			OperationalToggle = IsOperational
+			Floor
+			{
+				Layer = "floors"
+				DamageLevels
+				[
+					{
+						File = "floor.png"
+						Size = [2, 2]
+					}
+					{
+						File = "floor_33.png"
+						Size = [2, 2]
+					}
+					{
+						File = "floor_66.png"
+						Size = [2, 2]
+					}
+				]
+			}
+			Walls
+			{
+				Layer = "walls"
+				DamageLevels
+				[
+					{
+						File = "walls.png"
+						Size = [2, 2]
+					}
+					{
+						File = "walls_33.png"
+						Size = [2, 2]
+					}
+					{
+						File = "walls_66.png"
+						Size = [2, 2]
+					}
+				]
+			}
+			Roof
+			{
+				Layer = "roofs"
+				DamageLevels
+				[
+					{
+						File = "roof.png"
+						NormalsFile = "roof_normals.png"
+						Size = [2, 2]
+					}
+					{
+						File = "roof_33.png"
+						NormalsFile = "roof_normals_33.png"
+						Size = [2, 2]
+					}
+					{
+						File = "roof_66.png"
+						NormalsFile = "roof_normals_66.png"
+						Size = [2, 2]
+					}
+				]
+			}
+		}
+
+		Blueprints
+		{
+			Type = BlueprintSprite
+			File = "blueprints.png"
+			Size = [2, 2]
+		}
+	}
+}

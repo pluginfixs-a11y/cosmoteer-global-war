@@ -186,6 +186,18 @@ internal static class BoostManager
         {
             return false;
         }
+        // 8.7: strategic stations and ships holding an active anchor never enter super-boost.
+        try
+        {
+            if (StationLodRuntime.HasStationTag(ship) || AnchorManager.HasActiveAnchor(ship))
+            {
+                return false;
+            }
+        }
+        catch
+        {
+            // fall through to the vanilla eligibility checks
+        }
         bool hasEngine = false;
         foreach (Thruster thruster in ship.Thrusters)
         {

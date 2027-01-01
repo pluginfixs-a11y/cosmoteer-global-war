@@ -10,6 +10,7 @@ using Cosmoteer.Ships;
 using Cosmoteer.Ships.AI;
 using Cosmoteer.Simulation;
 using GlobalWar.Core.Combat;
+using GlobalWar.Core.Stations;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Halfling.Geometry;
@@ -182,6 +183,9 @@ internal sealed class StationLodRuntime
                     OnRecordMutated?.Invoke();
                 }
                 StripStationTags(ship);
+                // iceman-03 major: link the adopted junk to the Core wreck so WreckRuntime removes it
+                // once the wreck is salvaged/expired (same contract as the live death branch).
+                LinkStationWreckTag(strategy, stationId, ship);
                 continue;
             }
             StationRecord? record = junk || !alive ? null : FindStation(strategy, stationId);
@@ -296,8 +300,25 @@ internal sealed class StationLodRuntime
                     MarkStationDestroyedSafe(strategy, state.World, record, id, "despawn", ship);
                     OnRecordMutated?.Invoke();
                 }
-                Unbind(id, removeShip: true, game.Sim);
-                ModEntry.LogOnce("STRAT station despawn record=S" + id.ToString(CultureInfo.InvariantCulture) + " reason=destroyed");
+                // iceman-03 minor: a living junk wreck must stay in the world (strip tag only), not be disposed.
+                bool junkWreck = false;
+                try { junkWreck = ship != null && !ship.IsDisposed && ship.ExistsInSim(game.Sim) && SafeIsJunk(ship); } catch { junkWreck = false; }
+                if (junkWreck)
+                {
+                    StripStationTags(ship!);
+                    LinkStationWreckTag(strategy, id, ship!);
+                    Unbind(id, removeShip: false, game.Sim);
+                    ModEntry.LogOnce("STRAT station despawn record=S" + id.ToString(CultureInfo.InvariantCulture) + " reason=destroyed wreck=kept");
+                }
+                else
+                {
+                    Unbind(id, removeShip: true, game.Sim);
+                    ModEntry.LogOnce("STRAT station despawn record=S" + id.ToString(CultureInfo.InvariantCulture) + " reason=destroyed");
+                }
+                // iceman-01 minor: a rebuilt station starts without stale failure memory.
+                _failedMaterializations.Remove(id);
+                _failedDematerializations.Remove(id);
+                _dematFailureCounts.Remove(id);
                 continue;
             }
             bool alive;
@@ -324,8 +345,17 @@ internal sealed class StationLodRuntime
                 // (Health=0, DestroyedAtTick>=1) so the planner cannot spawn a duplicate station next to the wreck.
                 MarkStationDestroyedSafe(strategy, state.World, record, id, "destroyed", ship);
                 OnRecordMutated?.Invoke();
+                int wreckId = 0;
+                if (wreckExists && ship != null)
+                {
+                    // 8.7: link the physical junk to the Core WreckRecord (WreckRuntime removes it on salvage/expiry).
+                    wreckId = LinkStationWreckTag(strategy, id, ship);
+                }
                 Unbind(id, removeShip: false, game.Sim);
-                ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
+                _failedMaterializations.Remove(id);
+                _failedDematerializations.Remove(id);
+                _dematFailureCounts.Remove(id);
+                ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture) + (wreckId > 0 ? " wreck=" + wreckId.ToString(CultureInfo.InvariantCulture) : ""));
                 continue;
             }
             try
@@ -698,9 +728,9 @@ internal sealed class StationLodRuntime
             {
                 _matJob = null;
                 Exception baseEx = loadEx.GetBaseException();
-                string loadReason = baseEx is System.IO.IOException
-                    ? "blueprint missing: " + baseEx.Message
-                    : baseEx.GetType().Name + ": " + baseEx.Message;
+                // iceman-01 major: a transient IO error (disk/lock) must stay retryable, not become a
+                // permanent "blueprint missing" failure that survives rebuild until reload.
+                string loadReason = baseEx.GetType().Name + ": " + baseEx.Message;
                 HandleMaterializeFailure(job.Id, loadReason, now);
                 return;
             }
@@ -801,6 +831,7 @@ internal sealed class StationLodRuntime
                 record.IsMaterialized = false;
                 _failedMaterializations.Remove(stationId);
                 _failedDematerializations.Remove(stationId);
+                _dematFailureCounts.Remove(stationId);
                 OnRecordMutated?.Invoke();
             }
             return;
@@ -1020,6 +1051,40 @@ internal sealed class StationLodRuntime
         {
             record.Position = finalPos;
             OnRecordMutated?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// 8.7: tags a physical station junk with globalwar.wreck.&lt;id&gt; for the newest Core WreckRecord
+    /// of this station and logs WRECK. Returns the wreck id (0 when the record has no wreck).
+    /// </summary>
+    private static int LinkStationWreckTag(StrategyState strategy, int stationId, Ship ship)
+    {
+        try
+        {
+            List<WreckRecord>? wrecks = strategy?.Wrecks;
+            if (wrecks == null || wrecks.Count == 0 || ship == null) return 0;
+            ship.Tags ??= new HashSet<ID<SimObjectSpawner>>();
+            WreckRecord? best = null;
+            for (int i = 0; i < wrecks.Count; i++)
+            {
+                WreckRecord? w = wrecks[i];
+                if (w != null && w.Kind == WreckKind.Station && w.SourceId == stationId && (best == null || w.Id > best.Id))
+                {
+                    best = w;
+                }
+            }
+            if (best == null) return 0;
+            ship.Tags.Add(new ID<SimObjectSpawner>(WreckRules.TagFor(best.Id)));
+            ModEntry.Log("WRECK station physical record=S" + stationId.ToString(CultureInfo.InvariantCulture)
+                + " wreck=" + best.Id.ToString(CultureInfo.InvariantCulture)
+                + " tick=" + strategy!.Tick.ToString(CultureInfo.InvariantCulture));
+            return best.Id;
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("WRECK tag error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
+            return 0;
         }
     }
 

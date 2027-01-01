@@ -100,6 +100,7 @@ internal sealed class StrategyRuntime
     private readonly List<WorldVector2> _anchors = new List<WorldVector2>();
     private readonly Dictionary<long, FailedMaterialization> _failedMaterializations = new Dictionary<long, FailedMaterialization>();
     private readonly RealBattleTracker _battles = new RealBattleTracker();
+    private readonly WreckRuntime _wreckRuntime = new WreckRuntime();
     private readonly StationLodRuntime _stationLod = new StationLodRuntime();
     private readonly Dictionary<long, string> _commandTargets = new Dictionary<long, string>();
     /// <summary>7.7-prep (review): per-unit partial command progress (cache key, next ship index).</summary>
@@ -565,6 +566,7 @@ internal sealed class StrategyRuntime
             _failedDematerializations.Clear();
             _dematFailureCounts.Clear();
             _stationLod.ClearFailures();
+            _wreckRuntime.Reset();
             // Bugfix (iceman-08 minor): a time rewind must not keep in-flight jobs or stale command
             // targets from the old timeline: roll back a partial materialization and drop the demat job.
             if (_matJob != null)
@@ -590,6 +592,7 @@ internal sealed class StrategyRuntime
         SyncLivePositions(liveMaxR);
         _stationLod.SyncLive(game, state, strategy, liveMaxR);
         _stationLod.UpdateJobs(game, strategy, now, _anchors);
+        _wreckRuntime.Tick(game, strategy, now);
         int ticks = 0;
         StrategyTickContext ctx = EnsureContext(state);
         while (_tickAccumulator >= 1.0 && ticks < 60)
@@ -759,6 +762,19 @@ internal sealed class StrategyRuntime
         }
         PrepareBoostSnapshotsForSave(game);
         float maxR = state.World != null ? state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction : 0f;
+        // iceman-01 major: a station ship that died this frame must be marked destroyed before the save
+        // clone is taken (RefreshSummaries alone silently skips dead/junk ships and would save it alive).
+        if (game != null && state.Strategy != null && state.World != null)
+        {
+            try
+            {
+                _stationLod.SyncLive(game, state, state.Strategy, maxR);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT save sync error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
         RefreshLiveSummaries(maxR);
         _stationLod.RefreshSummaries(game?.Sim, maxR);
         var profile = state.Profile;

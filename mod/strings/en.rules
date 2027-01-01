@@ -6,6 +6,9 @@ Parts
 	GlobalWarSuperEngine = "Super Engine"
 	GlobalWarSuperEngineIcon = "Super Engine"
 	GlobalWarSuperEngineDesc = "Experimental booster engine for super-boost. Works only while charging or flying at super speed. Expensive and late-game."
+	GlobalWarStationAnchor = "Station Anchor"
+	GlobalWarStationAnchorIcon = "Station Anchor"
+	GlobalWarStationAnchorDesc = "Holds a ship or station at its activation point while switched on and powered. Drains stored battery charge."
 }
 GlobalWar
 {

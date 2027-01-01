@@ -197,16 +197,19 @@ public static class EconomyCycle
             ShipRecord ship = ordered[i];
             if (!Enum.IsDefined(typeof(ShipRole), ship.Role) || !Enum.IsDefined(typeof(ShipClass), ship.Class)) continue;
             ShipCost cost = EconomyRules.GetShipCost(ship.Class, ship.Role, tuning);
-            StationRecord? nearest = NearestLivingStation(state, ship.Position);
-            SortedDictionary<string, float> recovered = nearest != null
-                ? EconomyRules.SalvageShip(ship, nearest, tuning)
-                : new SortedDictionary<string, float>(StringComparer.Ordinal);
+            // 8.7: salvage is no longer credited immediately; 40% goes into a wreck at the loss position
+            // (salvaged later by the nearest living station, or lost on expiry). The rest is lost now.
+            SortedDictionary<string, float> recovered = GlobalWar.Core.Stations.WreckRules.NormalizeCargo(EconomyRules.SalvageShares(ship, tuning));
             foreach (KeyValuePair<string, float> kv in cost.Resources)
             {
                 recovered.TryGetValue(kv.Key, out float got);
-                EconomyRules.RecordRecycled(economy, kv.Key, got);
                 float lost = EconomyRules.Round3(kv.Value - got);
                 if (lost > 0f) EconomyRules.RecordLost(economy, kv.Key, lost);
+            }
+            if (recovered.Count > 0)
+            {
+                // AddWreck counts WrecksCreated only when it actually creates a record.
+                GlobalWar.Core.Stations.WreckRules.AddWreck(state, GlobalWar.Core.Stations.WreckKind.Ship, ship.Id, ship.FactionId, ship.Position, recovered, state.Tick, tuning);
             }
         }
     }

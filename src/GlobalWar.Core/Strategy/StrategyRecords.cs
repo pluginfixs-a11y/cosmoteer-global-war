@@ -4,6 +4,7 @@ using GlobalWar.Core.Company;
 using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
+using GlobalWar.Core.Stations;
 using GlobalWar.Core.War;
 
 namespace GlobalWar.Core.Strategy;
@@ -283,6 +284,13 @@ public sealed class StrategyState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public List<TunnelRecord>? Tunnels { get; set; }
 
+    /// <summary>8.7: rubble/derelict wreck records (additive to schema v6; JSON null on manual edits is backfilled by NormalizeWrecksV6).</summary>
+    public List<WreckRecord>? Wrecks { get; set; } = new List<WreckRecord>();
+
+    /// <summary>8.7: next wreck id (sorted unique ids; 1 on fresh state, NormalizeWrecksV6 repairs missing values).</summary>
+    public int NextWreckId { get; set; } = 1;
+
+
     /// <summary>8.3: runtime-only de-dup of ConvoyRaided events (one per convoy per tick); never serialized.</summary>
     [JsonIgnore]
     public long RaidEventTick { get; set; }
@@ -305,6 +313,7 @@ public sealed class StrategyState
             NextConvoyId = NextConvoyId,
             NextStationId = NextStationId,
             NextShipId = NextShipId,
+            NextWreckId = NextWreckId,
             // Preserve a null Economy as null (do not mask corruption by inventing an empty block).
             Economy = Economy == null ? null! : CloneEconomy(Economy),
             // 8.4: same fail-closed rule for the company block.
@@ -379,6 +388,26 @@ public sealed class StrategyState
                     IsPlayerCompany = c.IsPlayerCompany,
                     HasSuperEngine = c.HasSuperEngine,
                     TripStartTick = c.TripStartTick
+                });
+            }
+        }
+        if (Wrecks != null)
+        {
+            clone.Wrecks = new List<WreckRecord>();
+            for (int i = 0; i < Wrecks.Count; i++)
+            {
+                WreckRecord w = Wrecks[i];
+                if (w == null) { clone.Wrecks.Add(null!); continue; }
+                clone.Wrecks.Add(new WreckRecord
+                {
+                    Id = w.Id,
+                    Kind = w.Kind,
+                    SourceId = w.SourceId,
+                    FactionId = w.FactionId,
+                    Position = w.Position,
+                    Cargo = w.Cargo == null ? new SortedDictionary<string, float>(System.StringComparer.Ordinal) : new SortedDictionary<string, float>(w.Cargo, System.StringComparer.Ordinal),
+                    CreatedTick = w.CreatedTick,
+                    ExpireTick = w.ExpireTick
                 });
             }
         }
@@ -576,6 +605,10 @@ public sealed class StrategyState
         clone.NormalTripTicksTotal = economy.NormalTripTicksTotal;
         clone.SuperEngineSupplyUsed = economy.SuperEngineSupplyUsed;
         clone.NormalSupplyUsed = economy.NormalSupplyUsed;
+        clone.WrecksCreated = economy.WrecksCreated;
+        clone.WrecksSalvaged = economy.WrecksSalvaged;
+        clone.WrecksExpired = economy.WrecksExpired;
+        clone.WrecksDiscarded = economy.WrecksDiscarded;
         if (economy.ConvoyOrders != null)
         {
             for (int i = 0; i < economy.ConvoyOrders.Count; i++)
@@ -706,7 +739,15 @@ public sealed class StrategyState
             ConvoySuperEngineSpeedMultiplier = t.ConvoySuperEngineSpeedMultiplier,
             ConvoySuperEngineSupplyMultiplier = t.ConvoySuperEngineSupplyMultiplier,
             NpcConvoySuperEngineChanceMid = t.NpcConvoySuperEngineChanceMid,
-            NpcConvoySuperEngineChanceLate = t.NpcConvoySuperEngineChanceLate
+            NpcConvoySuperEngineChanceLate = t.NpcConvoySuperEngineChanceLate,
+            TunnelUpkeepSuppliesPerHour = t.TunnelUpkeepSuppliesPerHour,
+            TunnelActivationCooldownTicks = t.TunnelActivationCooldownTicks,
+            TunnelMaxActiveTunnels = t.TunnelMaxActiveTunnels,
+            WreckLifetimeTicks = t.WreckLifetimeTicks,
+            WreckSalvageDelayTicks = t.WreckSalvageDelayTicks,
+            WreckSalvageRadiusMeters = t.WreckSalvageRadiusMeters,
+            MaxWrecks = t.MaxWrecks,
+            StationWreckSalvageFraction = t.StationWreckSalvageFraction
         };
     }
 

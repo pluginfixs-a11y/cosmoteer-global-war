@@ -131,19 +131,30 @@ internal static class CombatPatches
             sim.Ships.DetFindIntersectingWith(killCircle, ships);
             foreach (Ship ship in ships)
             {
-                float damageFactor = sim.Mode.GetDamageFactor(-3, ship.Metadata.PlayerIndex);
-                if (damageFactor <= 0f)
+                // iceman-02 major: same guards/try-catch as the raycast loop - one bad/disposed ship in
+                // the instant-kill circle must not fail-close GW sun heat for every other ship.
+                if (ship == null) continue;
+                try
                 {
-                    continue;
-                }
-                using TempList<Part> parts = TempList<Part>.Alloc();
-                ship.Parts.DetFindIntersectsWithWorldShape(killCircle, parts);
-                foreach (Part part in parts)
-                {
-                    if (!ship.IsInvulnerable)
+                    if (ship.IsDisposed || !ship.ExistsInSim(sim) || ship.Rules == null) continue;
+                    float damageFactor = sim.Mode.GetDamageFactor(-3, ship.Metadata.PlayerIndex);
+                    if (damageFactor <= 0f)
                     {
-                        part.OnHit(part.Health);
+                        continue;
                     }
+                    using TempList<Part> parts = TempList<Part>.Alloc();
+                    ship.Parts.DetFindIntersectsWithWorldShape(killCircle, parts);
+                    foreach (Part part in parts)
+                    {
+                        if (!ship.IsInvulnerable)
+                        {
+                            part.OnHit(part.Health);
+                        }
+                    }
+                }
+                catch (Exception killEx)
+                {
+                    ModEntry.LogOnce("7.2 combat sun kill error ship=" + ship.UniqueID + ": " + killEx.GetType().Name + ": " + killEx.Message);
                 }
             }
         }

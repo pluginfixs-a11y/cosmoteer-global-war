@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using GlobalWar;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
+using GlobalWar.Core.Stations;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 using Xunit;
@@ -60,12 +61,20 @@ public class Stage82Tests
         Assert.True(state.Economy.Stats[ResourceKind.Ammo].Consumed >= 2f);
         Assert.True(state.Economy.Stats[ResourceKind.Fuel].Consumed >= 2f);
 
-        // Loss -> salvage in the nearest living station (recycled) + remainder lost.
+        // Loss -> 8.7: 40% goes into a wreck at the loss position, the rest is lost immediately; after
+        // WreckSalvageDelayTicks the nearest living station salvages it (recycled into its stock).
         ship.Position = station.Position;
         built.Position = station.Position;
         Assert.True(StrategySim.NotifyShipLost(state, ship.Id, 700, station.Position));
-        Assert.True(state.Economy.Stats[ResourceKind.Iron].Recycled > 0f);
+        Assert.Single(state.Wrecks!);
+        Assert.Equal(WreckKind.Ship, state.Wrecks![0].Kind);
         Assert.True(state.Economy.Stats[ResourceKind.Iron].Lost > 0f);
+        Assert.Equal(0f, state.Economy.Stats[ResourceKind.Iron].Recycled);
+        WreckRules.Tick(state, 700 + state.Tuning.WreckSalvageDelayTicks, state.Tuning);
+        Assert.Empty(state.Wrecks!);
+        Assert.True(state.Economy.Stats[ResourceKind.Iron].Recycled > 0f);
+        Assert.Equal(1, state.Economy.WrecksCreated);
+        Assert.Equal(1, state.Economy.WrecksSalvaged);
         Assert.DoesNotContain(state.Fleets, f => f.Id == built.Id);
         tick++;
         Assert.True(tick > 0);
@@ -84,10 +93,15 @@ public class Stage82Tests
         Assert.Empty(station.Inventory);
         Assert.NotNull(station.InsuranceInventory);
         Assert.Equal(50f, station.InsuranceInventory![ResourceKind.Iron]);
-        Assert.Equal(50f, state.Economy.Stats[ResourceKind.Iron].Lost);
-        // Second destroy call is idempotent: no duplicate loss/insurance.
+        // 8.7: 25% of the lost 50 goes into the station wreck (12.5), the rest (37.5) is lost immediately.
+        Assert.Equal(37.5f, state.Economy.Stats[ResourceKind.Iron].Lost);
+        Assert.Single(state.Wrecks!);
+        Assert.Equal(WreckKind.Station, state.Wrecks![0].Kind);
+        Assert.Equal(12.5f, state.Wrecks[0].Cargo[ResourceKind.Iron]);
+        // Second destroy call is idempotent: no duplicate loss/insurance/wreck.
         StrategySim.MarkStationDestroyedByShip(state, World.Value, station, StrategyFactions.CoalitionB, 55);
-        Assert.Equal(50f, state.Economy.Stats[ResourceKind.Iron].Lost);
+        Assert.Equal(37.5f, state.Economy.Stats[ResourceKind.Iron].Lost);
+        Assert.Single(state.Wrecks!);
 
         // Rebuild after StationRebuildTicks (3 h): new stock + 30% of the insurance returned (recycled).
         station.DestroyedAtTick = 1;
@@ -151,6 +165,9 @@ public class Stage82Tests
         EconomyCycle.RecordBattleLosses(state, result.LostShips, state.Tuning);
         Assert.Equal(eventsBefore, state.Events.Count);
         Assert.True(state.Economy.Stats.Values.Sum(f => f.Lost) > 0f);
+        Assert.Equal(0f, state.Economy.Stats.Values.Sum(f => f.Recycled));
+        Assert.NotEmpty(state.Wrecks!);
+        WreckRules.Tick(state, state.Tuning.WreckSalvageDelayTicks, state.Tuning);
         Assert.True(state.Economy.Stats.Values.Sum(f => f.Recycled) > 0f);
     }
 
@@ -175,16 +192,24 @@ public class Stage82Tests
         var ship = new ShipRecord { Id = 50, Class = ShipClass.Small, Role = ShipRole.Combat, FactionId = 0, Position = spot, HealthFraction = 1f };
         SortedDictionary<string, float> before1 = new SortedDictionary<string, float>(s1.Inventory);
         EconomyCycle.RecordShipLosses(state, new[] { ship }, state.Tuning);
+        Assert.Single(state.Wrecks!);
+        WreckRules.Tick(state, state.Tuning.WreckSalvageDelayTicks, state.Tuning);
         Assert.True(s1.Inventory[ResourceKind.Iron] > before1[ResourceKind.Iron] || s1.Inventory.Values.Sum() > before1.Values.Sum());
 
-        // No living station -> everything is lost, nothing recycled.
+        // No living station -> wreck is never salvaged; after lifetime it expires into Lost (nothing recycled).
         StrategyState dead = NewState();
         foreach (StationRecord st in dead.Stations) st.DestroyedAtTick = 10;
         dead.Tick = 100;
         float recycledBefore = dead.Economy.Stats.Values.Sum(f => f.Recycled);
         EconomyCycle.RecordShipLosses(dead, new[] { new ShipRecord { Id = 51, Class = ShipClass.Small, Role = ShipRole.Combat, FactionId = 0, Position = new WorldVector2(0f, 0f) } }, dead.Tuning);
+        Assert.Single(dead.Wrecks!);
+        WreckRules.Tick(dead, 100 + dead.Tuning.WreckSalvageDelayTicks, dead.Tuning);
+        Assert.Single(dead.Wrecks!); // no living station: still waiting
+        WreckRules.Tick(dead, 100 + dead.Tuning.WreckLifetimeTicks, dead.Tuning);
+        Assert.Empty(dead.Wrecks!);
         Assert.Equal(recycledBefore, dead.Economy.Stats.Values.Sum(f => f.Recycled));
         Assert.True(dead.Economy.Stats[ResourceKind.Iron].Lost >= 20f);
+        Assert.Equal(1, dead.Economy.WrecksExpired);
     }
 
     [Fact]
@@ -319,12 +344,14 @@ public class Stage82Tests
         foreach (ConvoyRecord convoy in b.Convoys) convoy.Ships.Reverse();
         StrategyTickContext ctxA = Ctx();
         StrategyTickContext ctxB = Ctx();
-        for (int i = 0; i < 120; i++)
+        // 8.7: run past WreckSalvageDelayTicks so deferred salvage (Recycled) is exercised too.
+        for (int i = 0; i < 660; i++)
         {
             StrategySim.Tick(a, ctxA);
             StrategySim.Tick(b, ctxB);
         }
         Assert.Equal(StrategyHash.Compute(a), StrategyHash.Compute(b));
+        Assert.True(a.Economy.Stats.Values.Sum(f => f.Recycled) > 0f || a.Wrecks!.Count > 0);
         foreach (string id in ResourceCatalog.Ids)
         {
             Assert.Equal(a.Economy.Stats[id].Produced, b.Economy.Stats[id].Produced);

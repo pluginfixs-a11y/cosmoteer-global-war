@@ -34,7 +34,7 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 # smoke cannot leave a half-assembled build\mod (DLLs without mod.rules/ships/strings).
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item -Path (Join-Path $mod '*') -Destination $out -Recurse -Force
-foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll', 'mod.rules', 'strings', 'ships', 'doodads', 'ships\giant_asteroid', 'ships\super_engine', 'ships\heavy_grid', 'ships\boost_probe')) {
+foreach ($required in @('GlobalWar.dll', 'A_GlobalWarCore.dll', 'mod.rules', 'strings', 'ships', 'doodads', 'ships\giant_asteroid', 'ships\super_engine', 'ships\heavy_grid', 'ships\boost_probe', 'ships\station_anchor', 'ships\anchor_station')) {
     $path = Join-Path $out $required
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing build output: $path" }
 }

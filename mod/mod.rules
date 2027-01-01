@@ -28,6 +28,7 @@ Actions
 		ManyToAdd
 		[
 			&<ships/super_engine/super_engine.rules>/Part
+			&<ships/station_anchor/station_anchor.rules>/Part
 		]
 	}
 	{
@@ -37,6 +38,7 @@ Actions
 		[
 			{ ID = "globalwar.heavy_grid"; File = "ships/heavy_grid/heavy_grid.ship.png"; }
 			{ ID = "globalwar.boost_probe"; File = "ships/boost_probe/boost_probe.ship.png"; }
+			{ ID = "globalwar.anchor_station"; File = "ships/anchor_station/anchor_station.ship.png"; }
 		]
 	}
 	// 7.3 giant ore asteroids: custom 14x asteroid ship rules + 8 ore giant doodads (500+ world tiles, 100% ore).

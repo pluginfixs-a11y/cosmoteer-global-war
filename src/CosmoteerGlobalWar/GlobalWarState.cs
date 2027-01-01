@@ -9,6 +9,7 @@ using GlobalWar.Core.Company;
 using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
+using GlobalWar.Core.Stations;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.Territory;
 using GlobalWar.Core.War;
@@ -269,6 +270,8 @@ public static class GlobalWarStateRules
                 }
             }
         }
+        // 8.7: wrecks (null on pre-8.7 saves is allowed here; Deserialize/NormalizeWrecksV6 backfills it).
+        ValidateWrecks(strategy, maxR, errors);
         if (strategy.Tunnels != null)
         {
             var candidateIds = new HashSet<int>();
@@ -740,6 +743,66 @@ public static class GlobalWarStateRules
             if (economy.NextConvoyOrderId <= maxOrderId) errors.Add("strategy.economy.nextConvoyOrderId " + economy.NextConvoyOrderId + " <= max convoy order id " + maxOrderId);
             if (economy.NextConvoyOrderId <= 0) errors.Add("strategy.economy.nextConvoyOrderId must be positive");
         }
+        // 8.7 wreck counters.
+        if (economy.WrecksCreated < 0) errors.Add("strategy.economy.wrecksCreated must be >= 0");
+        if (economy.WrecksSalvaged < 0) errors.Add("strategy.economy.wrecksSalvaged must be >= 0");
+        if (economy.WrecksExpired < 0) errors.Add("strategy.economy.wrecksExpired must be >= 0");
+        if (economy.WrecksDiscarded < 0) errors.Add("strategy.economy.wrecksDiscarded must be >= 0");
+    }
+
+    /// <summary>8.7: validates the additive Wrecks list (null is tolerated for pre-8.7 saves until backfilled).</summary>
+    private static void ValidateWrecks(StrategyState strategy, float maxR, List<string> errors)
+    {
+        List<WreckRecord>? wrecks = strategy.Wrecks;
+        if (wrecks == null) return;
+        int prevId = int.MinValue;
+        int maxId = 0;
+        for (int i = 0; i < wrecks.Count; i++)
+        {
+            WreckRecord? w = wrecks[i];
+            if (w == null) { errors.Add("strategy.wrecks[" + i + "] is null"); continue; }
+            if (w.Id <= 0) errors.Add("strategy.wrecks[" + i + "] id must be > 0");
+            if (w.Id <= prevId) errors.Add("strategy.wrecks not strictly sorted at " + w.Id);
+            prevId = w.Id;
+            if (w.Id > maxId) maxId = w.Id;
+            if (!Enum.IsDefined(typeof(WreckKind), w.Kind)) errors.Add("strategy.wrecks[" + w.Id + "] invalid kind " + (int)w.Kind);
+            if (w.SourceId < 0) errors.Add("strategy.wrecks[" + w.Id + "] negative sourceId");
+            if (w.FactionId < -1 || w.FactionId > 5) errors.Add("strategy.wrecks[" + w.Id + "] unknown factionId " + w.FactionId);
+            if (!ValidPosition(w.Position, maxR)) errors.Add("strategy.wrecks[" + w.Id + "] position outside 0.9R");
+            if (w.Cargo == null) errors.Add("strategy.wrecks[" + w.Id + "].cargo is null");
+            else
+            {
+                if (w.Cargo.Count == 0) errors.Add("strategy.wrecks[" + w.Id + "].cargo is empty");
+                foreach (KeyValuePair<string, float> kv in w.Cargo)
+                {
+                    if (!ResourceCatalog.IsKnown(kv.Key)) errors.Add("strategy.wrecks[" + w.Id + "].cargo unknown resource " + kv.Key);
+                    else if (!Finite(kv.Value) || kv.Value <= 0f) errors.Add("strategy.wrecks[" + w.Id + "].cargo[" + kv.Key + "] invalid");
+                }
+            }
+            if (w.CreatedTick < 0 || w.CreatedTick > strategy.Tick) errors.Add("strategy.wrecks[" + w.Id + "] createdTick invalid");
+            if (w.ExpireTick < w.CreatedTick + 1) errors.Add("strategy.wrecks[" + w.Id + "] expireTick invalid");
+        }
+        if (strategy.NextWreckId <= maxId) errors.Add("strategy.nextWreckId " + strategy.NextWreckId + " <= max wreck id " + maxId);
+        if (strategy.NextWreckId <= 0) errors.Add("strategy.nextWreckId must be positive");
+    }
+
+    /// <summary>
+    /// 8.7: unconditional v6 backfill (called from Deserialize beside NormalizeEconomyV6): creates the
+    /// wrecks list and repairs a missing NextWreckId without touching counters or existing records.
+    /// </summary>
+    public static void NormalizeWrecksV6(StrategyState strategy)
+    {
+        if (strategy == null) return;
+        strategy.Wrecks ??= new List<WreckRecord>();
+        int maxId = 0;
+        for (int i = 0; i < strategy.Wrecks.Count; i++)
+        {
+            WreckRecord? w = strategy.Wrecks[i];
+            if (w != null && w.Id > maxId) maxId = w.Id;
+        }
+        int want = maxId == int.MaxValue ? int.MaxValue : maxId + 1;
+        if (strategy.NextWreckId < want) strategy.NextWreckId = want;
+        if (strategy.NextWreckId <= 0) strategy.NextWreckId = 1;
     }
 
     private static void ValidateShips(List<ShipRecord> ships, string owner, HashSet<int> shipIds, List<string> errors, float maxR)
@@ -976,6 +1039,12 @@ public static class GlobalWarStateRules
         if (!Finite(t.TunnelUpkeepSuppliesPerHour) || t.TunnelUpkeepSuppliesPerHour < 0f || t.TunnelUpkeepSuppliesPerHour > 1000f) errors.Add("strategy.tuning.tunnelUpkeepSuppliesPerHour invalid");
         if (t.TunnelActivationCooldownTicks < 0 || t.TunnelActivationCooldownTicks > 108000) errors.Add("strategy.tuning.tunnelActivationCooldownTicks invalid");
         if (t.TunnelMaxActiveTunnels < 0 || t.TunnelMaxActiveTunnels > 4) errors.Add("strategy.tuning.tunnelMaxActiveTunnels invalid");
+        // 8.7 wreck tuning (mirror NormalizeStage8 defaults).
+        if (t.WreckLifetimeTicks < 1 || t.WreckLifetimeTicks > 1_000_000) errors.Add("strategy.tuning.wreckLifetimeTicks invalid");
+        if (t.WreckSalvageDelayTicks < 0 || t.WreckSalvageDelayTicks >= t.WreckLifetimeTicks) errors.Add("strategy.tuning.wreckSalvageDelayTicks invalid");
+        if (!Finite(t.WreckSalvageRadiusMeters) || t.WreckSalvageRadiusMeters < 0f || t.WreckSalvageRadiusMeters > 1_000_000f) errors.Add("strategy.tuning.wreckSalvageRadiusMeters invalid");
+        if (t.MaxWrecks < 1 || t.MaxWrecks > 4096) errors.Add("strategy.tuning.maxWrecks invalid");
+        if (!Finite(t.StationWreckSalvageFraction) || t.StationWreckSalvageFraction < 0f || t.StationWreckSalvageFraction > 1f) errors.Add("strategy.tuning.stationWreckSalvageFraction invalid");
     }
 
     private static void ValidateFactions(FactionState factions, List<string> errors)
@@ -1313,6 +1382,13 @@ public static class GlobalWarStateMigrations
         if (!float.IsFinite(t.TunnelUpkeepSuppliesPerHour) || t.TunnelUpkeepSuppliesPerHour < 0f || t.TunnelUpkeepSuppliesPerHour > 1000f) t.TunnelUpkeepSuppliesPerHour = d.TunnelUpkeepSuppliesPerHour;
         if (t.TunnelActivationCooldownTicks < 0 || t.TunnelActivationCooldownTicks > 108000) t.TunnelActivationCooldownTicks = d.TunnelActivationCooldownTicks;
         if (t.TunnelMaxActiveTunnels < 0 || t.TunnelMaxActiveTunnels > 4) t.TunnelMaxActiveTunnels = d.TunnelMaxActiveTunnels;
+        // 8.7 wreck tuning backfill (legal values kept; only invalid ones replaced).
+        if (t.WreckLifetimeTicks < 1 || t.WreckLifetimeTicks > 1_000_000) t.WreckLifetimeTicks = d.WreckLifetimeTicks;
+        if (t.WreckSalvageDelayTicks < 0 || t.WreckSalvageDelayTicks >= t.WreckLifetimeTicks) t.WreckSalvageDelayTicks = Math.Min(d.WreckSalvageDelayTicks, Math.Max(0, t.WreckLifetimeTicks - 1));
+        if (!float.IsFinite(t.WreckSalvageRadiusMeters) || t.WreckSalvageRadiusMeters < 0f || t.WreckSalvageRadiusMeters > 1_000_000f) t.WreckSalvageRadiusMeters = d.WreckSalvageRadiusMeters;
+        if (t.MaxWrecks < 1 || t.MaxWrecks > 4096) t.MaxWrecks = d.MaxWrecks;
+        if (!float.IsFinite(t.StationWreckSalvageFraction) || t.StationWreckSalvageFraction < 0f || t.StationWreckSalvageFraction > 1f) t.StationWreckSalvageFraction = d.StationWreckSalvageFraction;
+        GlobalWarStateRules.NormalizeWrecksV6(strategy);
         GlobalWar.Core.Tunnels.TunnelSim.EnsureRecords(strategy, world);
         GlobalWar.Core.Tunnels.TunnelSim.InitializeFromStations(strategy, world, t);
         if (strategy.Company == null) strategy.Company = new CompanyState { Money = isMain ? t.CompanyStartMoney : 0 };
@@ -1690,6 +1766,8 @@ public static class GlobalWarStateCodec
         if (state.Strategy != null)
         {
             NormalizeEconomyV6(state.Strategy);
+            // 8.7: unconditional backfill on every v6 load (NormalizeStage8 only runs in v5->v6 migration).
+            GlobalWarStateRules.NormalizeWrecksV6(state.Strategy);
         }
         // 8.6b (reviewer): a v6 save written before 8.6b has no strategy.tunnels list; backfill it
         // here (not only on the first StrategySim.Tick) so the corridor never runs without
