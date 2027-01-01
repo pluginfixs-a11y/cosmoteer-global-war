@@ -366,8 +366,11 @@ internal sealed class AsteroidFieldLod
         // 7.3 giant reservation: a spawnable giant candidate needs 8 slots. If regular rocks filled
         // the budget above 72, evict the farthest regular rocks so the giant can appear as soon as
         // its 792 m body is within the lead radius (never starved by closer regular rocks).
-        bool giantPending = HasPendingGiantCandidate(world, state.Seed, anchors, leadRadius);
-        if (giantPending && _activeSlots > ActiveRockSlots - AsteroidLodRules.GiantSlotWeight)
+        // 036 (iceman-p7 major): the giant candidate scan is only needed when the 8-slot reserve is
+        // actually at risk (slots above the regular-rock cap). Otherwise skip the full field scan.
+        bool giantPending = _activeSlots > ActiveRockSlots - AsteroidLodRules.GiantSlotWeight
+            && HasPendingGiantCandidate(world, state.Seed, anchors, leadRadius);
+        if (giantPending)
         {
             int need = _activeSlots - (ActiveRockSlots - AsteroidLodRules.GiantSlotWeight);
             while (need > 0)
@@ -470,6 +473,10 @@ internal sealed class AsteroidFieldLod
                 return c != 0 ? c : a.Spec.Index.CompareTo(b.Spec.Index);
             });
             int batchSlots = AsteroidLodRules.SpawnBatchSlots(speed, SpawnBatchPerTick, roomSlots);
+            // 036 (iceman-p7 major): reserve check needs the pending-giant scan only when the reserve
+            // boundary is reached; reuse the earlier eviction result when it already ran.
+            bool giantReservePending = _activeSlots >= ActiveRockSlots - AsteroidLodRules.GiantSlotWeight
+                && (giantPending || HasPendingGiantCandidate(world, state.Seed, anchors, leadRadius));
             // h3/reviewer major: giants are spawned FIRST so closer regular rocks can never fill the
             // 80-slot budget (or a small per-tick batch) and starve megaroids forever.
             for (int pass = 0; pass < 2; pass++)
@@ -487,7 +494,7 @@ internal sealed class AsteroidFieldLod
                     {
                         continue;
                     }
-                    if (!giantPass && giantPending && _activeSlots >= ActiveRockSlots - AsteroidLodRules.GiantSlotWeight)
+                    if (!giantPass && giantReservePending && _activeSlots >= ActiveRockSlots - AsteroidLodRules.GiantSlotWeight)
                     {
                         // Keep the 8-slot reserve for the pending giant if its spawn failed this tick.
                         continue;

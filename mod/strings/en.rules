@@ -245,5 +245,32 @@ GlobalWar
 		KindTrade = "Trade"
 		KindMining = "Mining"
 	}
+	Comms {
+		NoStations = "No stations in comms range"
+		StationInfoFmt = "Station {0}: {1}, {2}, {3}"
+		RelationOwn = "your faction"
+		RelationEnemy = "hostile"
+		RelationNeutral = "neutral"
+		MarketFmt = "Market phase: {0}. Goods: {1}. Super engine: {2}."
+		PhaseEarly = "early"
+		PhaseMiddle = "middle"
+		PhaseLate = "late"
+		Available = "available"
+		SuperEngineAvailableFmt = "{0} (available)"
+		SuperEngineUnavailableFmt = "unavailable ({0})"
+		ReasonNotAllowed = "not allowed"
+		ReasonEarlyPhase = "early phase"
+		ReasonLowReputation = "low reputation"
+		ReasonNoMoney = "not enough money"
+		ReasonNoSuperEngine = "no super engine"
+		ReasonBadAmount = "invalid amount"
+		BuyEngine = "Buy super engine (x1)"
+		SellEngine = "Sell super engine (x1)"
+		BoughtFmt = "Bought: -{0}"
+		SoldFmt = "Sold: +{0}"
+		TradeErrorFmt = "Failed: {0}"
+		StationGone = "Station is no longer available"
+		EngineOwnedFmt = "Super engines in stock: {0}"
+	}
 }
 

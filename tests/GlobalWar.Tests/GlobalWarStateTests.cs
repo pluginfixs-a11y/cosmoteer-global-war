@@ -912,4 +912,29 @@ public class GlobalWarStateTests
         Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Serialize(state));
         Assert.Equal(3, state.SchemaVersion);
     }
+
+    [Fact]
+    public void Deserialize_LegacyDevShowWithMoney_ClearsCompanyMoneyToo()
+    {
+        // 036 (iceman-b1 major): T12 legacy/DevShow normalization must clear Strategy.Company.Money
+        // as well, otherwise ValidateState rejects the save (company money must be 0 for non-Main).
+        var state = GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 425_000f, GlobalWarPlayMode.DevShow);
+        JsonObject root = ToNode(state);
+        ((JsonObject)root["profile"]!)["money"] = 12345;
+        ((JsonObject)root["strategy"]!["company"]!)["money"] = 12345;
+        GlobalWarSaveState loaded = GlobalWarStateCodec.Deserialize(root.ToJsonString());
+        Assert.Equal(0, loaded.Profile.Money);
+        Assert.Equal(0, loaded.Strategy!.Company!.Money);
+        Assert.Empty(GlobalWarStateRules.ValidateState(loaded));
+    }
+
+    [Fact]
+    public void Deserialize_ObserverV6WithCompanyMoney_StaysRejected()
+    {
+        // v6 Observer with non-zero company money is corrupt (not legacy): fail closed as before.
+        var state = GlobalWarStateRules.CreateNew(123456789UL, GlobalWarDifficulty.NormalPlus, 425_000f, GlobalWarPlayMode.Observer);
+        JsonObject root = ToNode(state);
+        ((JsonObject)root["strategy"]!["company"]!)["money"] = 500;
+        Assert.Throws<InvalidDataException>(() => GlobalWarStateCodec.Deserialize(root.ToJsonString()));
+    }
 }

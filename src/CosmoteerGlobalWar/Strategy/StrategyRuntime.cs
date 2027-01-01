@@ -142,10 +142,6 @@ internal sealed class StrategyRuntime
     // timeout/cancel) the same battle must not silently re-arm a new probe every frame.
     private int _battleProbeBaseline = -1;
     private bool _battleProbeLatched;
-    // 8.2: economy money flow baselines for the Main player (coalition A), reset on Bind/load.
-    private float _moneyBaselineRevenue;
-    private float _moneyBaselineCost;
-    private float _moneyBaselineSpend;
     // 8.4: company wallet baseline for the Main player (settled once per Update after the tick loop).
     private int _companyMoneyBaseline;
 
@@ -156,104 +152,38 @@ internal sealed class StrategyRuntime
 
     public IReadOnlyDictionary<int, Ship> MaterializedShips => _shipsByRecordId;
 
-    /// <summary>8.2: resets money flow baselines on bind/load so past trade never pays out retroactively.</summary>
+    /// <summary>036 (comms): live station ship bound to a strategy station record, if materialized.</summary>
+    public bool TryGetMaterializedStationShip(int stationId, out Ship? ship)
+    {
+        return _stationLod.TryGetLiveShip(stationId, out ship);
+    }
+
+    /// <summary>8.4: resets the company settlement baseline on bind/load (iceman-05 minor).</summary>
     private void ResetMoneyBaselines(GlobalWarSaveState? state)
     {
-        EconomyState? economy = state?.Strategy?.Economy;
-        int faction = StrategyFactions.CoalitionA;
-        float rev = 0f, cost = 0f, spend = 0f;
-        if (economy != null)
-        {
-            economy.TradeRevenue?.TryGetValue(faction, out rev);
-            economy.TradeCost?.TryGetValue(faction, out cost);
-            economy.ShipyardSpend?.TryGetValue(faction, out spend);
-        }
-        _moneyBaselineRevenue = float.IsFinite(rev) ? rev : 0f;
-        _moneyBaselineCost = float.IsFinite(cost) ? cost : 0f;
-        _moneyBaselineSpend = float.IsFinite(spend) ? spend : 0f;
-        // iceman-05 minor: company settlement baseline belongs to the same bind/load reset so a
-        // stale baseline from a previous save can never leak into the first settlement.
         CompanyState? company = state?.Strategy?.Company;
         _companyMoneyBaseline = company != null ? Math.Max(0, company.Money) : 0;
     }
 
     /// <summary>
-    /// 8.2: in Main mode trade revenue/expenses of coalition A are applied to PlayerState.Money (the
-    /// manager mirrors it into Profile.Money on the next frame). Observer/DevShow are never touched.
+    /// Main mode: mirrors PlayerState.Money into Profile.Money and clamps a negative vanilla balance.
+    /// The NPC economy counters of Coalition A (TradeRevenue/TradeCost/ShipyardSpend) never touch
+    /// the wallet (036 money-leak fix: their payer is the NPC coalition, not the player; only the
+    /// company bridge in ApplyCompanyMoneyToPlayer moves PlayerState.Money). Observer/DevShow are
+    /// never touched.
     /// </summary>
     private void ApplyPlayerMoneyFromEconomy(GameRoot game, GlobalWarSaveState state)
     {
         if (game == null || state == null || state.PlayMode != GlobalWarPlayMode.Main) return;
-        // 8.3 (old-seam bughunt): clamp PlayerState.Money BEFORE the early returns below, so a negative
-        // vanilla balance is repaired even when there are no pending NPC deltas this frame.
         PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
-        if (ps.Money < 0)
+        int before = ps.Money;
+        int mirrored = PlayerMoneyRules.MirrorMainWallet(ps.Money, out int profileMoney);
+        if (mirrored != before)
         {
-            ps.Money = 0;
+            ps.Money = mirrored;
             _liveRevision++;
         }
-        state.Profile.Money = ps.Money;
-        EconomyState? economy = state.Strategy?.Economy;
-        if (economy == null) return;
-        int faction = StrategyFactions.CoalitionA;
-        float rev = 0f, cost = 0f, spend = 0f;
-        economy.TradeRevenue?.TryGetValue(faction, out rev);
-        economy.TradeCost?.TryGetValue(faction, out cost);
-        economy.ShipyardSpend?.TryGetValue(faction, out spend);
-        if (!float.IsFinite(rev)) rev = _moneyBaselineRevenue;
-        if (!float.IsFinite(cost)) cost = _moneyBaselineCost;
-        if (!float.IsFinite(spend)) spend = _moneyBaselineSpend;
-        float pendingRev = rev - _moneyBaselineRevenue;
-        float pendingCost = cost - _moneyBaselineCost;
-        float pendingSpend = spend - _moneyBaselineSpend;
-        if (pendingRev == 0f && pendingCost == 0f && pendingSpend == 0f) return;
-        // Only whole units are applied; fractional remainders stay pending in the baseline so
-        // sub-unit trade flows are not lost to rounding on every frame.
-        // 8.3 (old-seam bughunt): whole part without rounding up, and the baseline advances only by
-        // the delta actually applied (cap/zero clamp no longer silently eats pending money).
-        // 8.3 (post bughunt): flows can also move backwards (Q81 abort refunds TripCost from TradeCost),
-        // so a negative delta is settled symmetrically as income and never suppresses future expenses.
-        float applyRev = pendingRev >= 1f ? MathF.Floor(pendingRev) : 0f;
-        float applyCost = pendingCost >= 1f ? MathF.Floor(pendingCost) : 0f;
-        float applySpend = pendingSpend >= 1f ? MathF.Floor(pendingSpend) : 0f;
-        float refundCost = pendingCost <= -1f ? MathF.Floor(-pendingCost) : 0f;
-        if (pendingRev < 0f && rev >= 0f) _moneyBaselineRevenue = rev;
-        if (pendingSpend < 0f && spend >= 0f) _moneyBaselineSpend = spend;
-        if (applyRev <= 0f && applyCost <= 0f && applySpend <= 0f && refundCost <= 0f) return;
-        int money = ps.Money;
-        if (applyRev > 0f)
-        {
-            int next = PlayerMoneyRules.ApplyIncome(money, applyRev);
-            if (next > money) _moneyBaselineRevenue += next - money;
-            money = next;
-        }
-        if (refundCost > 0f)
-        {
-            int next = PlayerMoneyRules.ApplyIncome(money, refundCost);
-            if (next > money) _moneyBaselineCost -= next - money;
-            money = next;
-        }
-        if (applyCost > 0f)
-        {
-            int next = PlayerMoneyRules.ApplyExpense(money, applyCost);
-            if (next < money) _moneyBaselineCost += money - next;
-            money = next;
-        }
-        if (applySpend > 0f)
-        {
-            int next = PlayerMoneyRules.ApplyExpense(money, applySpend);
-            if (next < money) _moneyBaselineSpend += money - next;
-            money = next;
-        }
-        int appliedMoney = Math.Max(0, money);
-        if (appliedMoney != ps.Money)
-        {
-            ps.Money = appliedMoney;
-            // iceman-05 major: economy trade flows mutated the wallet outside the company bridge;
-            // bump the live revision so the integrity-hash cache and save header see it.
-            _liveRevision++;
-        }
-        state.Profile.Money = ps.Money;
+        state.Profile.Money = profileMoney;
     }
 
     /// <summary>
@@ -3334,16 +3264,20 @@ internal sealed class StrategyRuntime
         }
     }
 
+    private static readonly List<RealBattleResolution> EmptyResolutions = new List<RealBattleResolution>();
+
     private void SyncRegistry(GameRoot game, GlobalWarSaveState state, StrategyState strategy)
     {
-        Func<string, float> strengthOf = key => UnitStrength(strategy, key);
-        Func<string, int> factionOf = key => UnitFaction(strategy, key);
         // H1-B2 review blocker: battles must be synced every frame (not only when a ship died).
         // Materialized keys include units whose ships die this frame: a wipe is resolved by
         // CloseForWipedUnits BEFORE Sync may treat the pair as separated.
         List<RealBattleResolution> resolutions;
         if (_battles.ActiveCount > 0 || strategy.PendingPairs.Count > 0)
         {
+            // 036 (iceman-p1 major): build the tracker delegates only when there is a battle or
+            // pending pair to sync; the idle per-frame path must not allocate closures/list.
+            Func<string, float> strengthOf = key => UnitStrength(strategy, key);
+            Func<string, int> factionOf = key => UnitFaction(strategy, key);
             _materializedKeys.Clear();
             foreach (KeyValuePair<int, LiveRecordBinding> kv in _bindings)
             {
@@ -3369,7 +3303,7 @@ internal sealed class StrategyRuntime
         }
         else
         {
-            resolutions = new List<RealBattleResolution>();
+            resolutions = EmptyResolutions;
         }
         _brokenPairsScratch.Clear();
         _silentPairsScratch.Clear();
@@ -3509,7 +3443,17 @@ internal sealed class StrategyRuntime
         wipedUnits.Sort(StringComparer.Ordinal);
         if (wipedUnits.Count > 0)
         {
-            resolutions.AddRange(_battles.CloseForWipedUnits(wipedUnits, strengthOf));
+            // 036 (Goldfish major): the delegate is created here on the (rare) wipe path; resolutions
+            // may be the shared empty list when no battles/pending pairs were synced, so never AddRange into it.
+            List<RealBattleResolution> wipedResolutions = _battles.CloseForWipedUnits(wipedUnits, key => UnitStrength(strategy, key));
+            if (wipedResolutions.Count > 0)
+            {
+                List<RealBattleResolution> target = ReferenceEquals(resolutions, EmptyResolutions)
+                    ? new List<RealBattleResolution>()
+                    : resolutions;
+                target.AddRange(wipedResolutions);
+                resolutions = target;
+            }
         }
         ApplyRealBattleResolutions(strategy, state.World!, resolutions);
         StrategySim.NotifyShipsLost(strategy, losses, strategy.Tick);

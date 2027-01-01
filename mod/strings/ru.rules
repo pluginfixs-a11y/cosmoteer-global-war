@@ -245,5 +245,32 @@ GlobalWar
 		KindTrade = "Торговый"
 		KindMining = "Добывающий"
 	}
+	Comms {
+		NoStations = "Нет станций в зоне связи"
+		StationInfoFmt = "Станция {0}: {1}, {2}, {3}"
+		RelationOwn = "ваша фракция"
+		RelationEnemy = "враждебна"
+		RelationNeutral = "нейтральна"
+		MarketFmt = "Рынок: фаза {0}. Товаров: {1}. Сверх-двигатель: {2}."
+		PhaseEarly = "ранняя"
+		PhaseMiddle = "средняя"
+		PhaseLate = "поздняя"
+		Available = "доступен"
+		SuperEngineAvailableFmt = "{0} (доступен)"
+		SuperEngineUnavailableFmt = "недоступен ({0})"
+		ReasonNotAllowed = "станция не торгует"
+		ReasonEarlyPhase = "ранняя фаза"
+		ReasonLowReputation = "низкая репутация"
+		ReasonNoMoney = "не хватает денег"
+		ReasonNoSuperEngine = "нет сверх-двигателя"
+		ReasonBadAmount = "неверное количество"
+		BuyEngine = "Купить сверх-двигатель (x1)"
+		SellEngine = "Продать сверх-двигатель (x1)"
+		BoughtFmt = "Куплено: -{0}"
+		SoldFmt = "Продано: +{0}"
+		TradeErrorFmt = "Не удалось: {0}"
+		StationGone = "Станция больше недоступна"
+		EngineOwnedFmt = "Сверх-двигателей на складе: {0}"
+	}
 }
 

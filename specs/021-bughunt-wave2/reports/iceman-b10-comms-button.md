@@ -1,0 +1,24 @@
+# iceman-b10 — пропавшая кнопка связи (communications)
+
+## Контекст проверки
+- Код мода: `src/CosmoteerGlobalWar/GlobalWarInit.cs`, `GlobalWarModeManager.cs`, `GlobalWarSimModeManager.cs`, `ModEntry.cs`, `WarMapPatches.cs`, `BoostGui.cs`, `CombatPatches.cs`, `Gui/WarMapGui.cs`, `Strategy/StationLod.cs`, `Strategy/StrategyAdapter.cs`, `World/WorldPatches.cs` (поиск `Select-String`: `Comms/Hail/Trade/Communication` в моде = 0 совпадений, кроме комментария `CombatPatches.cs:704` про `CommsRadius`).
+- Ваниль (decompile `D:\Temp\decomp\cosmoteer`): `Cosmoteer.Modes.Career\CareerGameModeManager.cs`, `CareerSimModeManager.cs`, `Cosmoteer.Modes.Career.Comms\CommsToolbox.cs`, `CommsGuiRules.cs`.
+
+## Находки
+
+[major] [src/CosmoteerGlobalWar/GlobalWarInit.cs:47-50] — Global War запускается как отдельный кастомный режим (`CreateGame -> new GlobalWarGameModeManager`), а не Career. → В сессии Global War вообще не создаётся ванильная система связи (кнопка/окно/хейл/торговля со станциями), поэтому игрок не может связаться со станцией; выглядит как «пропала кнопка связи». → Минимальный фикс (концепт): в `GlobalWarGameModeManager` добавить создание кнопки связи и toolbox-а связи (аналог `CareerGameModeManager.cs:1791-1798`) и подключить его через `ShipGui.AddToolbox`; но нельзя переиспользовать ванильный `CommsToolbox` напрямую (см. следующую находку). → Риск фикса: средний (новый GUI-путь в кастомном режиме, нужен MP/observer guard). → Проверка: код; гипотеза о «раньше была» не подтверждена git-историей (`git log` без `comm/hail/связ` по смыслу).
+
+[blocker] [src/CosmoteerGlobalWar/GlobalWarSimModeManager.cs:10-58] — sim-режим Global War наследует `SimModeManager` и реализует только `AreEnemies/AreAllies`; нет Career-API связи (`CanShipCallShip/WillShipAnswerCall/TryShipCall/ShipsHailingPlayer/RemoveAIHailer`). Ванильный `CommsToolbox` жёстко завязан на Career: `D:\Temp\decomp\cosmoteer\Cosmoteer.Modes.Career.Comms\CommsToolbox.cs:326-327` (`SimMode => (CareerSimModeManager)Sim.Mode`) и вызывает Career-методы (см. `CommsToolbox.cs:423-500`, `CareerSimModeManager.cs:1159-1265`). → Простое «добавить CommsToolbox» в Global War приведёт к `InvalidCastException`/нерабочему UI при открытии связи. → Минимальный фикс: сделать mod-owned comms слой: (1) адаптер/сервис на `GlobalWarSimModeManager` (или отдельный runtime) с проверкой дальности/радара/враждебности по правилам Career (`CareerSimModeManager.cs:1159-1181`: human caller, `DetWorldCommsCircle`, sight/radar, `AI.CanBeCalledBy`/`IsSignificant`), хранением hailing; (2) собственный toolbox/кнопка без cast на `CareerSimModeManager`. Альтернатива рискованнее: наследовать `CareerSimModeManager`, но это тянет карьерные системы (миссии/экономика/фейм) и может сломать Global War. → Риск фикса: высокий при наследовании Career; средний/высокий при собственном слое (нужны протокол/сейв/MP решения). → Проверка: код.
+
+[minor] [src/CosmoteerGlobalWar/Strategy/StationLod.cs:694-719] — физические станции Global War материализуются как корабли по builtin blueprint (`StationBlueprintCatalog.BlueprintFor` + `LoadFullShipAsync`). Это не даёт ванильную карьерную связь само по себе: даже при наличии comms-слоя станция должна иметь рабочие AI comms-модули/правила вызова. → После возврата кнопки связь может открываться не для всех станций/не иметь торговли. → Минимальный фикс: после внедрения comms-слоя проверить blueprint-ы станций на `AI.CommsModules`/торговые модули; при необходимости отдельная логика контакта со станцией Global War. → Риск фикса: зависит от выбранного UX. → Проверка: гипотеза (blueprint-состав не проверялся).
+
+## Что НЕ является причиной (проверено)
+- Нет Harmony-патчей, скрывающих/удаляющих comms-кнопку: `ModEntry.cs:171-176` патчит только `Limits/BoostPatches/BoostGui/WarMapPatches/CombatPatches`.
+- `WarMapPatches.cs:45-49,86` перехватывает только галактическую карту и только для `GlobalWarGameModeManager`.
+- `BoostGui.cs:80-120,201-207` добавляет кнопку буста в `ShipsCard._commandsBox` для Career/Creative/GlobalWar, не трогает `_toolButtonsBox`/toolbox-кнопки; исключения глотает.
+- `CombatPatches.cs`, `WorldPatches.cs`, `StrategyAdapter.cs`, `Gui/WarMapGui.cs` не содержат `Comms/Hail/Trade/Communication`.
+
+## Как проверить в .test-run
+1. Запуск Global War (`GlobalWarInit`): убедиться, что в Ship GUI нет кнопки comms (ожидаемо при текущей архитектуре) — сверить с Career new game, где кнопка есть (`CareerGameModeManager`).
+2. Для проверки регрессии в Career: запустить ванильный Career с включённым модом; выбрать свой корабль рядом со станцией/кораблём в радиусе связи — кнопка `Comms` должна появляться/мигать при hail (`CareerGameModeManager.cs:1954-1969`).
+3. После фикса в Global War: материализованная станция рядом (`StationLod`) + выбранный корабль игрока с crew commands => кнопка связи видна, клик открывает окно контакта/торговли, MP/observer не получают кнопку.

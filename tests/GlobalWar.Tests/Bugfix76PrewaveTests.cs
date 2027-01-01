@@ -311,19 +311,27 @@ public class Bugfix76PrewaveTests
     }
 
     [Fact]
-    public void Capitulation_PinnedFleetInPendingPair_KeepsOrder()
+    public void Capitulation_PinnedFleetInPendingPair_DropsHuntKeepsBattleState()
     {
         StrategyState state = CapitulationState();
         FleetRecord pinnedLoser = Fleet(1, 0, new WorldVector2(1000f, 0f), pinned: true);
         pinnedLoser.State = FleetState.Attack;
         pinnedLoser.TargetStationId = 2;
+        pinnedLoser.HuntPlayer = true;
+        pinnedLoser.ConvoyResponseUntilTick = 999;
         FleetRecord enemy = Fleet(2, 1, new WorldVector2(1500f, 0f));
         state.Fleets.Add(pinnedLoser);
         state.Fleets.Add(enemy);
         state.PendingPairs.Add("F1:F2");
         WarSystem.Tick(state, World.Value, 1);
         Assert.True(state.War.CoalitionACapitulated);
+        // 036 (iceman-b7 major): the active real-battle State stays, but the O-10 hunt/target fields
+        // are dropped even while the pair is pending (StrategicAI never cleans them for a loser).
         Assert.Equal(FleetState.Attack, pinnedLoser.State);
-        Assert.Equal(2, pinnedLoser.TargetStationId);
+        Assert.Equal(0, pinnedLoser.TargetStationId);
+        Assert.False(pinnedLoser.HuntPlayer);
+        Assert.Null(pinnedLoser.TargetPosition);
+        Assert.Equal(0, pinnedLoser.LastOrderTick);
+        Assert.Equal(0, pinnedLoser.ConvoyResponseUntilTick);
     }
 }

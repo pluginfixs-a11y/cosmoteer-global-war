@@ -219,6 +219,12 @@ internal static class WorldPerfProbe
 
     public static void Tick(GameRoot? game)
     {
+        // 036 (iceman-p1 major): the probe is active only a few seconds per scenario; the idle
+        // per-frame path must not read Sim.IsPaused/ClockScale/Ships/Doodads at all.
+        if (Probes.Count == 0)
+        {
+            return;
+        }
         bool paused = false;
         float clockScale = 1f;
         try

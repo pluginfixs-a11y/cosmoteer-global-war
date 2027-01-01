@@ -206,7 +206,16 @@ internal static class CombatPatches
                     fx.Node.Parameters.Intensity = 0f;
                     fx.Points.Clear();
                 }
-                float shipRadius = ship.WorldBoundingRadius + ArcShield.GetAllOnShip(ship).Max((Func<ArcShield, float?>)((ArcShield s) => s.WorldRadius)).GetValueOrDefault();
+                // 036 (iceman-p5 minor): manual max instead of LINQ Max + delegate in the sim tick loop
+                // (same null-ignoring semantics as Max on float? values).
+                float? maxShieldRadius = null;
+                foreach (ArcShield shield in ArcShield.GetAllOnShip(ship))
+                {
+                    float? radius = shield?.WorldRadius;
+                    if (radius == null) continue;
+                    if (maxShieldRadius == null || radius.Value > maxShieldRadius.Value) maxShieldRadius = radius;
+                }
+                float shipRadius = ship.WorldBoundingRadius + maxShieldRadius.GetValueOrDefault();
                 // Bugfix (iceman-06 major): non-finite geometry must not reach Arc/vector math.
                 if (!float.IsFinite(shipRadius) || shipRadius <= 0f) continue;
                 float diameter = shipRadius * 2f;

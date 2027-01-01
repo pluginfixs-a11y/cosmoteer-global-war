@@ -915,6 +915,19 @@ internal static class BoostManager
 
     public static void HandleToggle(Ship ship, double now)
     {
+        // 036 (iceman-b9 major): a disposed ship or one already removed from the sim has no valid
+        // physics/parts to toggle; fail closed before creating state or binding the drag solver.
+        if (ship == null || ship.IsDisposed)
+        {
+            ModEntry.LogOnce("BOOST toggle ignored reason=ship disposed");
+            return;
+        }
+        SimRoot? simRef = ship.Sim;
+        if (simRef == null || !ship.ExistsInSim(simRef))
+        {
+            ModEntry.LogOnce("BOOST toggle ignored reason=ship not in sim");
+            return;
+        }
         // Review-3 minor: reject ineligible ships (junk/asteroid/no engine+reactor) before creating
         // state or attaching the drag solver; a Creative MP client may target any ship id (-4 wildcard).
         if (!IsEligible(ship))

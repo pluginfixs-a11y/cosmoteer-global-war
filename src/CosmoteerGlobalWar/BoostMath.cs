@@ -52,6 +52,9 @@ public sealed class BoostTimers
         }
         if (Phase == BoostPhase.Charging || Phase == BoostPhase.Active)
         {
+            // 036 (iceman-b9 quickwin): a manual toggle out of Charging/Active must brake with the
+            // current mass/engine recovery passed by HandleToggle, not the duration from the start.
+            RecoveryDuration = Math.Max(0.01, recoveryDuration);
             EnterRecovery(now);
             return true;
         }

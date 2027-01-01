@@ -125,6 +125,25 @@ public class BoostMathTests
     }
 
     [Fact]
+    public void Toggle_FromActive_UsesNewRecoveryDuration()
+    {
+        // 036 (iceman-b9 quickwin): mass/super-engine change before a manual cancel must apply the
+        // fresh recovery duration instead of the one captured when Charging started.
+        var cfg = Cfg();
+        var t = new BoostTimers(cfg);
+        Assert.True(t.Toggle(0.0, 5.0, 10.0));
+        Assert.True(t.Update(10.0));
+        Assert.Equal(BoostPhase.Active, t.Phase);
+        Assert.Equal(10.0, t.RecoveryDuration, 6);
+        Assert.True(t.Toggle(20.0, 5.0, 15.0));
+        Assert.Equal(BoostPhase.Recovery, t.Phase);
+        Assert.Equal(15.0, t.RecoveryDuration, 6);
+        Assert.False(t.Update(34.9));
+        Assert.True(t.Update(35.0));
+        Assert.Equal(BoostPhase.Idle, t.Phase);
+    }
+
+    [Fact]
     public void Charging_Cancel_Goes_Through_Recovery_Then_Cooldown()
     {
         var cfg = Cfg();

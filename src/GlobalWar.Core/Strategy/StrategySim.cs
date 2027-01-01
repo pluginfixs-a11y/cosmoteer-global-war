@@ -46,6 +46,12 @@ public sealed class StrategyTickContext
     public long ThreatCacheTick { get; set; } = long.MinValue;
     public List<WorldVector2> ThreatCentersScratch { get; } = new List<WorldVector2>();
     public HashSet<int> ThreatenedStationsScratch { get; } = new HashSet<int>();
+    // 036 (iceman-p3 major): per-tick index/destroy scratch reused instead of allocating dictionaries/lists every tick.
+    public Dictionary<int, StationRecord> StationIndexScratch { get; } = new Dictionary<int, StationRecord>();
+    public Dictionary<int, AsteroidFieldRecord> FieldIndexScratch { get; } = new Dictionary<int, AsteroidFieldRecord>();
+    public List<FleetRecord> DestroyedFleetsScratch { get; } = new List<FleetRecord>();
+    public List<ConvoyRecord> DestroyedConvoysScratch { get; } = new List<ConvoyRecord>();
+    public HashSet<string> FinalPendingScratch { get; } = new HashSet<string>(StringComparer.Ordinal);
     public void ResetScratch()
     {
         OrderedStationsScratch.Clear();
@@ -69,6 +75,11 @@ public sealed class StrategyTickContext
         ThreatCacheTick = long.MinValue;
         ThreatCentersScratch.Clear();
         ThreatenedStationsScratch.Clear();
+        StationIndexScratch.Clear();
+        FieldIndexScratch.Clear();
+        DestroyedFleetsScratch.Clear();
+        DestroyedConvoysScratch.Clear();
+        FinalPendingScratch.Clear();
     }
 }
 
@@ -163,7 +174,9 @@ public static class StrategySim
         EconomyRules.EnsureEconomy(state.Economy);
         Dictionary<int, DepositState> deposits = DepositRules.BuildIndex(state.Economy);
 
-        var stations = new Dictionary<int, StationRecord>();
+        // 036 (iceman-p3 major): reuse per-tick scratch indexes instead of allocating on every tick.
+        Dictionary<int, StationRecord> stations = ctx.StationIndexScratch;
+        stations.Clear();
         for (int i = 0; i < state.Stations.Count; i++)
         {
             stations[state.Stations[i].Id] = state.Stations[i];
@@ -173,7 +186,8 @@ public static class StrategySim
         GlobalWar.Core.Stations.WreckRules.Tick(state, tick, tuning);
         GlobalWar.Core.Tunnels.TunnelSim.Tick(state, world, tuning, tick);
 
-        var fields = new Dictionary<int, AsteroidFieldRecord>();
+        Dictionary<int, AsteroidFieldRecord> fields = ctx.FieldIndexScratch;
+        fields.Clear();
         for (int i = 0; i < world.AsteroidFields.Count; i++)
         {
             fields[world.AsteroidFields[i].Id] = world.AsteroidFields[i];
@@ -204,7 +218,8 @@ public static class StrategySim
         ConvoyCycle.TryOrderConvoys(state, ctx, stations, tick, tuning);
 
         // Drop any fleet/convoy whose ships were all lost (order independent: sort by id first).
-        var destroyedFleets = new List<FleetRecord>();
+        List<FleetRecord> destroyedFleets = ctx.DestroyedFleetsScratch;
+        destroyedFleets.Clear();
         for (int i = 0; i < state.Fleets.Count; i++)
         {
             if (state.Fleets[i].Ships.Count == 0)
@@ -221,7 +236,8 @@ public static class StrategySim
             state.Fleets.Remove(fleet);
             RemovePendingForUnit(state, "F" + fleet.Id.ToString(CultureInfo.InvariantCulture));
         }
-        var destroyedConvoys = new List<ConvoyRecord>();
+        List<ConvoyRecord> destroyedConvoys = ctx.DestroyedConvoysScratch;
+        destroyedConvoys.Clear();
         for (int i = 0; i < state.Convoys.Count; i++)
         {
             if (state.Convoys[i].Ships.Count == 0)
@@ -1670,12 +1686,21 @@ public static class StrategySim
                 }
             }
         }
-        state.PendingPairs = pending.OrderBy(p => p, StringComparer.Ordinal).ToList();
+        // 036 (iceman-p3 major): sort the existing PendingPairs list in place instead of LINQ
+        // OrderBy(...).ToList() on every tick (identical sorted content and list ownership).
+        state.PendingPairs.Clear();
+        foreach (string pair in pending)
+        {
+            state.PendingPairs.Add(pair);
+        }
+        state.PendingPairs.Sort(StringComparer.Ordinal);
         // 7.6: breaking pairs that left PendingPairs this tick (dematerialized earlier in the tick or
         // separated/vanished while breaking) are reported to the runtime for a silent battle close.
         if (breakingAtStart != null)
         {
-            var finalPending = new HashSet<string>(state.PendingPairs, StringComparer.Ordinal);
+            HashSet<string> finalPending = ctx.FinalPendingScratch;
+            finalPending.Clear();
+            for (int i = 0; i < state.PendingPairs.Count; i++) finalPending.Add(state.PendingPairs[i]);
             for (int i = 0; i < breakingAtStart.Count; i++)
             {
                 string pair = breakingAtStart[i] ?? "";

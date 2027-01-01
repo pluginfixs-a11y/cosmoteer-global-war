@@ -1773,11 +1773,19 @@ public static class GlobalWarStateCodec
         // on load. A v4 save with non-zero non-Main money is corrupt and rejected by ValidateState.
         // T12-fix: 015 v4 DevShow saves still copied the player's money (SyncProfileFromGame), so DevShow
         // is normalized regardless of schema version; Observer v4 with money != 0 stays rejected.
+        // 036 (iceman-b1 major): the same legacy/DevShow normalization must also clear the 8.4 company
+        // wallet, else ValidateState rejects the save on strategy.company.money must be 0 for non-Main.
         if (state.Profile != null && state.Profile.Money != 0
             && Enum.IsDefined(typeof(GlobalWarPlayMode), state.PlayMode) && state.PlayMode != GlobalWarPlayMode.Main
             && (version < 4 || state.PlayMode == GlobalWarPlayMode.DevShow))
         {
             state.Profile.Money = 0;
+        }
+        if (Enum.IsDefined(typeof(GlobalWarPlayMode), state.PlayMode) && state.PlayMode != GlobalWarPlayMode.Main
+            && (version < 4 || state.PlayMode == GlobalWarPlayMode.DevShow)
+            && state.Strategy?.Company != null && state.Strategy.Company.Money != 0)
+        {
+            state.Strategy.Company.Money = 0;
         }
         // Review 018: older/manually edited saves may carry StationCaptureHealth in (0.85, 1]; clamp on
         // load so the new safety cap (capture margin) does not reject a save that used to be valid.
@@ -1789,6 +1797,10 @@ public static class GlobalWarStateCodec
         // create only missing containers/keys (corrupt values are still rejected by ValidateState).
         if (state.Strategy != null)
         {
+            // 036 retraction (Goldfish plan review): a v6 save without the company key deserializes
+            // StrategyState.Company via its Core default initializer (new CompanyState { Money = 0 }),
+            // so it is not null; 8.4 deliberately pinned that default in
+            // Stage84Tests.SchemaV6_OldSaveWithoutCompany_Loads_Defaults_AndNegatives. No backfill.
             NormalizeEconomyV6(state.Strategy);
             // 8.7: unconditional backfill on every v6 load (NormalizeStage8 only runs in v5->v6 migration).
             GlobalWarStateRules.NormalizeWrecksV6(state.Strategy);

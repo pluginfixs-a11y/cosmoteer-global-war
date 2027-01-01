@@ -4,13 +4,28 @@ using System.Collections.Generic;
 namespace GlobalWar.Core.Economy;
 
 /// <summary>
-/// 8.2: player profile money rules. The game owns PlayerState.Money (int); in Main mode trade
-/// revenue/expenses are applied there and mirrored to GlobalWarProfile.Money by the manager.
+/// Player profile money rules. The game owns PlayerState.Money (int) in Main mode and
+/// GlobalWarProfile.Money is its mirror. Only the player's own company bridge (CompanyMoneyRules)
+/// and vanilla trade move the wallet: the NPC economy counters (TradeRevenue/TradeCost/
+/// ShipyardSpend of Coalition A) never reach PlayerState.Money (036 money-leak fix).
 /// Observer/DevShow never call these (money stays 0).
 /// </summary>
 public static class PlayerMoneyRules
 {
     public const int MaxMoney = int.MaxValue;
+
+    /// <summary>
+    /// Main-mode wallet sync without any income source: clamps a negative vanilla balance to zero
+    /// and mirrors the wallet into the saved profile. Economy flow counters are intentionally not
+    /// an input here - in 8.2-8.8 their deltas drained the player's money on NPC trade/shipyard
+    /// spending (100000 -> 7617 bug, report M1/M4, 01.01.2027).
+    /// </summary>
+    public static int MirrorMainWallet(int playerMoney, out int profileMoney)
+    {
+        int clamped = playerMoney < 0 ? 0 : Math.Min(playerMoney, MaxMoney);
+        profileMoney = clamped;
+        return clamped;
+    }
 
     public static int ApplyIncome(int money, float value)
     {

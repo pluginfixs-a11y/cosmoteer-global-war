@@ -231,10 +231,22 @@ internal sealed class StationLodRuntime
             if (_bindings.Count >= StrategyConstants.StationSlotBudget)
             {
                 // Over-budget tagged stations are dematerialized like the planner would: keep record health, drop the ship.
+                // 036 (iceman-b5 major): also clear the materialized flag - no live binding exists
+                // for this station, so leaving it true blocked Core materialization (stale slot).
+                bool mutated = false;
                 float overHp = StrategyAdapter.CaptureStationHealth(ship);
-                if (float.IsFinite(overHp) && overHp > 0f)
+                if (float.IsFinite(overHp) && overHp > 0f && record!.Health != overHp)
                 {
-                    record!.Health = overHp;
+                    record.Health = overHp;
+                    mutated = true;
+                }
+                if (record!.IsMaterialized)
+                {
+                    record.IsMaterialized = false;
+                    mutated = true;
+                }
+                if (mutated)
+                {
                     OnRecordMutated?.Invoke();
                 }
                 cleanup.Add(ship);

@@ -227,7 +227,11 @@ public static class ConvoyRoutes
             candidates.Add(s);
             if (!IsStationThreatened(ctx, s.Id)) safe.Add(s);
         }
-        List<StationRecord> pool = safe.Count > 0 ? safe : candidates;
+        // 036 (iceman-b3 convoys): never dispatch into a threatened station. If every allowed
+        // destination is under threat the convoy waits in Loading (no supplies/fuel spent on a trip
+        // that RerouteOnDanger would abort immediately next check).
+        if (safe.Count == 0) return false;
+        List<StationRecord> pool = safe;
         if (excludeAborted)
         {
             var filtered = new List<StationRecord>();
@@ -235,19 +239,11 @@ public static class ConvoyRoutes
             {
                 if (pool[i].Id != convoy.LastAbortedToStationId) filtered.Add(pool[i]);
             }
-            if (filtered.Count > 0) pool = filtered;
-            else
-            {
-                // Fallback: all candidates without the aborted exclusion if safe pool only had the aborted one.
-                var all = new List<StationRecord>();
-                for (int i = 0; i < candidates.Count; i++)
-                {
-                    if (candidates[i].Id != convoy.LastAbortedToStationId) all.Add(candidates[i]);
-                }
-                if (all.Count > 0) pool = all;
-            }
+            // 036 (iceman-b3 convoys): when the aborted destination is the only candidate, wait for
+            // the aborted-to cooldown instead of looping back into it.
+            if (filtered.Count == 0) return false;
+            pool = filtered;
         }
-        if (pool.Count == 0) return false;
         // 8.3: keep a valid, safe, living destination the convoy already has (8.1/8.2 convoys and tests);
         // only choose a new one when To is empty/dead/unsafe/recently aborted.
         StationRecord? dest = null;
@@ -264,8 +260,11 @@ public static class ConvoyRoutes
             int pick = (int)(ConvoyRules.Roll(state.Seed, tick, convoy.Id, 0, ConvoyRules.SaltPlanTrip) % (ulong)pool.Count);
             dest = pool[pick];
         }
-        convoy.ToStationId = dest.Id;
+        // Destination is safe (picked from the safe pool), so a null route here means only a
+        // threatened corridor: keep the legacy direct-flight fallback (an empty Route); RerouteOnDanger
+        // handles corridor danger in flight and the aborted-destination cooldown stops the loop.
         List<int>? route = ComputeRoute(state, stations, from.Position, convoy.FactionId, dest.Id, tick, t, ctx, avoidDanger: true, playerCompany: convoy.IsPlayerCompany);
+        convoy.ToStationId = dest.Id;
         if (route != null && route.Count > 1)
         {
             convoy.Route = route;

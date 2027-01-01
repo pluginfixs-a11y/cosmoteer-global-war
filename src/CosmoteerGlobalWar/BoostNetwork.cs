@@ -56,6 +56,13 @@ internal sealed class MPBoostInput : MPInput
             {
                 continue;
             }
+            // 036 (iceman-b9 major): a late/duplicate MP input may name a destroyed/disposed ship;
+            // never touch it (no state creation for a ship that left the sim).
+            if (ship.IsDisposed || !ship.ExistsInSim(game.Sim))
+            {
+                ModEntry.LogOnce("BOOST net skipped reason=ship gone ship=" + rawId);
+                continue;
+            }
             // T05-fix: Creative ships carry PlayerIndex 0 (LocalPlayerIndex = -4), so the owner-index
             // equality must not be required for the Creative sentinel; IsCommandableBy(-4) is true.
             bool authorized = force || BoostNetRules.IsShipAuthorizedForBoost(playerIndex, ship.Metadata.PlayerIndex, ship.Commands.IsCommandableBy(playerIndex), creativeSentinel);

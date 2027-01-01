@@ -307,17 +307,19 @@ public static class WarSystem
             FleetRecord hunter = state.Fleets[i];
             if (hunter.FactionId == winnerFaction && hunter.HuntPlayer)
             {
-                // Bugfix (iceman-14 minor): never drop the strategic order of a fleet that is in a
-                // real pending battle right now; its order is cleaned up when the battle ends.
-                if (FleetCommandRules.IsUnitInPendingPair(state, StrategyUnitKey.Text(StrategyRecordKind.Fleet, hunter.Id)))
-                {
-                    continue;
-                }
+                // 036 (iceman-b7 minor): drop the hunt fields even while the hunter is in a real
+                // pending battle (a materialized hunter must never keep chasing the player after the
+                // war ended); only the strategic State of a real battle stays until the battle ends.
+                bool inPending = FleetCommandRules.IsUnitInPendingPair(state, StrategyUnitKey.Text(StrategyRecordKind.Fleet, hunter.Id));
                 hunter.HuntPlayer = false;
-                hunter.State = FleetState.Patrol;
                 hunter.TargetPosition = null;
                 hunter.TargetStationId = 0;
                 hunter.LastOrderTick = 0;
+                hunter.ConvoyResponseUntilTick = 0;
+                if (!inPending)
+                {
+                    hunter.State = FleetState.Patrol;
+                }
             }
         }
         string summary = "capitulation loser=" + loserFaction + " winner=" + winnerFaction + " tick=" + tick;
@@ -389,14 +391,22 @@ public static class WarSystem
             // materialized hunter cannot keep chasing the player after capitulation.
             if (StrategySim.IsPinned(fleet.Ships))
             {
-                if (fleet.FactionId == loserFaction
-                    && !FleetCommandRules.IsUnitInPendingPair(state, StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id)))
+                if (fleet.FactionId == loserFaction)
                 {
-                    fleet.State = FleetState.Patrol;
+                    // 036 (iceman-b7 major): the pinned loser in a pending real battle skipped the
+                    // whole cleanup, so after capitulation (O-8) its O-10 hunt kept chasing the player
+                    // (StrategicAI early-returns for a capitulated faction and never clears it).
+                    // Always drop the hunt fields; only the strategic State of the active battle waits.
+                    bool inPending = FleetCommandRules.IsUnitInPendingPair(state, StrategyUnitKey.Text(StrategyRecordKind.Fleet, fleet.Id));
+                    if (!inPending)
+                    {
+                        fleet.State = FleetState.Patrol;
+                    }
                     fleet.TargetPosition = null;
                     fleet.TargetStationId = 0;
                     fleet.HuntPlayer = false;
                     fleet.LastOrderTick = 0;
+                    fleet.ConvoyResponseUntilTick = 0;
                 }
                 continue;
             }
@@ -410,6 +420,7 @@ public static class WarSystem
                 fleet.TargetStationId = 0;
                 fleet.HuntPlayer = false;
                 fleet.LastOrderTick = 0;
+                fleet.ConvoyResponseUntilTick = 0;
                 // Bugfix (iceman-14 minor): a missing home record is as invalid as a mismatched one.
                 bool homeMissing = !stationById.TryGetValue(fleet.HomeStationId, out StationRecord? home);
                 if (homeMissing || home!.FactionId != fleet.FactionId || home.DestroyedAtTick > 0 || home.Health <= 0f)

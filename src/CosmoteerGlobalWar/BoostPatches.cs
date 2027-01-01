@@ -240,7 +240,6 @@ internal static class BoostPatches
 
     private static bool ThrusterApplyForcePrefix(Thruster __instance, ref Halfling.Geometry.Vector2 wrfAtThruster)
     {
-        wrfAtThruster = default;
         try
         {
             Ship? ship = __instance.Ship;
@@ -256,6 +255,9 @@ internal static class BoostPatches
             {
                 // Recovery active brake owns the velocity curve; thruster impulses inside the
                 // physics step would shift the stopping distance and re-accelerate the ship.
+                // 036 (iceman-p5): ApplyForce's parameter is 'out' (Thruster.cs:321), the original
+                // always assigns it; only skip the original by returning false here.
+                wrfAtThruster = default;
                 return false;
             }
             return true;
@@ -295,9 +297,10 @@ internal static class BoostPatches
         bool damaged = newHealth < oldHealth;
         if (damaged)
         {
+            // 036 (iceman-p5 quickwin): both callees ignore repair (damaged == false); skip them.
             DamageAttribution.Record(__instance, oldHealth, newHealth);
+            BoostManager.OnPartDamaged(__instance, damaged: true);
         }
-        BoostManager.OnPartDamaged(__instance, damaged);
         // H4-M2: damage/destruction AND repair invalidate the radar part scan cache for this ship
         // (a repaired radar block must restore RadarBlocks before the 5 s fallback TTL).
         if (newHealth != oldHealth)

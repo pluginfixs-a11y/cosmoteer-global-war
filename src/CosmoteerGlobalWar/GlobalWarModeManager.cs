@@ -353,6 +353,13 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         base.CreateModeSpecificGui();
         WarMapGui.Install(Game);
         RadarGui.Install(Game, _radar);
+        GlobalWarCommsGui.Install(Game, this);
+    }
+
+    /// <summary>036 (comms): materialized station ship for a strategy station record (null when not live).</summary>
+    public bool TryGetStationShip(int stationId, out Ship? ship)
+    {
+        return _strategy.TryGetMaterializedStationShip(stationId, out ship);
     }
 
     /// <summary>8.4: minimal company command adapter for the future UI 9/12 (Main + single-player only).</summary>
@@ -373,8 +380,9 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             // 8.6b: push GateUpkeep/cooldown/limit config into the persisted strategy tuning.
             TunnelManager.ApplyToStrategy(State?.Strategy);
             _strategy.Update(Game, State);
-            // 8.2/8.4: the strategy runtime applies Main trade/expense/company deltas to PlayerState.Money,
-            // so the cached save-header money must be refreshed after it (not only before it).
+            // 8.4: the strategy runtime settles the player company delta into PlayerState.Money (036: NPC
+            // economy counters no longer move the wallet), so the cached save-header money is refreshed
+            // after it (not only before it).
             _cachedMoney = Math.Max(0, State.Profile.Money);
             _radar.Update(Game, State);
         }
