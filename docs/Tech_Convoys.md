@@ -66,7 +66,15 @@
 - `minB=32` (порог DoD 30) трекается 35999 тиков до капитуляции B на тике 36000: по O-8 капитулировавшая коалиция становится пиратами, её конвои/верфи перестают быть конвоями коалиции; `minA=33` на всём прогоне (180000 тиков).
 - Смоук `.test-run` и G2 — см. `specs/020-stage8/8.3-convoys/audit.md`, `docs/Tech_Perf.md` §7.7.
 
-## 9. Границы
+## 9. 8.4 (итерация 030): конвой торговой компании игрока
+
+- **Флаг и фабрика:** `ConvoyRecord.IsPlayerCompany` (`[JsonIgnore]` при false) + `FactionId=CoalitionA` (0); `ConvoyRules.CreateConvoyRecord(state, station, kind, comp, rngSeed, factionId, transportBlueprintId, escortBlueprintId)` - корабли `FactionId=factionId`, явные чертежи `imperium` из запроса применяются (`CreateShipRecord(..., blueprintId)`), иначе выбор чертежа в `CreateShipRecord` через `BlueprintCatalog.Pick` (транспорт) / `PickEscort` (эскорт).
+- **Предикаты:** `ConvoyRoutes.IsConvoyStation(state, convoy, station)` - для компании станции фракций 0/3/4/5 и B только пока `!WarSystem.IsHostile(A,B)`; пираты - нет. Прокинут в `TickTradeConvoy`, `PlanTrip`, `ComputeRoute(playerCompany)`, `RerouteOnDanger`, `NearestLivingStationFor`. `ConvoyCycle.TryOrderConvoys` и `WarState.ConvertToPirates` компанию пропускают; `RetargetStationReferences` не переназначает `From/To` компании (маршрут чистится).
+- **Рейс:** загрузка `CompanyCycle.LoadCompanyCargo` (закупка + `BuyPrice`, операционные 20/корабль; пустой трюм - `Loading` с `StateTicks=0` и повтором через `LoadTicks`, без списания топлива); разгрузка `UnloadCompanyCargo` (склад To до `OverflowCap`, продажа принятого по Q75 -> `Company.Money/Income/ConvoysArrived` + событие `ConvoyArrived`); `Returning` без `ReturnAbortedCargo` (груз остаётся на борту, `TripCost=0`). Подробно модель/формулы - `docs/Tech_Economy.md` §12.
+- **Грабёж/враги:** пиратский транзит/бой (`TryRobInTransit`/`RollBattleRobbery`/`ApplyRaid`) и контакты/бой с B (`TickContacts`, `ResolveRealBattle`) считают потери компании (`ConvoysRobbed`, `CargoLostUnits/CargoLostValue`, `ShipsLost/ShipLostValue`, `ConvoysLost`) и эмитят `ConvoyRobbed` (дедуп один на конвой на тик, общий с NPC); при любом враждебном контакте компании (B до капитуляции или пираты, даже при неудачном броске грабежа) `ConvoyAlert { FactionId=CoalitionA, AttackerPosition }` -> `ConvoyCycle.TickAlerts` (дедуп по `ConvoyId`) шлёт A-патрули. B грабежа не делает (только бой/потери) и в Q81-угрозы не входит (Q81 = пираты, 8.3).
+- **Схема/тесты:** см. `docs/Tech_Economy.md` §12; `Stage84Tests` (25 `[Fact]`), 50 ч - `docs/Tech_Economy.md` §12.
+
+## 10. Границы
 
 - Q118 (разгон конвоями) — только ссылка: использование разгона флотами/конвоями закреплено за 7.1 (флоты) и 10.1 (групповой разгон), в 8.3 буст конвоев не реализуется.
-- Компания игрока (О-6)/торговый экран/лимиты — 8.4; Q125/туннели — 8.5/8.6; физические обломки — 8.7; UI конвоев — 9/12; кооп — 13.
+- Торговый экран компании/лимиты — 9/12; Q125/туннели — 8.5/8.6; физические обломки — 8.7; UI конвоев — 9/12; кооп — 13.

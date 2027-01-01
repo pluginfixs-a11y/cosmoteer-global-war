@@ -8,6 +8,7 @@ using Cosmoteer.Generators.Simulation;
 using Cosmoteer.Ships;
 using Cosmoteer.Ships.Commands;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.Company;
 using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Strategy;
@@ -143,6 +144,8 @@ internal sealed class StrategyRuntime
     private float _moneyBaselineRevenue;
     private float _moneyBaselineCost;
     private float _moneyBaselineSpend;
+    // 8.4: company wallet baseline for the Main player (settled once per Update after the tick loop).
+    private int _companyMoneyBaseline;
 
     public string CachedStateJson => _cachedStateJson;
 
@@ -175,6 +178,11 @@ internal sealed class StrategyRuntime
     private void ApplyPlayerMoneyFromEconomy(GameRoot game, GlobalWarSaveState state)
     {
         if (game == null || state == null || state.PlayMode != GlobalWarPlayMode.Main) return;
+        // 8.3 (old-seam bughunt): clamp PlayerState.Money BEFORE the early returns below, so a negative
+        // vanilla balance is repaired even when there are no pending NPC deltas this frame.
+        PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
+        if (ps.Money < 0) ps.Money = 0;
+        state.Profile.Money = ps.Money;
         EconomyState? economy = state.Strategy?.Economy;
         if (economy == null) return;
         int faction = StrategyFactions.CoalitionA;
@@ -202,7 +210,6 @@ internal sealed class StrategyRuntime
         if (pendingRev < 0f && rev >= 0f) _moneyBaselineRevenue = rev;
         if (pendingSpend < 0f && spend >= 0f) _moneyBaselineSpend = spend;
         if (applyRev <= 0f && applyCost <= 0f && applySpend <= 0f && refundCost <= 0f) return;
-        PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
         int money = ps.Money;
         if (applyRev > 0f)
         {
@@ -230,6 +237,110 @@ internal sealed class StrategyRuntime
         }
         if (money != ps.Money) ps.Money = Math.Max(0, money);
         state.Profile.Money = ps.Money;
+    }
+
+    /// <summary>
+    /// 8.4: before the tick loop - non-Main keeps Company.Money = 0; Main adopts PlayerState.Money
+    /// into the company wallet (source of truth) and stores the settlement baseline.
+    /// </summary>
+    private void AdoptCompanyMoneyBeforeTick(GameRoot game, GlobalWarSaveState state, StrategyState strategy)
+    {
+        CompanyState? company = strategy.Company;
+        if (company == null)
+        {
+            _companyMoneyBaseline = 0;
+            return;
+        }
+        if (state.PlayMode != GlobalWarPlayMode.Main)
+        {
+            company.Money = 0;
+            _companyMoneyBaseline = 0;
+            return;
+        }
+        PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
+        company.Money = CompanyMoneyRules.AdoptFromPlayer(company.Money, ps.Money);
+        _companyMoneyBaseline = company.Money;
+    }
+
+    /// <summary>
+    /// 8.4: after the tick loop and the NPC money hook - applies the company wallet delta once
+    /// (relative to the baseline) to PlayerState.Money, keeps Company/Profile in sync and bumps the
+    /// live revision so the integrity-hash cache and save header see the change.
+    /// </summary>
+    private void ApplyCompanyMoneyToPlayer(GameRoot game, GlobalWarSaveState state, StrategyState strategy)
+    {
+        if (state.PlayMode != GlobalWarPlayMode.Main) return;
+        CompanyState? company = strategy.Company;
+        if (company == null) return;
+        if (company.Money == _companyMoneyBaseline) return;
+        PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
+        int newPlayer = CompanyMoneyRules.SettleCompanyToPlayer(ps.Money, _companyMoneyBaseline, company.Money, out int newCompany);
+        ps.Money = newPlayer;
+        company.Money = newCompany;
+        state.Profile.Money = ps.Money;
+        _companyMoneyBaseline = newCompany;
+        _liveRevision++;
+    }
+
+    /// <summary>
+    /// 8.4: minimal company command adapter (assemble | sell | buy | status) used by future UI 9/12
+    /// and by the temporary in-game scenario hook. Main + single-player only; runs on the main thread
+    /// and applies the wallet delta to PlayerState.Money immediately (commands may run outside Update).
+    /// </summary>
+    public CompanyCommandResult TryExecuteCompanyCommand(GameRoot? game, GlobalWarSaveState? state, CompanyCommand? cmd)
+    {
+        var result = new CompanyCommandResult();
+        if (game == null || state?.Strategy == null || state.World == null || cmd == null)
+        {
+            result.Error = CompanyCommandRunner.ErrNotMain;
+            return result;
+        }
+        if (state.PlayMode != GlobalWarPlayMode.Main || (game.NetManager != null && game.NetManager.IsMultiplayer))
+        {
+            result.Ok = false;
+            result.Error = CompanyCommandRunner.ErrNotMain;
+            ModEntry.Log("COMPANY op=" + (cmd.Op ?? "") + " ok=false err=not-main");
+            return result;
+        }
+        CompanyState? company = state.Strategy.Company;
+        if (company == null)
+        {
+            result.Ok = false;
+            result.Error = CompanyCommandRunner.ErrNotMain;
+            return result;
+        }
+        // BH-03: resolve PlayerState BEFORE executing the command, so a failing game-side lookup never
+        // leaves Core state mutated with the wallet delta unapplied (no free goods, no stale baseline).
+        PlayerState ps;
+        try
+        {
+            ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
+        }
+        catch (Exception ex)
+        {
+            ModEntry.LogOnce("STRAT company command player state error: " + ex.GetType().Name + ": " + ex.Message);
+            result.Ok = false;
+            result.Error = CompanyCommandRunner.ErrNotMain;
+            return result;
+        }
+        int before = company.Money;
+        result = CompanyCommandRunner.Execute(state.Strategy, state.World, cmd, state.Strategy.Tick, state.Strategy.Tuning ?? new StrategyTuning());
+        int after = company.Money;
+        if (result.Ok && after != before)
+        {
+            CompanyMoneyRules.CommandResult(ps.Money, before, after, out int newPlayer, out int newCompany);
+            ps.Money = newPlayer;
+            company.Money = newCompany;
+            state.Profile.Money = ps.Money;
+            _companyMoneyBaseline = newCompany;
+            _liveRevision++;
+        }
+        ModEntry.Log("COMPANY op=" + (cmd.Op ?? "") + " ok=" + (result.Ok ? "true" : "false")
+            + " err=" + (result.Error ?? "")
+            + " convoy=" + result.ConvoyId.ToString(CultureInfo.InvariantCulture)
+            + " amount=" + result.Amount.ToString("0.###", CultureInfo.InvariantCulture)
+            + " money=" + company.Money.ToString(CultureInfo.InvariantCulture));
+        return result;
     }
 
     public void Bind(GlobalWarSaveState state)
@@ -287,6 +398,38 @@ internal sealed class StrategyRuntime
         _initialized = false;
     }
 
+    /// <summary>
+    /// 8.4: adopts the player's money into the company wallet on start (Main, single-player);
+    /// non-Main keeps Company.Money = 0. Resets the settlement baseline.
+    /// </summary>
+    private void AdoptCompanyMoneyOnStart(GameRoot game, GlobalWarSaveState state)
+    {
+        CompanyState? company = state?.Strategy?.Company;
+        if (company == null)
+        {
+            _companyMoneyBaseline = 0;
+            return;
+        }
+        bool main = state!.PlayMode == GlobalWarPlayMode.Main && (game == null || game.NetManager == null || !game.NetManager.IsMultiplayer);
+        if (!main)
+        {
+            company.Money = 0;
+        }
+        else if (game != null && game.Sim != null)
+        {
+            try
+            {
+                PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
+                company.Money = CompanyMoneyRules.AdoptFromPlayer(company.Money, ps.Money);
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("STRAT company money adopt error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+        _companyMoneyBaseline = company.Money;
+    }
+
     public void OnGameStarting(GameRoot game, GlobalWarSaveState state, bool loaded)
     {
         _gameRef = game;
@@ -294,6 +437,7 @@ internal sealed class StrategyRuntime
         _stationLod.OnRecordMutated = () => _liveRevision++;
         ResetRuntimeState(state);
         ResetMoneyBaselines(state);
+        AdoptCompanyMoneyOnStart(game, state);
         // Events already present in a loaded state were logged before the save; only log new ones.
         if (state.Strategy != null)
         {
@@ -378,6 +522,9 @@ internal sealed class StrategyRuntime
         long updateStartTs = System.Diagnostics.Stopwatch.GetTimestamp();
         CollectAnchors(game, state);
         StrategyState strategy = state.Strategy;
+        // 8.4: PlayerState.Money is the source of truth (all company commands/tick write to it too):
+        // adopt external vanilla changes before the tick loop and remember the settlement baseline.
+        AdoptCompanyMoneyBeforeTick(game, state, strategy);
         double now = game.Sim.LogicalTime.Seconds;
         if (_lastTickTime < 0 || now < _lastTickTime)
         {
@@ -444,6 +591,11 @@ internal sealed class StrategyRuntime
             RefreshLiveSummaries(maxR);
             _liveRevision++;
             ApplyPlayerMoneyFromEconomy(game, state);
+            ApplyCompanyMoneyToPlayer(game, state, strategy);
+        }
+        else if (state.PlayMode != GlobalWarPlayMode.Main && strategy.Company != null && strategy.Company.Money != 0)
+        {
+            strategy.Company.Money = 0;
         }
         if (_tickAccumulator > 60.0)
         {
@@ -777,6 +929,8 @@ internal sealed class StrategyRuntime
         {
             _ctx = new StrategyTickContext { World = state.World!, PlayerAnchors = _anchors };
         }
+        // 8.4: the player company economy only runs in Main mode (Observer/DevShow keep it zero).
+        _ctx.CompanyActive = state.PlayMode == GlobalWarPlayMode.Main;
         return _ctx;
     }
 

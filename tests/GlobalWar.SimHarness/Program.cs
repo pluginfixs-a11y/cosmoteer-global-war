@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using GlobalWar.Core.Company;
 using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
@@ -134,6 +135,11 @@ internal static class Program
             TrimRecords(state, recordsLimit);
         }
         var ctx = new StrategyTickContext { World = world };
+        var stationsById = new Dictionary<int, StationRecord>();
+        for (int i = 0; i < state.Stations.Count; i++)
+        {
+            if (state.Stations[i] != null) stationsById[state.Stations[i].Id] = state.Stations[i];
+        }
         int recordsAtStart = CountRecords(state);
         long totalTicks = (long)Math.Round(hours * 3600.0);
         int bucketTicks = Math.Max(1, (int)Math.Round(bucketMinutes * 60.0));
@@ -165,6 +171,8 @@ internal static class Program
         bool outside = false;
         bool invariants = false;
         long lastEventId = 0;
+        long companyEventsArrived = 0;
+        long companyEventsRobbed = 0;
         int fleetsAtStart = state.Fleets.Count;
         int convoysAtStart = state.Convoys.Count;
         // 8.3: 30+ convoys per side while the side is alive (O-8 converts a capitulated side to pirates).
@@ -190,6 +198,11 @@ internal static class Program
         {
             sw.Restart();
             StrategySim.Tick(state, ctx);
+            // 8.4: deterministic auto-player for the player company (outside the timed strategic tick).
+            if (recordsLimit == 0)
+            {
+                CompanyRules.CompanyAutoTick(state, world, stationsById, ctx, state.Tick, state.Tuning ?? new StrategyTuning());
+            }
             sw.Stop();
             tickTimesUs[t] = sw.Elapsed.TotalMicroseconds;
             // 8.3: per-tick minimum convoy count per side, tracked only while the side is not capitulated.
@@ -226,6 +239,8 @@ internal static class Program
                     else if (ev.Kind == StrategyEventKind.Capitulation) capitulations++;
                     else if (ev.Kind == StrategyEventKind.PlayerThreat) playerThreat++;
                     else if (ev.Kind == StrategyEventKind.PlayerAction) playerActions++;
+                    else if (ev.Kind == StrategyEventKind.ConvoyArrived) companyEventsArrived++;
+                    else if (ev.Kind == StrategyEventKind.ConvoyRobbed) companyEventsRobbed++;
                 }
             }
 
@@ -326,19 +341,60 @@ internal static class Program
                 ce?.ConvoysRobbed ?? 0, ce?.ConvoyCargoLost ?? 0f, ce?.ConvoysBuilt ?? 0,
                 ce?.ConvoyResponses ?? 0, ce?.ConvoysRerouted ?? 0, ce?.ConvoysAborted ?? 0));
         }
+        // 8.4: player company summary (console; SIM/ECON/CONVOY lines keep their format).
+        {
+            CompanyState? co = state.Company;
+            int companyConvoysEnd = 0;
+            for (int i = 0; i < state.Convoys.Count; i++)
+            {
+                ConvoyRecord c = state.Convoys[i];
+                if (c != null && c.IsPlayerCompany && c.Ships != null && c.Ships.Count > 0) companyConvoysEnd++;
+            }
+            float companyLoss = (co == null ? 0f : co.Expenses + co.CargoLostValue + co.ShipLostValue);
+            Console.WriteLine(string.Format(
+                CultureInfo.InvariantCulture,
+                "COMPANY money={0} income={1:0.##} expenses={2:0.##} loss={3:0.##} cargoLostUnits={4:0.###} cargoLostValue={5:0.##} shipLostValue={6:0.##} shipsLost={7} sent={8} arrived={9} lost={10} robbed={11} live={12} eventsArrived={13} eventsRobbed={14}",
+                co?.Money ?? 0, co?.Income ?? 0f, co?.Expenses ?? 0f, companyLoss,
+                co?.CargoLostUnits ?? 0f, co?.CargoLostValue ?? 0f, co?.ShipLostValue ?? 0f, co?.ShipsLost ?? 0,
+                co?.ConvoysSent ?? 0, co?.ConvoysArrived ?? 0, co?.ConvoysLost ?? 0, co?.ConvoysRobbed ?? 0,
+                companyConvoysEnd, companyEventsArrived, companyEventsRobbed));
+        }
         if (determinism)
         {
             // Second independent run with the same seed/world: state hash and counts must match.
             StrategyState second = StrategyInitializer.Create(seed, radius, world);
             if (recordsLimit > 0) TrimRecords(second, recordsLimit);
             var ctx2 = new StrategyTickContext { World = world };
+            var secondStations = new Dictionary<int, StationRecord>();
+            for (int i = 0; i < second.Stations.Count; i++)
+            {
+                if (second.Stations[i] != null) secondStations[second.Stations[i].Id] = second.Stations[i];
+            }
             for (long t = 0; t < totalTicks; t++)
             {
                 StrategySim.Tick(second, ctx2);
+                // 8.4: same auto-player call as the main run (state.Tick is the 1-based tick here too).
+                if (recordsLimit == 0)
+                {
+                    CompanyRules.CompanyAutoTick(second, world, secondStations, ctx2, second.Tick, second.Tuning ?? new StrategyTuning());
+                }
             }
             string hash2 = StrategyHash.Compute(second);
+            // A4: compare the company counters explicitly too (the state hash covers them, this makes a drift obvious).
+            bool companyEqual = second.Company != null && state.Company != null
+                && second.Company.Money == state.Company.Money
+                && second.Company.Income == state.Company.Income
+                && second.Company.Expenses == state.Company.Expenses
+                && second.Company.CargoLostUnits == state.Company.CargoLostUnits
+                && second.Company.CargoLostValue == state.Company.CargoLostValue
+                && second.Company.ShipLostValue == state.Company.ShipLostValue
+                && second.Company.ShipsLost == state.Company.ShipsLost
+                && second.Company.ConvoysSent == state.Company.ConvoysSent
+                && second.Company.ConvoysArrived == state.Company.ConvoysArrived
+                && second.Company.ConvoysLost == state.Company.ConvoysLost
+                && second.Company.ConvoysRobbed == state.Company.ConvoysRobbed;
             bool ok = hash2 == hash && second.Fleets.Count == state.Fleets.Count && second.Convoys.Count == state.Convoys.Count
-                && second.LastEventId == state.LastEventId && second.Tick == state.Tick;
+                && second.LastEventId == state.LastEventId && second.Tick == state.Tick && companyEqual;
             Console.WriteLine("DETERMINISM " + (ok ? "ok" : "FAIL") + " hash1=" + hash + " hash2=" + hash2);
             if (!ok) return 3;
         }
@@ -419,6 +475,21 @@ internal static class Program
                 ["convoysEndA"] = CountFactionConvoys(state, FactionModel.CoalitionA),
                 ["convoysEndB"] = CountFactionConvoys(state, FactionModel.CoalitionB),
                 ["convoyOrders"] = state.Economy?.ConvoyOrders?.Count ?? 0,
+                ["companyMoney"] = state.Company?.Money ?? 0,
+                ["companyIncome"] = state.Company?.Income ?? 0f,
+                ["companyExpenses"] = state.Company?.Expenses ?? 0f,
+                ["companyLoss"] = (state.Company == null ? 0f : state.Company.Expenses + state.Company.CargoLostValue + state.Company.ShipLostValue),
+                ["companyCargoLostValue"] = state.Company?.CargoLostValue ?? 0f,
+                ["companyShipLostValue"] = state.Company?.ShipLostValue ?? 0f,
+                ["companyCargoLostUnits"] = state.Company?.CargoLostUnits ?? 0f,
+                ["companyShipsLost"] = state.Company?.ShipsLost ?? 0,
+                ["companyConvoysSent"] = state.Company?.ConvoysSent ?? 0,
+                ["companyConvoysArrived"] = state.Company?.ConvoysArrived ?? 0,
+                ["companyConvoysLost"] = state.Company?.ConvoysLost ?? 0,
+                ["companyConvoysRobbed"] = state.Company?.ConvoysRobbed ?? 0,
+                ["companyConvoysEnd"] = state.Convoys.Count(c => c != null && c.IsPlayerCompany && c.Ships != null && c.Ships.Count > 0),
+                ["companyEventsArrived"] = companyEventsArrived,
+                ["companyEventsRobbed"] = companyEventsRobbed,
                 ["cargoTransportedByResource"] = CargoTransportedByResource(state),
                 ["stationsDestroyed"] = state.War?.Stats?.StationsDestroyed ?? 0,
                 ["stationsRebuilt"] = state.War?.Stats?.StationsBuilt ?? 0,
@@ -1018,7 +1089,8 @@ internal static class Program
         for (int i = 0; i < state.Convoys.Count; i++)
         {
             ConvoyRecord c = state.Convoys[i];
-            if (c != null && c.FactionId == faction) n++;
+            // 8.4: player company convoys are excluded from the NPC convoy counts per coalition.
+            if (c != null && c.FactionId == faction && !c.IsPlayerCompany) n++;
         }
         return n;
     }
@@ -1194,10 +1266,28 @@ internal static class Program
                 CheckShip(ship, maxR, ref negative, ref nan, ref outside, ref invariants);
             }
         }
+        // 8.4: player company wallet/counters/loss totals mirror GlobalWarStateRules.ValidateCompany.
+        CompanyState? company = state.Company;
+        if (company == null) invariants = true;
+        else
+        {
+            if (company.Money < 0 || company.ConvoysSent < 0 || company.ConvoysArrived < 0 || company.ConvoysLost < 0
+                || company.ConvoysRobbed < 0 || company.ShipsLost < 0) invariants = true;
+            CheckValue(company.Income, ref negative, ref nan);
+            CheckValue(company.Expenses, ref negative, ref nan);
+            CheckValue(company.CargoLostUnits, ref negative, ref nan);
+            CheckValue(company.CargoLostValue, ref negative, ref nan);
+            CheckValue(company.ShipLostValue, ref negative, ref nan);
+        }
         int prevConvoyId = int.MinValue;
         foreach (ConvoyRecord convoy in state.Convoys)
         {
             if (convoy.Id <= prevConvoyId || convoy.Ships.Count == 0 || convoy.NextBattleTick < 0) invariants = true;
+            if (convoy.IsPlayerCompany)
+            {
+                if (convoy.FactionId != FactionModel.CoalitionA || convoy.Kind != ConvoyKind.Trade) invariants = true;
+                foreach (ShipRecord companyShip in convoy.Ships) if (companyShip.FactionId != FactionModel.CoalitionA) invariants = true;
+            }
             prevConvoyId = convoy.Id;
             if (convoy.Id > maxConvoyId) maxConvoyId = convoy.Id;
             convoyIds?.Add(convoy.Id);
@@ -1296,6 +1386,8 @@ internal static class Program
             if (tuning.PirateRegionRadiusMeters <= 0f || !float.IsFinite(tuning.PirateRegionRadiusMeters) || tuning.ConvoyDistressRadiusMeters <= 0f || !float.IsFinite(tuning.ConvoyDistressRadiusMeters)) invariants = true;
             if (!IsUnitProb(tuning.PirateRaidChanceInPirateRegion) || !IsUnitProb(tuning.PirateRaidChanceElsewhere) || !IsUnitProb(tuning.PirateRaidCargoLossFraction) || !IsUnitProb(tuning.PirateBattleRobberyChanceWin) || !IsUnitProb(tuning.PirateBattleRobberyChanceLose) || !IsUnitProb(tuning.ConvoyRaidShipLossChance)) invariants = true;
             if (tuning.ConvoyRespondersMax < 0 || tuning.ConvoyResponseHoldTicks < 0 || tuning.ConvoyFuelPerShipPerTrip < 0f || !float.IsFinite(tuning.ConvoyFuelPerShipPerTrip) || tuning.ConvoySuppliesPerShipPerTrip < 0f || !float.IsFinite(tuning.ConvoySuppliesPerShipPerTrip)) invariants = true;
+            // 8.4 company tuning mirror (GlobalWarStateRules.ValidateTuning).
+            if (tuning.CompanyStartMoney < 0 || tuning.CompanyTripExpensePerShip < 0f || !float.IsFinite(tuning.CompanyTripExpensePerShip) || tuning.CompanyAutoConvoyTarget < 0 || tuning.CompanyAutoConvoyTarget > 64 || tuning.CompanyAutoIntervalTicks < 1 || tuning.CompanyDockRadiusMeters <= 0f || !float.IsFinite(tuning.CompanyDockRadiusMeters)) invariants = true;
             if (state.War.Stats.MaxFullControlTicks > tuning.FullControlResettleTicks) invariants = true;
             if (state.War.WinnerFactionId != -1 && state.War.WinnerFactionId != 0 && state.War.WinnerFactionId != 1) invariants = true;
             if (state.War.CapitulatedTick < 0 || state.War.LastBattleTick < 0 || state.War.LastNewsId < 0) invariants = true;

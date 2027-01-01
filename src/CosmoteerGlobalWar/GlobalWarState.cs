@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Company;
 using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
@@ -98,6 +99,12 @@ public static class GlobalWarStateRules
             WorldSpawned = false,
             Strategy = StrategyInitializer.Create(seed, worldRadiusMeters, world)
         };
+        // 8.4: Core StrategyInitializer starts the company wallet at CompanyStartMoney; non-Main modes
+        // own no money (mirrors profile.money), so zero it BEFORE ValidateState.
+        if (state.Strategy?.Company != null)
+        {
+            state.Strategy.Company.Money = playMode == GlobalWarPlayMode.Main ? DefaultStartingMoney : 0;
+        }
         var errors = ValidateState(state);
         if (errors.Count > 0)
         {
@@ -173,6 +180,12 @@ public static class GlobalWarStateRules
             if (state.Profile.ShipSlots < 0) errors.Add("profile.shipSlots must be >= 0");
             if (state.Profile.FleetSlots < 0) errors.Add("profile.fleetSlots must be >= 0");
         }
+        // 8.4: non-Main modes own no company wallet either (mirror of profile.money == 0).
+        if (state.Strategy?.Company != null && Enum.IsDefined(typeof(GlobalWarPlayMode), state.PlayMode)
+            && state.PlayMode != GlobalWarPlayMode.Main && state.Strategy.Company.Money != 0)
+        {
+            errors.Add("strategy.company.money must be 0 for playMode " + state.PlayMode + ", got " + state.Strategy.Company.Money);
+        }
         if (state.Strategy == null)
         {
             errors.Add("strategy is null");
@@ -201,6 +214,7 @@ public static class GlobalWarStateRules
         if (strategy.Factions == null) errors.Add("strategy.factions is null");
         if (strategy.War == null) errors.Add("strategy.war is null");
         if (strategy.Tuning == null) errors.Add("strategy.tuning is null");
+        if (strategy.Company == null) errors.Add("strategy.company is null");
         if (errors.Count > before)
         {
             return;
@@ -298,6 +312,20 @@ public static class GlobalWarStateRules
             if (convoy.StateTicks < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative stateTicks");
             if (convoy.NextBattleTick < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative nextBattleTick");
             if (!FactionModel.IsKnown(convoy.FactionId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown factionId " + convoy.FactionId);
+            // 8.4: player company convoys are Coalition A trade convoys with Coalition A ships.
+            if (convoy.IsPlayerCompany)
+            {
+                if (convoy.FactionId != FactionModel.CoalitionA) errors.Add("strategy.convoys[" + convoy.Id + "] player company convoy must use faction 0");
+                if (convoy.Kind != ConvoyKind.Trade) errors.Add("strategy.convoys[" + convoy.Id + "] player company convoy must be trade");
+                if (convoy.Ships != null)
+                {
+                    for (int cs = 0; cs < convoy.Ships.Count; cs++)
+                    {
+                        ShipRecord? csShip = convoy.Ships[cs];
+                        if (csShip != null && csShip.FactionId != FactionModel.CoalitionA) errors.Add("strategy.convoys[" + convoy.Id + "].ships[" + cs + "] player company ship faction must be 0");
+                    }
+                }
+            }
             if (convoy.Cargo == null || !ValidCargo(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has negative/NaN");
             else if (!ValidCargoKeys(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has unknown resource");
             // 8.3: route tail [hubs..., To] (empty = direct), Q81 state, abort refund.
@@ -464,6 +492,29 @@ public static class GlobalWarStateRules
         if (strategy.NextStationId <= maxStationId) errors.Add("strategy.nextStationId " + strategy.NextStationId + " <= max station id " + maxStationId);
         if (strategy.NextShipId <= maxShipId) errors.Add("strategy.nextShipId " + strategy.NextShipId + " <= max ship id " + maxShipId);
         ValidateEconomy(strategy, world, stationIds, errors);
+        ValidateCompany(strategy, errors);
+    }
+
+    /// <summary>8.4 (schema v6): player company wallet, counters and loss totals.</summary>
+    private static void ValidateCompany(StrategyState strategy, List<string> errors)
+    {
+        CompanyState? company = strategy.Company;
+        if (company == null)
+        {
+            errors.Add("strategy.company is null");
+            return;
+        }
+        if (company.Money < 0) errors.Add("strategy.company.money must be >= 0");
+        if (company.ConvoysSent < 0) errors.Add("strategy.company.convoysSent must be >= 0");
+        if (company.ConvoysArrived < 0) errors.Add("strategy.company.convoysArrived must be >= 0");
+        if (company.ConvoysLost < 0) errors.Add("strategy.company.convoysLost must be >= 0");
+        if (company.ConvoysRobbed < 0) errors.Add("strategy.company.convoysRobbed must be >= 0");
+        if (company.ShipsLost < 0) errors.Add("strategy.company.shipsLost must be >= 0");
+        if (!FiniteNonNegative(company.Income)) errors.Add("strategy.company.income invalid");
+        if (!FiniteNonNegative(company.Expenses)) errors.Add("strategy.company.expenses invalid");
+        if (!FiniteNonNegative(company.CargoLostUnits)) errors.Add("strategy.company.cargoLostUnits invalid");
+        if (!FiniteNonNegative(company.CargoLostValue)) errors.Add("strategy.company.cargoLostValue invalid");
+        if (!FiniteNonNegative(company.ShipLostValue)) errors.Add("strategy.company.shipLostValue invalid");
     }
 
     /// <summary>8.1 (schema v6): Core economy invariants - ore deposits and abstract shipyard orders.</summary>
@@ -855,6 +906,12 @@ public static class GlobalWarStateRules
         if (t.ConvoyResponseHoldTicks < 0) errors.Add("strategy.tuning.convoyResponseHoldTicks must be >= 0");
         if (!Finite(t.ConvoyFuelPerShipPerTrip) || t.ConvoyFuelPerShipPerTrip < 0f) errors.Add("strategy.tuning.convoyFuelPerShipPerTrip invalid");
         if (!Finite(t.ConvoySuppliesPerShipPerTrip) || t.ConvoySuppliesPerShipPerTrip < 0f) errors.Add("strategy.tuning.convoySuppliesPerShipPerTrip invalid");
+        // 8.4 company fields (mirror NormalizeStage8 defaults; legal zeros kept).
+        if (t.CompanyStartMoney < 0) errors.Add("strategy.tuning.companyStartMoney must be >= 0");
+        if (!Finite(t.CompanyTripExpensePerShip) || t.CompanyTripExpensePerShip < 0f) errors.Add("strategy.tuning.companyTripExpensePerShip invalid");
+        if (t.CompanyAutoConvoyTarget < 0 || t.CompanyAutoConvoyTarget > 64) errors.Add("strategy.tuning.companyAutoConvoyTarget invalid");
+        if (t.CompanyAutoIntervalTicks < 1) errors.Add("strategy.tuning.companyAutoIntervalTicks must be >= 1");
+        if (!Finite(t.CompanyDockRadiusMeters) || t.CompanyDockRadiusMeters <= 0f) errors.Add("strategy.tuning.companyDockRadiusMeters invalid");
     }
 
     private static void ValidateFactions(FactionState factions, List<string> errors)
@@ -1059,7 +1116,18 @@ public static class GlobalWarStateMigrations
         {
             throw new InvalidDataException("State JSON v5 migration invalid strategy: " + ex.Message, ex);
         }
-        NormalizeStage8(strategy, world);
+        // 8.4: v5 had no company block; Main starts at CompanyStartMoney, non-Main must stay 0
+        // (otherwise the canonical Observer save would fail ValidateState on non-Main money == 0).
+        // Missing/unparsable playMode falls back to Main (= default GlobalWarPlayMode 0, same as STJ for
+        // the enum); any stray company data in a v5 JSON is dropped on purpose (v5 schema has no company block).
+        bool isMain = true;
+        if (root.TryGetPropertyValue("playMode", out JsonNode? playModeNode) && playModeNode is JsonValue playModeValue
+            && playModeValue.TryGetValue(out string? playModeText) && !string.IsNullOrEmpty(playModeText))
+        {
+            isMain = Enum.TryParse(playModeText, ignoreCase: true, out GlobalWarPlayMode parsedMode) && parsedMode == GlobalWarPlayMode.Main;
+        }
+        NormalizeStage8(strategy, world, isMain);
+        strategy.Company = new CompanyState { Money = isMain ? strategy.Tuning.CompanyStartMoney : 0 };
         root["strategy"] = JsonNode.Parse(StrategyHash.CanonicalJson(strategy));
     }
 
@@ -1088,7 +1156,7 @@ public static class GlobalWarStateMigrations
     /// 8.1 (schema v6): backfills the Core economy block without losing progress. Only non-finite or
     /// out-of-range values are replaced with defaults (legal zeros are kept), matching ValidateTuning.
     /// </summary>
-    public static void NormalizeStage8(StrategyState strategy, WorldModel world)
+    public static void NormalizeStage8(StrategyState strategy, WorldModel world, bool isMain = true)
     {
         strategy.Tuning ??= new StrategyTuning();
         StrategyTuning t = strategy.Tuning;
@@ -1150,6 +1218,13 @@ public static class GlobalWarStateMigrations
         if (t.ConvoyResponseHoldTicks < 0) t.ConvoyResponseHoldTicks = d.ConvoyResponseHoldTicks;
         if (!float.IsFinite(t.ConvoyFuelPerShipPerTrip) || t.ConvoyFuelPerShipPerTrip < 0f) t.ConvoyFuelPerShipPerTrip = d.ConvoyFuelPerShipPerTrip;
         if (!float.IsFinite(t.ConvoySuppliesPerShipPerTrip) || t.ConvoySuppliesPerShipPerTrip < 0f) t.ConvoySuppliesPerShipPerTrip = d.ConvoySuppliesPerShipPerTrip;
+        // 8.4 company tuning backfill (legal zeros are kept; only invalid values are replaced).
+        if (t.CompanyStartMoney < 0) t.CompanyStartMoney = d.CompanyStartMoney;
+        if (!float.IsFinite(t.CompanyTripExpensePerShip) || t.CompanyTripExpensePerShip < 0f) t.CompanyTripExpensePerShip = d.CompanyTripExpensePerShip;
+        if (t.CompanyAutoConvoyTarget < 0 || t.CompanyAutoConvoyTarget > 64) t.CompanyAutoConvoyTarget = d.CompanyAutoConvoyTarget;
+        if (t.CompanyAutoIntervalTicks < 1) t.CompanyAutoIntervalTicks = d.CompanyAutoIntervalTicks;
+        if (!float.IsFinite(t.CompanyDockRadiusMeters) || t.CompanyDockRadiusMeters <= 0f) t.CompanyDockRadiusMeters = d.CompanyDockRadiusMeters;
+        if (strategy.Company == null) strategy.Company = new CompanyState { Money = isMain ? t.CompanyStartMoney : 0 };
         strategy.Economy ??= new EconomyState();
         DepositRules.EnsureDeposits(strategy, world, t);
     }

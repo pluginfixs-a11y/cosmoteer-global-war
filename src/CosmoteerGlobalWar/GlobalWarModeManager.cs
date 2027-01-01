@@ -16,6 +16,7 @@ using Cosmoteer.Modes;
 using Cosmoteer.Modes.Career;
 using Cosmoteer.Ships;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.Company;
 using GlobalWar.Core.World;
 using Halfling;
 using Halfling.Geometry;
@@ -319,6 +320,8 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         // A loaded Observer save must not leak player money into the observer profile (new games
         // already zero it in FinishInitNewGame; loading goes through SyncProfileFromGame).
         ForceObserverEconomy();
+        // 8.4: the company wallet is zero in non-Main modes too (adopted from PlayerState.Money in Main).
+        ForceObserverCompany();
         if (loaded && State.WorldSpawned)
         {
             WorldPerfProbe.Begin("startup", State.WorldRadiusMeters);
@@ -351,6 +354,12 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         RadarGui.Install(Game, _radar);
     }
 
+    /// <summary>8.4: minimal company command adapter for the future UI 9/12 (Main + single-player only).</summary>
+    public CompanyCommandResult TryExecuteCompanyCommand(GameRoot game, GlobalWarSaveState state, CompanyCommand cmd)
+    {
+        return _strategy.TryExecuteCompanyCommand(game, state, cmd);
+    }
+
     public override void Update()
     {
         base.Update();
@@ -361,15 +370,20 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             UpdateWorldVisibility();
             _asteroidLod.Tick(Game, State);
             _strategy.Update(Game, State);
-            // 8.2: the strategy runtime applies Main trade/expense deltas to PlayerState.Money, so the
-            // cached save-header money must be refreshed after it (not only before it).
-            _cachedMoney = State.Profile.Money;
+            // 8.2/8.4: the strategy runtime applies Main trade/expense/company deltas to PlayerState.Money,
+            // so the cached save-header money must be refreshed after it (not only before it).
+            _cachedMoney = Math.Max(0, State.Profile.Money);
             _radar.Update(Game, State);
         }
         catch (Exception ex)
         {
             // 018 (F64): one unexpected exception must not break the mode update loop forever.
             ModEntry.LogOnce("MODE update error: " + ex.GetType().Name + ": " + ex.Message);
+        }
+        finally
+        {
+            // 8.4: never keep a stale save-header money when the strategy update threw mid-frame.
+            if (State?.Profile != null) _cachedMoney = Math.Max(0, State.Profile.Money);
         }
     }
 
@@ -421,6 +435,20 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
         }
         State.Profile.Money = 0;
         _cachedMoney = 0;
+        if (State.Strategy?.Company != null) State.Strategy.Company.Money = 0;
+    }
+
+    /// <summary>8.4: non-Main modes keep the company wallet at 0 (called on start and after ticks).</summary>
+    private void ForceObserverCompany()
+    {
+        if (State.PlayMode == GlobalWarPlayMode.Main)
+        {
+            return;
+        }
+        if (State.Strategy?.Company != null)
+        {
+            State.Strategy.Company.Money = 0;
+        }
     }
 
     private void SyncProfileFromGame()
@@ -444,11 +472,14 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
                 }
                 State.Profile.Money = 0;
                 _cachedMoney = 0;
+                if (State.Strategy?.Company != null) State.Strategy.Company.Money = 0;
                 _cachedReputation = State.Profile.Reputation;
                 return;
             }
+            // 8.4: Main player money is clamped >= 0 and mirrored into the profile cache.
+            if (playerState.Money < 0) playerState.Money = 0;
             State.Profile.Money = playerState.Money;
-            _cachedMoney = State.Profile.Money;
+            _cachedMoney = Math.Max(0, State.Profile.Money);
             _cachedReputation = State.Profile.Reputation;
         }
         catch (Exception ex)

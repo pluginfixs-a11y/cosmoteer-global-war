@@ -1,0 +1,17 @@
+# Багхант 8.4 — область 3: схема/валидация/миграция/CloneForSave, SimHarness, DoD
+
+Дата: 01.01.2027. Модель: beam-contributor. Репозиторий: D:\work\cosmoteer-global-war, HEAD 397ecc7, незакоммиченные правки 8.4.
+
+DoD-числа из D:\Temp\longrun\gw84_50h_final.log / D:\Temp\gw_sim_50h_030.json: income=88758.6, loss=206431.1, eventsArrived=426, eventsRobbed=1, sent=4, arrived=426, lost=1, robbed=0, negative=0, nan=0, outside=0, invariants=0, per1000AvgMs=0.4750, per1000P99Ms=1.0556, DETERMINISM ok, ресурсов 12/12 >0, companyMoney=5. Сверка совпала; companyEventsRobbed=1 при companyConvoysRobbed=0 объясняется тем, что уничтожение company-конвоя эмитит ConvoyRobbed, но счётчик ConvoysRobbed растёт только в ApplyRaid.
+
+| ID | severity | path:line | суть риска | фикс (1 строка) |
+|---|---|---|---|---|
+| A1 | minor | tests/GlobalWar.SimHarness/Program.cs:1368-1376 | Validate не проверяет 5 company-полей тюнинга (CompanyStartMoney, CompanyTripExpensePerShip, CompanyAutoConvoyTarget, CompanyAutoIntervalTicks, CompanyDockRadiusMeters), хотя GlobalWarStateRules.ValidateTuning их проверяет; зеркало расходится | добавить зеркальные проверки в tuning-блок Validate (5 строк) |
+| A2 | minor | src/CosmoteerGlobalWar/GlobalWarState.cs:1121-1126 | MigrateV5ToV6 при playMode=null/невалидной строке молча считает isMain=true (дефолт Main), что для повреждённого Observer-сейва даст Company.Money=CompanyStartMoney и падение на ValidateState | при отсутствии/невалидном playMode либо бросать InvalidDataException, либо явно фиксировать isMain=false (решение владельца) |
+| A3 | minor | src/CosmoteerGlobalWar/GlobalWarState.cs:1128 | MigrateV5ToV6 безусловно перезаписывает strategy.Company после NormalizeStage8, поэтому любое company-состояние, пришедшее в v5 JSON (несмотря на схему), теряется; fail-closed здесь совпадает с политикой v6, но не документировано | оставить перезапись, но добавить комментарий/тест, что v5 company не поддерживается (или прокинуть isMain-ветвь) |
+| A4 | minor | tests/GlobalWar.SimHarness/Program.cs:362-387 | --determinism второй прогон не сравнивает company-счётчики (companyConvoysSent/Arrived/Lost/Robbed, companyEventsArrived/Robbed, companyMoney); расхождение в них не поймается гейтом, хотя хэш состояния их покрывает | добавить сравнение company-полей в ok-условие (или оставить только хэш, но зафиксировать) |
+| A5 | minor | tests/GlobalWar.Tests/Stage84Tests.cs:867-918 | Тест 16 проверяет чертежи/PlayerIndex для фракций 3/4/5, но не реальный бой с B для company-конвоя, собранного на станции фракции 3/4/5 (только Test 7 покрывает реальный бой на A-станции) | добавить кейс ResolveRealBattle для company-конвоя с From фракции 3/4/5 |
+| A6 | minor | tests/GlobalWar.Tests/Stage84Tests.cs:961-990 | Тест 18 проверяет game-free правила (CompanyMoneyRules), но не фактический 60-тиковый кадр runtime с NPC+company потоками | добавить интеграционный тест на StrategyRuntime.Update с 60 тиками (требует GameRoot, вне Core) |
+
+Проверено: Stage84Tests (23 теста) зелёные; build не запускался дополнительно. Не проверял in-game сценарий сбора/отправки/грабежа (лог D:\Temp\gw84_company.log и скриншоты не входят в эту область; dev-хук CompanyScenario.cs исключён по указанию), MP-код, runtime-синхронизацию денег в игре (StrategyRuntime/GlobalWarModeManager) и reviewer/drift-check финального коммита.
+не проверял, потому что область ограничена схемой/валидацией/миграцией/CloneForSave/SimHarness/DoD, а in-game и MP-пути явно исключены заданием.

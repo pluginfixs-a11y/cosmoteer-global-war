@@ -56,12 +56,23 @@ public static class ConvoyRules
     /// <summary>Builds one blueprint-only ship record (same fields as StrategyInitializer.NewShip) using rng for the blueprint.</summary>
     public static ShipRecord CreateShipRecord(ref int shipId, SplitMix64 rng, int factionId, ShipRole role, ShipClass shipClass, WorldVector2 pos)
     {
+        return CreateShipRecord(ref shipId, rng, factionId, role, shipClass, pos, blueprintId: null);
+    }
+
+    /// <summary>
+    /// 8.4: optional explicit blueprint (already validated by the caller, e.g. the player company);
+    /// null/empty falls back to the deterministic rng pick.
+    /// </summary>
+    public static ShipRecord CreateShipRecord(ref int shipId, SplitMix64 rng, int factionId, ShipRole role, ShipClass shipClass, WorldVector2 pos, string? blueprintId)
+    {
         string blueprintFaction = StrategyFactions.BlueprintFactionFor(factionId);
-        string blueprint = role == ShipRole.Escort
-            ? BlueprintCatalog.PickEscort(blueprintFaction, rng.NextUInt64())
-            : role is ShipRole.Transport or ShipRole.Miner
-                ? BlueprintCatalog.Pick(blueprintFaction, ShipClass.Civilian, rng.NextUInt64())
-                : BlueprintCatalog.Pick(blueprintFaction, shipClass, rng.NextUInt64());
+        string blueprint = !string.IsNullOrEmpty(blueprintId)
+            ? blueprintId!
+            : role == ShipRole.Escort
+                ? BlueprintCatalog.PickEscort(blueprintFaction, rng.NextUInt64())
+                : role is ShipRole.Transport or ShipRole.Miner
+                    ? BlueprintCatalog.Pick(blueprintFaction, ShipClass.Civilian, rng.NextUInt64())
+                    : BlueprintCatalog.Pick(blueprintFaction, shipClass, rng.NextUInt64());
         int id = shipId++;
         return new ShipRecord
         {
@@ -82,14 +93,19 @@ public static class ConvoyRules
 
     public static List<ShipRecord> CreateShips(ref int shipId, SplitMix64 rng, int factionId, ConvoyComposition comp, WorldVector2 pos)
     {
+        return CreateShips(ref shipId, rng, factionId, comp, pos, transportBlueprintId: null, escortBlueprintId: null);
+    }
+
+    public static List<ShipRecord> CreateShips(ref int shipId, SplitMix64 rng, int factionId, ConvoyComposition comp, WorldVector2 pos, string? transportBlueprintId, string? escortBlueprintId)
+    {
         var ships = new List<ShipRecord>(comp.Transports + comp.Escorts);
         for (int i = 0; i < comp.Transports; i++)
         {
-            ships.Add(CreateShipRecord(ref shipId, rng, factionId, ShipRole.Transport, ShipClass.Civilian, pos));
+            ships.Add(CreateShipRecord(ref shipId, rng, factionId, ShipRole.Transport, ShipClass.Civilian, pos, transportBlueprintId));
         }
         for (int i = 0; i < comp.Escorts; i++)
         {
-            ships.Add(CreateShipRecord(ref shipId, rng, factionId, ShipRole.Escort, ShipClass.Medium, pos));
+            ships.Add(CreateShipRecord(ref shipId, rng, factionId, ShipRole.Escort, ShipClass.Medium, pos, escortBlueprintId));
         }
         ships.Sort((a, b) => a.Id.CompareTo(b.Id));
         return ships;
@@ -97,14 +113,23 @@ public static class ConvoyRules
 
     public static ConvoyRecord CreateConvoyRecord(StrategyState state, StationRecord station, ConvoyKind kind, ConvoyComposition comp, ulong rngSeed)
     {
+        return CreateConvoyRecord(state, station, kind, comp, rngSeed, station.FactionId, transportBlueprintId: null, escortBlueprintId: null);
+    }
+
+    /// <summary>
+    /// 8.4: factory with an explicit ship/convoy faction (the player company builds Coalition A ships
+    /// and blueprints even at neutral faction 3/4/5 stations) and optional explicit blueprints.
+    /// </summary>
+    public static ConvoyRecord CreateConvoyRecord(StrategyState state, StationRecord station, ConvoyKind kind, ConvoyComposition comp, ulong rngSeed, int factionId, string? transportBlueprintId = null, string? escortBlueprintId = null)
+    {
         int shipId = state.NextShipId;
         var rng = new SplitMix64(rngSeed);
-        List<ShipRecord> ships = CreateShips(ref shipId, rng, station.FactionId, comp, station.Position);
+        List<ShipRecord> ships = CreateShips(ref shipId, rng, factionId, comp, station.Position, transportBlueprintId, escortBlueprintId);
         state.NextShipId = shipId;
         var convoy = new ConvoyRecord
         {
             Id = state.NextConvoyId++,
-            FactionId = station.FactionId,
+            FactionId = factionId,
             Kind = kind,
             Position = station.Position,
             FromStationId = station.Id,

@@ -44,7 +44,8 @@ public static class ConvoyCycle
             for (int i = 0; i < state.Convoys.Count; i++)
             {
                 ConvoyRecord c = state.Convoys[i];
-                if (c == null || c.FactionId != faction || c.Ships == null || c.Ships.Count == 0) continue;
+                // 8.4: player company convoys are not part of the NPC replenishment count.
+                if (c == null || c.FactionId != faction || c.Ships == null || c.Ships.Count == 0 || c.IsPlayerCompany) continue;
                 live++;
                 if (c.Kind == ConvoyKind.Mining) mining++;
             }

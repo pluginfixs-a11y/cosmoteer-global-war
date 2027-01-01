@@ -21,6 +21,18 @@ public static class StrategyEventText
             StrategyEventKind.ConvoyRaided => "ConvoyRaided",
             StrategyEventKind.ShipLost => "ShipLost",
             StrategyEventKind.StationResupplied => "StationResupplied",
+            StrategyEventKind.StationDestroyed => "StationDestroyed",
+            StrategyEventKind.StationBuilt => "StationBuilt",
+            StrategyEventKind.StationCaptured => "StationCaptured",
+            StrategyEventKind.SectorCaptured => "SectorCaptured",
+            StrategyEventKind.SectorResettled => "SectorResettled",
+            StrategyEventKind.Capitulation => "Capitulation",
+            StrategyEventKind.MotherShipLost => "MotherShipLost",
+            StrategyEventKind.PlayerThreat => "PlayerThreat",
+            StrategyEventKind.PlayerAction => "PlayerAction",
+            StrategyEventKind.RealBattleResolved => "RealBattleResolved",
+            StrategyEventKind.ConvoyRobbed => "ConvoyRobbed",
+            StrategyEventKind.ConvoyArrived => "ConvoyArrived",
             _ => ev.Kind.ToString()
         };
     }

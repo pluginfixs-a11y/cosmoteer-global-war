@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using GlobalWar.Core.Company;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
 
@@ -40,6 +41,18 @@ public static class ConvoyRoutes
     public static bool IsLiveStation(StationRecord? station)
     {
         return station != null && station.DestroyedAtTick == 0 && station.Health > 0f;
+    }
+
+    /// <summary>
+    /// 8.4: station predicate for a convoy: the player company may use its own allowed stations
+    /// (Coalition A, traders, mining companies, mercenaries, B while not hostile); NPC convoys keep
+    /// the faction rule (traders use coalitions 0/1).
+    /// </summary>
+    public static bool IsConvoyStation(StrategyState? state, ConvoyRecord? convoy, StationRecord? station)
+    {
+        if (convoy == null || !IsLiveStation(station)) return false;
+        if (convoy.IsPlayerCompany) return CompanyRules.IsAllowedStation(state, station);
+        return IsFactionStation(convoy.FactionId, station!.FactionId);
     }
 
     /// <summary>8.3: builds the per-tick threat cache (pirate fleets + recent battle events -> stations within radius).</summary>
@@ -148,18 +161,20 @@ public static class ConvoyRoutes
         long tick,
         StrategyTuning tuning,
         StrategyTickContext ctx,
-        bool avoidDanger)
+        bool avoidDanger,
+        bool playerCompany = false)
     {
         if (state == null || stations == null) return null;
         if (!stations.TryGetValue(toStationId, out StationRecord? to) || !IsLiveStation(to)) return null;
+        bool StationAllowed(StationRecord s) => playerCompany ? CompanyRules.IsAllowedStation(state, s) : IsFactionStation(factionId, s.FactionId);
         if (avoidDanger)
         {
-            if (!IsFactionStation(factionId, to.FactionId)) return null;
+            if (!StationAllowed(to!)) return null;
             EnsureThreatCache(state, ctx, tick, tuning);
             if (IsStationThreatened(ctx, toStationId)) return null;
         }
-        float directDist = fromPos.DistanceTo(to.Position);
-        bool directAllowed = !avoidDanger || (!IsCorridorThreatened(state, fromPos, to.Position, tuning) && IsFactionStation(factionId, to.FactionId));
+        float directDist = fromPos.DistanceTo(to!.Position);
+        bool directAllowed = !avoidDanger || (!IsCorridorThreatened(state, fromPos, to.Position, tuning) && StationAllowed(to));
         var best = directAllowed ? new List<int> { toStationId } : null;
         float bestDist = directAllowed ? directDist : float.MaxValue;
         int maxHops = tuning != null ? Math.Clamp(tuning.ConvoyMaxRouteHops, 1, 4) : 2;
@@ -171,7 +186,7 @@ public static class ConvoyRoutes
             if (hub.Id == toStationId || !IsLiveStation(hub)) continue;
             if (avoidDanger)
             {
-                if (!IsFactionStation(factionId, hub.FactionId)) continue;
+                if (!StationAllowed(hub)) continue;
                 if (IsStationThreatened(ctx, hub.Id)) continue;
                 if (IsCorridorThreatened(state, fromPos, hub.Position, tuning)) continue;
                 if (IsCorridorThreatened(state, hub.Position, to.Position, tuning)) continue;
@@ -203,11 +218,12 @@ public static class ConvoyRoutes
         var candidates = new List<StationRecord>();
         var safe = new List<StationRecord>();
         bool excludeAborted = convoy.LastAbortedToStationId != 0 && tick < convoy.AbortedToUntilTick;
+        bool StationAllowed(StationRecord s) => IsConvoyStation(state, convoy, s);
         for (int i = 0; i < ordered.Count; i++)
         {
             StationRecord s = ordered[i];
             if (!IsLiveStation(s) || s.Id == convoy.FromStationId) continue;
-            if (!IsFactionStation(convoy.FactionId, s.FactionId)) continue;
+            if (!StationAllowed(s)) continue;
             candidates.Add(s);
             if (!IsStationThreatened(ctx, s.Id)) safe.Add(s);
         }
@@ -237,9 +253,8 @@ public static class ConvoyRoutes
         StationRecord? dest = null;
         if (convoy.ToStationId != 0 && convoy.ToStationId != convoy.FromStationId
             && stations.TryGetValue(convoy.ToStationId, out StationRecord? existing)
-            && ConvoyRoutes.IsLiveStation(existing)
-            && IsFactionStation(convoy.FactionId, existing!.FactionId)
-            && !IsStationThreatened(ctx, existing.Id)
+            && ConvoyRoutes.IsConvoyStation(state, convoy, existing)
+            && !IsStationThreatened(ctx, existing!.Id)
             && !(excludeAborted && existing.Id == convoy.LastAbortedToStationId))
         {
             dest = existing;
@@ -250,7 +265,7 @@ public static class ConvoyRoutes
             dest = pool[pick];
         }
         convoy.ToStationId = dest.Id;
-        List<int>? route = ComputeRoute(state, stations, from.Position, convoy.FactionId, dest.Id, tick, t, ctx, avoidDanger: true);
+        List<int>? route = ComputeRoute(state, stations, from.Position, convoy.FactionId, dest.Id, tick, t, ctx, avoidDanger: true, playerCompany: convoy.IsPlayerCompany);
         if (route != null && route.Count > 1)
         {
             convoy.Route = route;
@@ -291,7 +306,7 @@ public static class ConvoyRoutes
         {
             nodeDanger = true;
         }
-        else if (!IsFactionStation(convoy.FactionId, next.FactionId))
+        else if (!IsConvoyStation(state, convoy, next))
         {
             nodeDanger = true;
         }
@@ -302,7 +317,7 @@ public static class ConvoyRoutes
             corridorDanger = IsCorridorThreatened(state, convoy.Position, next.Position, t);
         }
         if (!nodeDanger && !corridorDanger) return;
-        List<int>? alt = ComputeRoute(state, stations, convoy.Position, convoy.FactionId, convoy.ToStationId, tick, t, ctx, avoidDanger: true);
+        List<int>? alt = ComputeRoute(state, stations, convoy.Position, convoy.FactionId, convoy.ToStationId, tick, t, ctx, avoidDanger: true, playerCompany: convoy.IsPlayerCompany);
         var currentTail = new List<int>();
         if (convoy.Route != null && convoy.Route.Count > 0 && convoy.RouteIndex >= 0 && convoy.RouteIndex < convoy.Route.Count)
         {

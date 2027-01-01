@@ -96,5 +96,12 @@ public sealed class StrategyTuning
     public float ConvoyFuelPerShipPerTrip { get; set; } = 0.1f;
     public float ConvoySuppliesPerShipPerTrip { get; set; } = 0.1f;
 
+    // 8.4 (schema v6): player trade company wallet, trip expense, SimHarness auto-player and dock radius.
+    public int CompanyStartMoney { get; set; } = 100_000;
+    public float CompanyTripExpensePerShip { get; set; } = 20f;
+    public int CompanyAutoConvoyTarget { get; set; } = 4;
+    public int CompanyAutoIntervalTicks { get; set; } = 300;
+    public float CompanyDockRadiusMeters { get; set; } = 15_000f;
+
     public const float DefaultStationDefense = 1f;
 }

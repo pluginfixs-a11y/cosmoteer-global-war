@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using GlobalWar.Core.Company;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
@@ -58,6 +59,8 @@ public static class ConvoyRaidRules
             if (left <= 0f) convoy.Cargo.Remove(key);
             else convoy.Cargo[key] = left;
             EconomyRules.RecordLost(state.Economy, key, lost);
+            // 8.4: player company loss totals (base-price valuation, deterministic).
+            if (convoy.IsPlayerCompany) CompanyCycle.RecordCompanyLoss(state.Company, key, lost);
             lostTotal = EconomyRules.Round3(lostTotal + lost);
         }
         if (lostTotal <= 0f) return 0f;
@@ -66,6 +69,10 @@ public static class ConvoyRaidRules
         {
             economy.ConvoyCargoLost = EconomyRules.Round3(economy.ConvoyCargoLost + lostTotal);
             economy.ConvoysRobbed++;
+        }
+        if (convoy.IsPlayerCompany && state.Company != null)
+        {
+            state.Company.ConvoysRobbed++;
         }
         // Q71/Q80 alert: attacker = nearest living pirate fleet (or the convoy position).
         float bestSq = float.MaxValue;
@@ -126,9 +133,10 @@ public static class ConvoyRaidRules
         // emitted convoy-lost through the same de-dup helper; skip the raid event then.
         if (convoy.Ships.Count > 0)
         {
-            string summary = string.Format(CultureInfo.InvariantCulture,
-                "raided convoy=C{0} cause={1} cargo={2}", convoy.Id, cause, lostTotal);
-            EmitRaidEventOnce(state, convoy.Id, convoy.FactionId, tick, convoy.Position, summary);
+            string summary = convoy.IsPlayerCompany
+                ? string.Format(CultureInfo.InvariantCulture, "robbed convoy=C{0} cause={1} cargo={2}", convoy.Id, cause, lostTotal)
+                : string.Format(CultureInfo.InvariantCulture, "raided convoy=C{0} cause={1} cargo={2}", convoy.Id, cause, lostTotal);
+            EmitRaidEventOnce(state, convoy, tick, convoy.Position, summary);
         }
         return lostTotal;
     }
@@ -144,6 +152,8 @@ public static class ConvoyRaidRules
             string key = keys[i];
             if (!convoy.Cargo.TryGetValue(key, out float value) || !float.IsFinite(value) || value <= 0f) continue;
             EconomyRules.RecordLost(state.Economy, key, value);
+            // 8.4: the remaining company cargo is written off into the company loss totals too.
+            if (convoy.IsPlayerCompany) CompanyCycle.RecordCompanyLoss(state.Company, key, value);
             total = EconomyRules.Round3(total + value);
         }
         convoy.Cargo.Clear();
@@ -173,8 +183,26 @@ public static class ConvoyRaidRules
         return ApplyRaid(state, convoy, t.PirateRaidCargoLossFraction, "battle", tick, t, allowShipLoss: false, alerts) > 0f;
     }
 
+    /// <summary>8.4: emits ConvoyRobbed for a player company convoy and ConvoyRaided for any other convoy.</summary>
+    public static void EmitRaidEventOnce(StrategyState state, ConvoyRecord? convoy, long tick, WorldVector2 pos, string summary)
+    {
+        if (state == null) return;
+        if (convoy == null)
+        {
+            EmitRaidEventOnce(state, 0, -1, tick, pos, summary, StrategyEventKind.ConvoyRaided);
+            return;
+        }
+        EmitRaidEventOnce(state, convoy.Id, convoy.FactionId, tick, pos, summary,
+            convoy.IsPlayerCompany ? StrategyEventKind.ConvoyRobbed : StrategyEventKind.ConvoyRaided);
+    }
+
     /// <summary>8.3: emits at most one ConvoyRaided event per convoy per tick (runtime-only de-dup on StrategyState).</summary>
     public static void EmitRaidEventOnce(StrategyState state, int convoyId, int factionId, long tick, WorldVector2 pos, string summary)
+    {
+        EmitRaidEventOnce(state, convoyId, factionId, tick, pos, summary, StrategyEventKind.ConvoyRaided);
+    }
+
+    public static void EmitRaidEventOnce(StrategyState state, int convoyId, int factionId, long tick, WorldVector2 pos, string summary, StrategyEventKind kind)
     {
         if (state == null) return;
         if (state.RaidEventTick != tick)
@@ -184,6 +212,6 @@ public static class ConvoyRaidRules
         }
         if (state.RaidEventConvoyIds.Contains(convoyId)) return;
         state.RaidEventConvoyIds.Add(convoyId);
-        StrategySim.AddEventAt(state, tick, StrategyEventKind.ConvoyRaided, factionId, -1, pos, summary);
+        StrategySim.AddEventAt(state, tick, kind, factionId, -1, pos, summary);
     }
 }

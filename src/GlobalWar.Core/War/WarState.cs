@@ -432,6 +432,8 @@ public static class WarSystem
         for (int i = 0; i < state.Convoys.Count; i++)
         {
             ConvoyRecord convoy = state.Convoys[i];
+            // 8.4: the player company does not capitulate; its convoys and ships keep Coalition A.
+            if (convoy.IsPlayerCompany) continue;
             if (StrategySim.IsPinned(convoy.Ships))
             {
                 // Pinned (materialized) convoys keep their faction and ships (O-8); the loser's

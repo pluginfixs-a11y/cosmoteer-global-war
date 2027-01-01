@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Company;
 using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
@@ -71,7 +72,11 @@ public enum StrategyEventKind
     MotherShipLost = 12,
     PlayerThreat = 13,
     PlayerAction = 14,
-    RealBattleResolved = 15
+    RealBattleResolved = 15,
+    /// <summary>8.4: player company convoy robbed or destroyed (replaces ConvoyRaided for company convoys).</summary>
+    ConvoyRobbed = 16,
+    /// <summary>8.4: player company convoy delivered its cargo and sold it at the destination.</summary>
+    ConvoyArrived = 17
 }
 
 public sealed class ShipRecord
@@ -177,6 +182,9 @@ public sealed class ConvoyRecord
     public int LastAbortedToStationId { get; set; }
     public long AbortedToUntilTick { get; set; }
     public float TripCost { get; set; }
+    /// <summary>8.4: true for player company convoys (no separate faction; FactionId stays Coalition A).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsPlayerCompany { get; set; }
 }
 
 public sealed class SectorState
@@ -244,6 +252,8 @@ public sealed class StrategyState
     public WarState War { get; set; } = new WarState();
     /// <summary>8.1 (schema v6): Core economy state - ore deposits, shipyard orders.</summary>
     public EconomyState Economy { get; set; } = new EconomyState();
+    /// <summary>8.4 (schema v6): player trade company wallet, counters and loss totals.</summary>
+    public CompanyState Company { get; set; } = new CompanyState();
 
     /// <summary>8.3: runtime-only de-dup of ConvoyRaided events (one per convoy per tick); never serialized.</summary>
     [JsonIgnore]
@@ -269,6 +279,8 @@ public sealed class StrategyState
             NextShipId = NextShipId,
             // Preserve a null Economy as null (do not mask corruption by inventing an empty block).
             Economy = Economy == null ? null! : CloneEconomy(Economy),
+            // 8.4: same fail-closed rule for the company block.
+            Company = Company == null ? null! : CloneCompany(Company),
             Factions = new FactionState
             {
                 Reputation = Factions == null || Factions.Reputation == null
@@ -335,7 +347,8 @@ public sealed class StrategyState
                     NextRouteCheckTick = c.NextRouteCheckTick,
                     LastAbortedToStationId = c.LastAbortedToStationId,
                     AbortedToUntilTick = c.AbortedToUntilTick,
-                    TripCost = c.TripCost
+                    TripCost = c.TripCost,
+                    IsPlayerCompany = c.IsPlayerCompany
                 });
             }
         }
@@ -529,6 +542,24 @@ public sealed class StrategyState
         return clone;
     }
 
+    private static CompanyState CloneCompany(CompanyState c)
+    {
+        return new CompanyState
+        {
+            Money = c.Money,
+            ConvoysSent = c.ConvoysSent,
+            ConvoysArrived = c.ConvoysArrived,
+            ConvoysLost = c.ConvoysLost,
+            ConvoysRobbed = c.ConvoysRobbed,
+            ShipsLost = c.ShipsLost,
+            Income = c.Income,
+            Expenses = c.Expenses,
+            CargoLostUnits = c.CargoLostUnits,
+            CargoLostValue = c.CargoLostValue,
+            ShipLostValue = c.ShipLostValue
+        };
+    }
+
     private static StrategyTuning CloneTuning(StrategyTuning t)
     {
         return new StrategyTuning
@@ -599,7 +630,12 @@ public sealed class StrategyState
             ConvoyRespondersMax = t.ConvoyRespondersMax,
             ConvoyResponseHoldTicks = t.ConvoyResponseHoldTicks,
             ConvoyFuelPerShipPerTrip = t.ConvoyFuelPerShipPerTrip,
-            ConvoySuppliesPerShipPerTrip = t.ConvoySuppliesPerShipPerTrip
+            ConvoySuppliesPerShipPerTrip = t.ConvoySuppliesPerShipPerTrip,
+            CompanyStartMoney = t.CompanyStartMoney,
+            CompanyTripExpensePerShip = t.CompanyTripExpensePerShip,
+            CompanyAutoConvoyTarget = t.CompanyAutoConvoyTarget,
+            CompanyAutoIntervalTicks = t.CompanyAutoIntervalTicks,
+            CompanyDockRadiusMeters = t.CompanyDockRadiusMeters
         };
     }
 

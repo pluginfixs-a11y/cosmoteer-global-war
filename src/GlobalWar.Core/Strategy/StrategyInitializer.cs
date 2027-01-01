@@ -388,6 +388,9 @@ public static class StrategyInitializer
         state.NextStationId = stationId;
         state.NextShipId = shipId;
         DepositRules.EnsureDeposits(state, world, state.Tuning);
+        // 8.4: Core company wallet starts at CompanyStartMoney (runtime Main adopts PlayerState.Money;
+        // GlobalWarStateRules.CreateNew zeroes it for non-Main modes before ValidateState).
+        state.Company = new GlobalWar.Core.Company.CompanyState { Money = state.Tuning.CompanyStartMoney };
         return state;
     }
 

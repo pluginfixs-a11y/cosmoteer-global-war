@@ -137,6 +137,8 @@ GlobalWar
 		EventBattlePendingReal = "Бой перешёл в реальный ({0} против {1}, тик {2})"
 		EventFleetDestroyed = "Флот уничтожен ({0}, тик {1})"
 		EventConvoyRaided = "Конвой разграблен ({0}, тик {1})"
+		EventConvoyRobbed = "Конвой компании ограблен ({0}, тик {1})"
+		EventConvoyArrived = "Конвой компании прибыл ({0}, тик {1})"
 		EventShipLost = "Корабль потерян ({0}, тик {1})"
 		EventStationResupplied = "Станция снабжена ({0}, тик {1})"
 		EventStationDestroyed = "Станция уничтожена ({0}, тик {2})"
