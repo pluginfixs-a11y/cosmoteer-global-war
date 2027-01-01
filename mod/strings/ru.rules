@@ -59,7 +59,7 @@ GlobalWar
 		Title = "Карта войны"
 		Close = "Закрыть"
 		ZoomIn = "+"
-		ZoomOut = "−"
+		ZoomOut = "-"
 		ZoomInTip = "Приблизить карту"
 		ZoomOutTip = "Отдалить карту"
 		ToShip = "К кораблю"

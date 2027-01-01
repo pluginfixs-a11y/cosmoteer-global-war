@@ -59,7 +59,7 @@ GlobalWar
 		Title = "War map"
 		Close = "Close"
 		ZoomIn = "+"
-		ZoomOut = "−"
+		ZoomOut = "-"
 		ZoomInTip = "Zoom in"
 		ZoomOutTip = "Zoom out"
 		ToShip = "To ship"

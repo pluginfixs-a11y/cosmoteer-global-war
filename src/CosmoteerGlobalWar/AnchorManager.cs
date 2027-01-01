@@ -47,6 +47,13 @@ internal static class AnchorManager
         new Lazy<ID<PartToggleGuiRules>>(() => new ID<PartToggleGuiRules>("on_off"));
 
     private static readonly ConditionalWeakTable<Ship, ShipAnchorRuntime> States = new ConditionalWeakTable<Ship, ShipAnchorRuntime>();
+    private static readonly ConditionalWeakTable<Ship, ShipAnchorRuntime>.CreateValueCallback StateFactory = static _ => new ShipAnchorRuntime();
+    // iceman-06 perf: cache "can carry an anchor" per ShipRules (O(1) skip for every ordinary ship).
+    private sealed class RulesAnchorCapability
+    {
+        public bool CanAnchor;
+    }
+    private static readonly ConditionalWeakTable<ShipRules, RulesAnchorCapability> RulesCapabilities = new ConditionalWeakTable<ShipRules, RulesAnchorCapability>();
     private static int _tickErrors;
     private static int _loggedActive;
     private static int _loggedAnchored;
@@ -56,9 +63,32 @@ internal static class AnchorManager
         return part != null && part.Rules != null && part.Rules.ID == AnchorPartIdLazy.Value;
     }
 
+    private static bool IsAnchorBlueprintRules(ShipRules? rules)
+    {
+        return rules != null && string.Equals(rules.ID.ToString(), AnchorStationBlueprintIdText, StringComparison.Ordinal);
+    }
+
     public static bool IsAnchorBlueprint(Ship ship)
     {
-        return ship?.Rules != null && string.Equals(ship.Rules.ID.ToString(), AnchorStationBlueprintIdText, StringComparison.Ordinal);
+        return ship?.Rules != null && IsAnchorBlueprintRules(ship.Rules);
+    }
+
+    private static bool RulesCanAnchor(ShipRules? rules)
+    {
+        if (rules == null) return false;
+        if (RulesCapabilities.TryGetValue(rules, out RulesAnchorCapability? cached)) return cached.CanAnchor;
+        bool can;
+        try
+        {
+            can = IsAnchorBlueprintRules(rules)
+                || (rules.PartsByID != null && rules.PartsByID.ContainsKey(AnchorPartIdLazy.Value));
+        }
+        catch
+        {
+            can = false;
+        }
+        RulesCapabilities.Add(rules, new RulesAnchorCapability { CanAnchor = can });
+        return can;
     }
 
     /// <summary>The anchor part is alive and currently operational (power toggle on + battery present).</summary>
@@ -93,6 +123,7 @@ internal static class AnchorManager
         if (ship == null) return false;
         try
         {
+            if (!RulesCanAnchor(ship.Rules)) return false;
             foreach (Part part in ship.Parts)
             {
                 if (IsActiveAnchorPart(part)) return true;
@@ -111,6 +142,7 @@ internal static class AnchorManager
         if (ship == null) return false;
         try
         {
+            if (!RulesCanAnchor(ship.Rules)) return false;
             foreach (Part part in ship.Parts)
             {
                 if (!part.IsDestroyed && IsAnchorPart(part)) return true;
@@ -154,11 +186,13 @@ internal static class AnchorManager
             {
                 if (ship.IsDisposed || !ship.ExistsInSim(sim) || ship.Rules == null) continue;
                 if (ship.IsJunk || ship.Rules.IsAsteroid) continue;
+                // iceman-06 perf: ordinary ships are skipped before touching the CWT state.
+                if (!RulesCanAnchor(ship.Rules)) continue;
                 var body = ship.Physics?.Body;
                 if (body == null) continue;
 
-                ShipAnchorRuntime rt = States.GetValue(ship, _ => new ShipAnchorRuntime());
-                bool stationBlueprint = IsAnchorBlueprint(ship);
+                ShipAnchorRuntime rt = States.GetValue(ship, StateFactory);
+                bool stationBlueprint = IsAnchorBlueprintRules(ship.Rules);
                 Part? activePart = null;
                 foreach (Part part in ship.Parts)
                 {

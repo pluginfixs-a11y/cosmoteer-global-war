@@ -36,6 +36,8 @@ public static class WreckRules
     /// <summary>Physical junk cleanup in the mod: matches Core WreckLifetimeTicks = 7200 (ticks/s).</summary>
     public const int PhysicalWreckLifetimeSeconds = 7200;
     public const int MaxPhysicalWrecks = 12;
+    /// <summary>Mod policy (8.7 perf): linked physical wrecks with a live Core record are capped separately.</summary>
+    public const int MaxLinkedPhysicalWrecks = 4;
     public const string WreckTagPrefix = "globalwar.wreck.";
 
     public static string TagFor(int wreckId)
@@ -105,14 +107,23 @@ public static class WreckRules
         }
         if (maxId == int.MaxValue)
         {
-            // No id space left: fail closed rather than wrapping around to a duplicate id.
+            // No id space left: fail closed rather than wrapping around to a duplicate id. The cargo
+            // is still lost (no phantom WrecksDiscarded: no record was ever created).
+            DiscardCargo(state, normalized, wrecksDiscarded: false);
             return null;
         }
         int next = state.NextWreckId;
         if (next <= maxId) next = maxId + 1;
         if (next <= 0) next = 1;
+        if (next >= int.MaxValue)
+        {
+            // Creating a record with id int.MaxValue would leave NextWreckId == id (invalid state:
+            // NextWreckId must be > max wreck id). Treat the id space as exhausted.
+            DiscardCargo(state, normalized, wrecksDiscarded: false);
+            return null;
+        }
         int id = next;
-        state.NextWreckId = next == int.MaxValue ? int.MaxValue : next + 1;
+        state.NextWreckId = next + 1;
         int lifetime = tuning.WreckLifetimeTicks > 0 ? tuning.WreckLifetimeTicks : 7200;
         long created = tick > 0 ? tick : 0;
         var record = new WreckRecord

@@ -365,6 +365,8 @@ public class Stage87Tests
         s.Tick = 10;
         s.Wrecks!.Add(new WreckRecord { Id = 1, Kind = WreckKind.Ship, SourceId = 5, FactionId = 0, Position = V(1000f, 0f), Cargo = new SortedDictionary<string, float> { ["iron"] = 2f }, CreatedTick = 1, ExpireTick = 2 });
         s.NextWreckId = 2;
+        // Goldfish major 3: 8.7 conservation (created == salvaged+expired+discarded+active).
+        s.Economy!.WrecksCreated = 1;
         Assert.Empty(GlobalWarStateRules.ValidateState(save));
         // ExpireTick >= CreatedTick+1 is enough (tuning change on an old save stays valid).
         s.Wrecks![0].ExpireTick = 2;
@@ -373,10 +375,12 @@ public class Stage87Tests
         Assert.Contains(GlobalWarStateRules.ValidateState(save), e => e.Contains("expireTick"));
         // Unsorted / duplicate ids.
         s.Wrecks.Add(new WreckRecord { Id = 1, Kind = WreckKind.Ship, SourceId = 6, FactionId = 0, Position = V(1000f, 0f), Cargo = new SortedDictionary<string, float> { ["iron"] = 2f }, CreatedTick = 1, ExpireTick = 5 });
+        s.Economy.WrecksCreated = 2;
         Assert.Contains(GlobalWarStateRules.ValidateState(save), e => e.Contains("not strictly sorted"));
         // Unknown resource / bad cargo / faction / ticks / NextWreckId.
         s.Wrecks[0] = new WreckRecord { Id = 5, Kind = (WreckKind)9, SourceId = -1, FactionId = 99, Position = V(1000f, 0f), Cargo = new SortedDictionary<string, float> { ["bogus"] = 1f }, CreatedTick = 20, ExpireTick = 10 };
         s.Wrecks.RemoveAt(1);
+        s.Economy.WrecksCreated = 1;
         s.Wrecks![0].Cargo["bogus"] = 1f;
         s.NextWreckId = 1;
         List<string> errors = GlobalWarStateRules.ValidateState(save);
@@ -463,6 +467,98 @@ public class Stage87Tests
         Assert.True(state.Wrecks!.Count > wrecksBefore);
         Assert.True(state.Economy.WrecksCreated > 0);
         Assert.True(state.Economy.Stats.Values.Sum(f => f.Lost) > 0f);
+    }
+
+    [Fact]
+    public void Wreck_OverflowId_DiscardsCargoToLost_StateStaysValid()
+    {
+        GlobalWarSaveState save = NewMain();
+        StrategyState s = save.Strategy!;
+        s.Tick = 10;
+        s.NextWreckId = int.MaxValue - 1;
+        WreckRecord? first = WreckRules.AddWreck(s, WreckKind.Ship, 1, 0, V(1000f, 0f), new Dictionary<string, float> { ["iron"] = 2f }, 1, s.Tuning);
+        Assert.NotNull(first);
+        Assert.Equal(int.MaxValue - 1, first!.Id);
+        Assert.Equal(int.MaxValue, s.NextWreckId);
+        Assert.Equal(1, s.Economy!.WrecksCreated);
+        Assert.Empty(GlobalWarStateRules.ValidateState(save));
+        float lostBefore = s.Economy.Stats[ResourceKind.Iron].Lost;
+        // Id space exhausted: no record, cargo goes to Lost, no phantom WrecksDiscarded, state stays valid.
+        WreckRecord? second = WreckRules.AddWreck(s, WreckKind.Ship, 2, 0, V(2000f, 0f), new Dictionary<string, float> { ["iron"] = 3f }, 2, s.Tuning);
+        Assert.Null(second);
+        Assert.Single(s.Wrecks!);
+        Assert.Equal(1, s.Economy.WrecksCreated);
+        Assert.Equal(0, s.Economy.WrecksDiscarded);
+        Assert.Equal(lostBefore + 3f, s.Economy.Stats[ResourceKind.Iron].Lost, 3);
+        Assert.Equal(int.MaxValue, s.NextWreckId);
+        Assert.Empty(GlobalWarStateRules.ValidateState(save));
+        // maxId == int.MaxValue: fail closed, cargo lost, nothing created.
+        StrategyState full = NewState();
+        full.Tick = 10;
+        full.Wrecks!.Add(new WreckRecord { Id = int.MaxValue, Kind = WreckKind.Ship, SourceId = 1, FactionId = 0, Position = V(1000f, 0f), Cargo = new SortedDictionary<string, float> { ["iron"] = 1f }, CreatedTick = 1, ExpireTick = 7201 });
+        full.NextWreckId = int.MaxValue;
+        float fullLost = full.Economy!.Stats[ResourceKind.Iron].Lost;
+        Assert.Null(WreckRules.AddWreck(full, WreckKind.Ship, 2, 0, V(2000f, 0f), new Dictionary<string, float> { ["iron"] = 4f }, 2, full.Tuning));
+        Assert.Single(full.Wrecks!);
+        Assert.Equal(0, full.Economy.WrecksCreated);
+        Assert.Equal(0, full.Economy.WrecksDiscarded);
+        Assert.Equal(fullLost + 4f, full.Economy.Stats[ResourceKind.Iron].Lost, 3);
+    }
+
+    [Fact]
+    public void Wreck_ConservationMismatch_RejectedByValidate()
+    {
+        GlobalWarSaveState save = NewMain();
+        StrategyState s = save.Strategy!;
+        s.Tick = 10;
+        WreckRules.AddWreck(s, WreckKind.Ship, 1, 0, V(1000f, 0f), new Dictionary<string, float> { ["iron"] = 2f }, 1, s.Tuning);
+        Assert.Empty(GlobalWarStateRules.ValidateState(save));
+        s.Economy!.WrecksCreated = 2;
+        Assert.Contains(GlobalWarStateRules.ValidateState(save), e => e.Contains("wrecksCreated"));
+        s.Economy.WrecksCreated = 1;
+        s.Wrecks!.Clear(); // active wreck removed without a matching counter
+        Assert.Contains(GlobalWarStateRules.ValidateState(save), e => e.Contains("wrecksCreated"));
+        s.Wrecks.Add(new WreckRecord { Id = 1, Kind = WreckKind.Ship, SourceId = 1, FactionId = 0, Position = V(1000f, 0f), Cargo = new SortedDictionary<string, float> { ["iron"] = 2f }, CreatedTick = 1, ExpireTick = 7201 });
+        Assert.Empty(GlobalWarStateRules.ValidateState(save));
+        s.Economy.WrecksSalvaged = 1;
+        Assert.Contains(GlobalWarStateRules.ValidateState(save), e => e.Contains("wrecksCreated"));
+    }
+
+    [Fact]
+    public void DroppedConvoy_EmitsShipLostPerShip_BeforeConvoyLost()
+    {
+        StrategyState state = NewState();
+        ConvoyRecord trade = state.Convoys.First(c => c.Kind == ConvoyKind.Trade && !c.IsPlayerCompany && c.Ships.Count >= 2);
+        int faction = trade.FactionId;
+        int id = trade.Id;
+        int[] shipIds = trade.Ships.Select(s => s.Id).OrderBy(x => x).ToArray();
+        foreach (StationRecord st in state.Stations)
+        {
+            if (st.FactionId == faction || (faction == StrategyFactions.Traders && (st.FactionId == StrategyFactions.CoalitionA || st.FactionId == StrategyFactions.CoalitionB)))
+            {
+                st.DestroyedAtTick = 10;
+            }
+        }
+        state.Tick = 40;
+        state.Events.Clear();
+        StrategySim.Tick(state, Ctx());
+        Assert.DoesNotContain(state.Convoys, c => c.Id == id);
+        long expectedTick = state.Tick;
+        List<StrategyEvent> lost = state.Events.Where(e => e.Kind == StrategyEventKind.ShipLost && e.Summary.Contains("convoy=" + id + " ")).ToList();
+        Assert.Equal(shipIds.Length, lost.Count);
+        Assert.All(lost, e =>
+        {
+            Assert.Equal(faction, e.FactionA);
+            Assert.Equal(-1, e.FactionB);
+            Assert.Equal(expectedTick, e.Tick);
+            Assert.StartsWith("ship-lost convoy=" + id + " ship=", e.Summary);
+            Assert.EndsWith(" tick=" + expectedTick, e.Summary);
+        });
+        int[] parsedIds = lost.Select(e => int.Parse(e.Summary.Split("ship=")[1].Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture)).OrderBy(x => x).ToArray();
+        Assert.Equal(shipIds, parsedIds);
+        int convoyLostIndex = state.Events.FindIndex(e => e.Kind == StrategyEventKind.ConvoyRaided && e.Summary.Contains("convoy-lost") && e.Summary.Contains("id=" + id + " "));
+        Assert.True(convoyLostIndex >= 0);
+        Assert.All(lost, e => Assert.True(state.Events.IndexOf(e) < convoyLostIndex));
     }
 
     [Fact]

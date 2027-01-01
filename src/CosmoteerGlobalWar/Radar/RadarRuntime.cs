@@ -420,6 +420,9 @@ internal sealed class RadarRuntime
             }
         }
         EnsureInputs();
+        // beam-01/iceman-06 perf (Goldfish minor): observer contacts/locks/RWR only change inside Step,
+        // so the three log passes run once per frame when any Step branch actually executed.
+        bool didStep = false;
         if (selectionChanged && _steppedOnce)
         {
             // Review 018: a zero-dt pin step must not advance LastStepTime to the current time; otherwise
@@ -431,9 +434,7 @@ internal sealed class RadarRuntime
                 ? _observer.LastStepTime
                 : time - dtLogical;
             Step(game, state, pinTime, 0f);
-            UpdateContactLog();
-            UpdateLockLog();
-            UpdateRwrLog();
+            didStep = true;
         }
         HandleHotkeys(game, state);
 
@@ -442,9 +443,7 @@ internal sealed class RadarRuntime
             // Build the initial picture even when the game loads paused (dt=0), so the panel is visible.
             _steppedOnce = true;
             Step(game, state, time, 0f);
-            UpdateContactLog();
-            UpdateLockLog();
-            UpdateRwrLog();
+            didStep = true;
         }
 
         // Logical time follows game speed and freezes on pause. During a pause dtLogical is 0:
@@ -458,6 +457,7 @@ internal sealed class RadarRuntime
             guard++;
             double stepTime = time - _accumulator;
             Step(game, state, stepTime, interval);
+            didStep = true;
         }
         if (_accumulator > interval * 4.0)
         {
@@ -470,10 +470,14 @@ internal sealed class RadarRuntime
             // panel, FOV and RWR reflect the change without waiting for the pause to end. A zero-dt
             // step does not create contacts or progress anything.
             Step(game, state, time, 0f);
+            didStep = true;
         }
-        UpdateContactLog();
-        UpdateLockLog();
-        UpdateRwrLog();
+        if (didStep)
+        {
+            UpdateContactLog();
+            UpdateLockLog();
+            UpdateRwrLog();
+        }
         LogPerformance(time);
         RadarGui.UpdateVisibility(game, this);
         // T72: radar clicks are consumed in Gui.Input (RadarGui.OnAfterFrameInput), not in Update.

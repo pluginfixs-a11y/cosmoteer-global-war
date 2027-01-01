@@ -60,6 +60,10 @@ internal static class TunnelManager
     // Set on every tick from sim.Game.NetManager: in multiplayer the tunnel effect is forced off
     // (fail-closed), including any cached factor left from a previous single-player state.
     private static bool _mpBlocked;
+    // iceman-06 perf: true once any ship got corridor state; false skips the whole sim.Ships scan
+    // while no corridor is active. _anyInside lets AlignTick exit without walking the CWT.
+    private static bool _hasAnyState;
+    private static bool _anyInside;
 
     public static void Configure(GlobalWarConfig config)
     {
@@ -104,6 +108,8 @@ internal static class TunnelManager
             _mpBlocked = false;
             ClearFactors();
             ResetStates(logExit: false, reason: "reset", now: 0.0, tick: 0);
+            _hasAnyState = false;
+            _anyInside = false;
         }
         catch (Exception ex)
         {
@@ -213,7 +219,7 @@ internal static class TunnelManager
     /// </summary>
     public static void AlignTick(SimRoot sim)
     {
-        if (!Enabled || _mpBlocked || sim == null)
+        if (!Enabled || _mpBlocked || sim == null || !_anyInside)
         {
             return;
         }
@@ -348,6 +354,12 @@ internal static class TunnelManager
             // SpeedMultiplier 1.0 is a no-op tunnel: do not enter/suppress auto-cancel for zero speed gain.
             active = null;
         }
+        if (active == null && !_hasAnyState)
+        {
+            // iceman-06 perf: no active corridor and no corridor state was ever created - nothing to do.
+            return;
+        }
+        bool anyInside = false;
         foreach (Ship ship in sim.Ships)
         {
             if (ship == null)
@@ -364,13 +376,6 @@ internal static class TunnelManager
                 if (ship.IsJunk || ship.Rules.IsAsteroid)
                 {
                     ClearShip(ship, now, tick, "junk");
-                    continue;
-                }
-                // 8.7 seam (iceman-02): stations and ships holding an active anchor are never dragged or
-                // aligned by a tunnel corridor.
-                if (StationLodRuntime.HasStationTag(ship) || AnchorManager.HasActiveAnchor(ship))
-                {
-                    ClearShip(ship, now, tick, "station");
                     continue;
                 }
                 var body = ship.Physics?.Body;
@@ -417,6 +422,14 @@ internal static class TunnelManager
                         continue;
                     }
                 }
+                // 8.7 seam (iceman-02 / iceman-06 perf): station/anchor tag scan only for ships that have
+                // a corridor hit, prior state or a stale factor cache (not every ship every tick).
+                if (StationLodRuntime.HasStationTag(ship) || AnchorManager.HasActiveAnchor(ship))
+                {
+                    ClearShip(ship, now, tick, "station");
+                    continue;
+                }
+                _hasAnyState = true;
                 ShipTunnelState state = States.GetValue(ship, _ => new ShipTunnelState());
                 TunnelFactorCache cache = Factors.GetValue(ship, _ => new TunnelFactorCache());
                 if (!double.IsNaN(state.LastNow) && now + 1e-6 < state.LastNow)
@@ -525,12 +538,19 @@ internal static class TunnelManager
                         state.TunnelId = -1;
                     }
                 }
+                if (state.Inside)
+                {
+                    anyInside = true;
+                }
             }
             catch (Exception ex)
             {
+                // Conservative: keep AlignTick running when a ship tick threw mid-way.
+                anyInside = true;
                 ModEntry.LogOnce("TUNNEL ship tick error ship=" + ship.UniqueID + ": " + ex.GetType().Name + ": " + ex.Message);
             }
         }
+        _anyInside = anyInside;
     }
 
     private static void LogExit(Ship ship, ShipTunnelState state, double now, long tick, double speed, string reason)
@@ -639,5 +659,6 @@ internal static class TunnelManager
                 state.LastNow = double.NaN;
             }
         }
+        _anyInside = false;
     }
 }

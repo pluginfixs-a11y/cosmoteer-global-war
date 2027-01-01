@@ -1624,6 +1624,9 @@ internal static class Program
         if (!float.IsFinite(economy.NormalSupplyUsed) || economy.NormalSupplyUsed < 0f) invariants = true;
         // 8.7 wrecks: counters, sorted ids, cargo, ticks, NextWreckId.
         if (economy.WrecksCreated < 0 || economy.WrecksSalvaged < 0 || economy.WrecksExpired < 0 || economy.WrecksDiscarded < 0) invariants = true;
+        // 8.7 conservation (iceman-08): created == salvaged + expired + discarded + active.
+        long wrecksAccounted = (long)economy.WrecksSalvaged + economy.WrecksExpired + economy.WrecksDiscarded + (state.Wrecks?.Count ?? 0);
+        if (economy.WrecksCreated != wrecksAccounted) invariants = true;
         if (state.Wrecks != null)
         {
             int prevWreckId = int.MinValue;

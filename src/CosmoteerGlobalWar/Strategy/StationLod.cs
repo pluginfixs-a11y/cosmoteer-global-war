@@ -25,6 +25,9 @@ namespace GlobalWar;
 internal sealed class StationLodRuntime
 {
     private const double TransientRetrySimSeconds = 5.0;
+    // iceman-07 major: a permanent materialize failure (missing blueprint/AI/decode) is retried after
+    // this sim backoff so a station rebuilt by Core in the same session can materialize again.
+    private const double PermanentRetrySimSeconds = 300.0;
     private const double HealthSyncEpsilon = 0.01f;
 
     private sealed class LiveStationBinding
@@ -64,6 +67,8 @@ internal sealed class StationLodRuntime
     private StationMatJob? _matJob;
     private StationDematJob? _dematJob;
     private readonly List<Task<Ship>> _abandonedLoads = new List<Task<Ship>>();
+    // iceman-06 perf: reusable key buffer for SyncLive (no per-frame List<int> allocation).
+    private readonly List<int> _syncIds = new List<int>();
 
     /// <summary>7.5 (iceman-05): invoked when a live sync actually mutates a station record (Health/Position).</summary>
     public Action? OnRecordMutated;
@@ -286,7 +291,9 @@ internal sealed class StationLodRuntime
         {
             return;
         }
-        List<int> ids = new List<int>(_bindings.Keys);
+        List<int> ids = _syncIds;
+        ids.Clear();
+        foreach (int key in _bindings.Keys) ids.Add(key);
         for (int idx = 0; idx < ids.Count; idx++)
         {
             int id = ids[idx];
@@ -398,8 +405,27 @@ internal sealed class StationLodRuntime
                 {
                     MarkStationDestroyedSafe(strategy, state.World, record, id, "zero health", ship);
                     OnRecordMutated?.Invoke();
-                    Unbind(id, removeShip: true, game.Sim);
-                    ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture));
+                    // iceman-09 major: same death handling as the !alive branch (wreck kept/linked, failure
+                    // maps cleared). Goldfish minor: keep the wreck only when the live ship is really junk;
+                    // record-wins HP=0 may zero the parts before the engine marks the hull junk.
+                    bool junkWreck = false;
+                    try { junkWreck = ship != null && !ship.IsDisposed && ship.ExistsInSim(game.Sim) && SafeIsJunk(ship); } catch { junkWreck = false; }
+                    int wreckId = 0;
+                    if (junkWreck)
+                    {
+                        StripStationTags(ship!);
+                        // 8.7: link the physical junk to the Core WreckRecord (WreckRuntime removes it on salvage/expiry).
+                        wreckId = LinkStationWreckTag(strategy, id, ship!);
+                        Unbind(id, removeShip: false, game.Sim);
+                    }
+                    else
+                    {
+                        Unbind(id, removeShip: true, game.Sim);
+                    }
+                    _failedMaterializations.Remove(id);
+                    _failedDematerializations.Remove(id);
+                    _dematFailureCounts.Remove(id);
+                    ModEntry.Log("STRAT station destroyed record=S" + id.ToString(CultureInfo.InvariantCulture) + " tick=" + strategy.Tick.ToString(CultureInfo.InvariantCulture) + (wreckId > 0 ? " wreck=" + wreckId.ToString(CultureInfo.InvariantCulture) : ""));
                 }
             }
             catch (Exception ex)
@@ -513,8 +539,14 @@ internal sealed class StationLodRuntime
                 StationRecord station = plan.ToMaterialize[i];
                 if (_failedMaterializations.TryGetValue(station.Id, out FailedStation? failed))
                 {
-                    if (failed.Permanent) continue;
-                    if (now - failed.FailedAt < TransientRetrySimSeconds) continue;
+                    if (failed.Permanent)
+                    {
+                        // iceman-07 major (Goldfish major 2): permanent failures back off for
+                        // PermanentRetrySimSeconds instead of blocking a rebuilt station forever.
+                        if (now - failed.FailedAt < PermanentRetrySimSeconds) continue;
+                        _failedMaterializations.Remove(station.Id);
+                    }
+                    else if (now - failed.FailedAt < TransientRetrySimSeconds) continue;
                 }
                 if (StartMaterialize(game, strategy, station.Id, maxR, now))
                 {
@@ -880,18 +912,44 @@ internal sealed class StationLodRuntime
         catch (Exception ex)
         {
             bool stillAlive = false;
+            bool junkExists = false;
             try
             {
-                stillAlive = ship != null && !ship.IsDisposed && ship.ExistsInSim(game.Sim) && !SafeIsJunk(ship);
+                bool exists = ship != null && !ship.IsDisposed && ship.ExistsInSim(game.Sim);
+                if (exists)
+                {
+                    junkExists = SafeIsJunk(ship!);
+                    stillAlive = !junkExists;
+                }
             }
             catch
             {
                 stillAlive = false;
+                junkExists = false;
             }
             if (stillAlive)
             {
                 ModEntry.LogOnce("STRAT station demat error record=S" + stationId.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message);
                 RecordStationDematFailure(game, strategy, record, stationId, now);
+            }
+            else if (junkExists)
+            {
+                // iceman-07 minor: a station ship that became junk during a failed demat is a dead wreck;
+                // mark the record destroyed, strip the station tag and link the Core wreck (SyncLive path).
+                WorldModel? world = (game.Mode as GlobalWarGameModeManager)?.State?.World;
+                MarkStationDestroyedSafe(strategy, world, record, stationId, "demat junk", ship);
+                OnRecordMutated?.Invoke();
+                StripStationTags(ship!);
+                int wreckId = LinkStationWreckTag(strategy, stationId, ship!);
+                Unbind(stationId, removeShip: false, game.Sim);
+                record.IsMaterialized = false;
+                _failedDematerializations.Remove(stationId);
+                _failedMaterializations.Remove(stationId);
+                _dematFailureCounts.Remove(stationId);
+                OnRecordMutated?.Invoke();
+                ModEntry.LogOnce("STRAT station demat junk record=S" + stationId.ToString(CultureInfo.InvariantCulture)
+                    + (wreckId > 0 ? " wreck=" + wreckId.ToString(CultureInfo.InvariantCulture) : "")
+                    + " " + ex.GetType().Name + ": " + ex.Message);
             }
             else
             {

@@ -1,0 +1,33 @@
+# beam-01: аллокации/GC, логи, Harmony hot path (волна perf, 01.01.2027)
+
+Проверено: src/CosmoteerGlobalWar/{AnchorManager,TunnelManager,BoostManager,BoostPatches,CombatPatches,ModEntry,Strategy/StrategyRuntime,Strategy/StationLod,Strategy/WreckRuntime,Radar/RadarRuntime,Radar/RadarGui,Gui/WarMapGui,World/AsteroidFieldLod}.cs; логи D:\Temp\gw87_perf{1,2,3}.log (102-105 КБ); audit.md/INDEX.md 8.7 (14 находок закрыты, не дублируются). Лог: RADAR tick 51.22 мс на 610 entities/scans=102; WRECK cleanup count=41..67 removed=29..55; STRAT tick 2.3-45.3 мс; suspends=2 в окне гибели; RADAR contact строк 27 за прогон (observer сменился 4 раза).
+
+[major] [src/CosmoteerGlobalWar/AnchorManager.cs:126-190] — Tick обходит все sim.Ships каждый fixed tick и для каждого корабля перечисляет ship.Parts, чтобы найти якорь/ставить EverHadAnchor, даже для кораблей без якоря; на базе 96+ кораблей и 60 Гц это O(n*parts) в кадре + WorldVector2/Vector2 на якорных кораблях → GC/просадки. Мин. фикс: кэшировать флаг "есть деталь якоря" в ShipAnchorRuntime после первого скана и не перечислять Parts, пока флаг false и blueprint не anchor_station; перескан при изменении состава. Риск: пропуск якоря, добавленного ремонтом/сборкой. Проверка: код.
+
+[major] [src/CosmoteerGlobalWar/TunnelManager.cs:291-351] — Tick при непустом TunnelCandidates, но без активного туннеля, всё равно обходит sim.Ships, чтобы чистить stale cache, и аллоцирует WorldVector2 на корабль; Tunnels.Enabled=true по умолчанию (8.6b), поэтому обход работает каждый тик даже без коридоров. Мин. фикс: пропускать ship-loop, если active==null и нет entries в States (счётчик активных), либо ранний выход по флагу "есть активный туннель"; переиспользовать буферы. Риск: stale cache при пропуске; уже есть staleCache-guard. Проверка: код/лог.
+
+[major] [src/CosmoteerGlobalWar/ModEntry.cs:67-75] — Log делает File.AppendAllText под lock на каждый вызов (364 call site), включая горячие телеметрии (TUNNEL tele на корабль/сек, RADAR contact до 8/шаг, WRECK cleanup, STRAT tick) → открытие/закрытие файла на главном потоке и аллокации строк. Мин. фикс: буферизация строк (List<string>/StringBuilder) с flush по размеру/таймеру или фоновый writer; либо флаг уровня логирования. Риск: потеря хвоста лога при краше (flush on exit). Проверка: код/лог.
+
+[major] [src/CosmoteerGlobalWar/Radar/RadarRuntime.cs:714,1681-1740] — Step обрабатывает 610 entities и каждый шаг вызывает UpdateContactLog/UpdateRwrLog/UpdateLockLog; буферы переиспользуются, но ContactLogState аллоцируется на изменённый контакт, а логирование до 8 контактов идёт в ModEntry.Log (file IO). В gw87_perf1.log RADAR contact строк 27 за прогон. Мин. фикс: троттлить/гейтить логи контактов/RWR (например раз в 5 с или debug-флаг). Риск: потеря диагностики. Проверка: лог gw87_perf1.
+
+[major] [src/CosmoteerGlobalWar/Strategy/WreckRuntime.cs:60-135] — Scan каждый 1 с аллоцирует HashSet<int>, List<Ship> junk/removals/ordered/stale/toRemoveShips, Dictionary<Ship,string>, HashSet<Ship> и вызывает LinkedWreckId→tag.ToString()+TryParse для каждого junk; в шторме 41-73 junk → GC. Мин. фикс: переиспользовать инстанс-буферы (Clear) и кэшировать linked wreck id по Ship (CWT/Dictionary). Риск: устаревший кэш при смене тега. Проверка: код/лог.
+
+[major] [src/CosmoteerGlobalWar/Strategy/StationLod.cs:1091-1105] — HasStationTag (вызывается из TunnelManager, BoostManager.IsEligible, RadarRuntime, WreckRuntime) итерирует ship.Tags и делает tag.ToString()+TryParseStationTag на каждый вызов; в горячем пути (fixed tick/physics) это строковый парсинг на корабль. Мин. фикс: кэшировать результат в ConditionalWeakTable<Ship,bool> или проверять префикс тега без ToString/парсинга. Риск: теги меняются при гибели/AdoptExisting → инвалидация кэша. Проверка: код.
+
+[minor] [src/CosmoteerGlobalWar/Radar/RadarRuntime.cs:1044-1070] — кэши _shipEntities/_shipKeyCache и др. чистятся только при разрыве seen+64, поэтому disposed-корабли/записи задерживаются в памяти между порогами; _shipRecordTagCache (int→string) чистится на reset/config (258,499), но не в per-tick prune. Мин. фикс: чистить каждую итерацию или снизить порог; очищать _shipRecordTagCache вместе с record info. Риск: +overhead на каждый Step. Проверка: код.
+
+[nit] [src/CosmoteerGlobalWar/Gui/WarMapGui.cs:81] [src/CosmoteerGlobalWar/Radar/RadarGui.cs:85,94] — статические кэши TextureCache/SilhouetteCache/TextMeasureCache переживают смену игры в одном процессе; SilhouetteCache/TextMeasureCache уже ограничены (64/1024), TextureCache — конечный набор ассетов. Риск утечки низкий; при желании очищать при смене игры. Проверка: код.
+
+[minor] [src/CosmoteerGlobalWar/CombatPatches.cs:209] — lambda в Max(...) аллоцирует делегат на каждый корабль в цикле sun heat. Мин. фикс: вынести делегат в static readonly или ручной цикл. Риск: низкий. Проверка: код.
+
+[minor] [src/CosmoteerGlobalWar/BoostPatches.cs:PartHealthChangedPrefix] — каждый Part.OnHealthChanged (включая взрывы) вызывает RadarRuntime.InvalidateScan и DamageAttribution.Record (CWT GetOrCreateValue) даже для кораблей, неизвестных радару; в шторме сотни вызовов. Мин. фикс: early-return, если ship null/не в _shipKeyCache; DamageAttribution уже не создаёт State при source<0. Риск: пропуск инвалидации. Проверка: код.
+
+[quickwin] [src/CosmoteerGlobalWar/AnchorManager.cs:160] — States.GetValue(ship, _ => new ShipAnchorRuntime()) создаёт делегат на каждый корабль каждый тик; вынести в static readonly ConditionalWeakTable.CreateValueCallback. Проверка: код.
+
+[quickwin] [src/CosmoteerGlobalWar/TunnelManager.cs:333] — `active ??= new List<TunnelPair>()` аллоцирует список только при найденном активном туннеле; основной выигрыш — ранний выход из ship-loop, когда active==null и States пуст (сейчас обход идёт). Проверка: код.
+
+[quickwin] [src/CosmoteerGlobalWar/Radar/RadarRuntime.cs:1247] — `_tickMs.Sort()` при каждом perf-логе (O(n log n) на до 8192 сэмплов) на главном потоке; заменить на частичную сортировку или считать p99 без полной сортировки. Проверка: код.
+
+[quickwin] [src/CosmoteerGlobalWar/ModEntry.cs:83-93] — LogOnce хранит до 4096 полных динамических строк (с id/исключениями) и после заполнения молча дропает новые; заменить ключ на стабильный префикс (тип ошибки) + счётчик. Проверка: код.
+
+Гипотеза (не проверено кодом): основной вклад в 6.4-6.9 fps шторма — взрывы/физика/эффекты (не аллокации мода); предложенные правки снизят GC-паузы и file IO, но без перезамера не гарантируют >=30 fps. Проверить: профилировщик/повторный замер после фиксов (3 повтора, gw87_perf лог).

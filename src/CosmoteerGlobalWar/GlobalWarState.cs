@@ -784,6 +784,16 @@ public static class GlobalWarStateRules
         }
         if (strategy.NextWreckId <= maxId) errors.Add("strategy.nextWreckId " + strategy.NextWreckId + " <= max wreck id " + maxId);
         if (strategy.NextWreckId <= 0) errors.Add("strategy.nextWreckId must be positive");
+        if (strategy.Economy != null)
+        {
+            // 8.7 conservation (iceman-08): every created wreck is either active, salvaged, expired or discarded.
+            long accounted = (long)strategy.Economy.WrecksSalvaged + strategy.Economy.WrecksExpired
+                + strategy.Economy.WrecksDiscarded + wrecks.Count;
+            if (strategy.Economy.WrecksCreated != accounted)
+            {
+                errors.Add("strategy.economy.wrecksCreated " + strategy.Economy.WrecksCreated + " != salvaged+expired+discarded+active " + accounted);
+            }
+        }
     }
 
     /// <summary>

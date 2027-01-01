@@ -780,6 +780,7 @@ public static class StrategySim
     /// </summary>
     private static bool DropLostConvoy(StrategyState state, ConvoyRecord convoy, long tick, string cause)
     {
+        long eventTick = tick >= 0 ? tick : state.Tick;
         if (convoy.IsPlayerCompany && state.Company != null)
         {
             state.Company.ConvoysLost++;
@@ -787,6 +788,14 @@ public static class StrategySim
             CompanyCycle.RecordCompanyShipLosses(state, convoy.Ships);
         }
         EconomyCycle.RecordShipLosses(state, convoy.Ships, state.Tuning ?? new StrategyTuning());
+        // 8.7 (iceman-08): dropped ships emit the same per-ship ShipLost event as NotifyShipsLost.
+        for (int i = 0; i < convoy.Ships.Count; i++)
+        {
+            ShipRecord ship = convoy.Ships[i];
+            if (ship == null) continue;
+            AddEventAt(state, eventTick, StrategyEventKind.ShipLost, convoy.FactionId, -1, convoy.Position,
+                string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, ship.Id, eventTick));
+        }
         ConvoyRaidRules.OnConvoyDestroyed(state, convoy);
         ConvoyRaidRules.EmitRaidEventOnce(state, convoy, tick, convoy.Position,
             "convoy-lost faction=" + convoy.FactionId.ToString(CultureInfo.InvariantCulture) + " id=" + convoy.Id.ToString(CultureInfo.InvariantCulture) + " cause=" + cause);

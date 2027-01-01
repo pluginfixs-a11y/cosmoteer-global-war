@@ -387,6 +387,7 @@ internal sealed class StrategyRuntime
     private void ResetRuntimeState(GlobalWarSaveState? state = null)
     {
         _stationLod.Reset(state);
+        _wreckRuntime.Reset();
         _shipsByRecordId.Clear();
         _bindings.Clear();
         _failedMaterializations.Clear();
