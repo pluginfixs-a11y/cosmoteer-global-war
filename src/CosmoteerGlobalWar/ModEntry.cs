@@ -120,6 +120,7 @@ public static class ModEntry
             throw new InvalidDataException("Radar.LockHotkey is not a valid key: " + config.Radar.LockHotkey);
         }
         BoostManager.Configure(config);
+        TunnelManager.Configure(config);
         RadarRuntime.Configure(config);
         Limits.Configure(config);
         BoostGui.RefreshHotkey();
@@ -150,6 +151,7 @@ public static class ModEntry
                 + " max=" + config.Boost.MaxMultiplier.ToString(CultureInfo.InvariantCulture));
             Limits.Configure(config);
             BoostManager.Configure(config);
+            TunnelManager.Configure(config);
             RadarRuntime.Configure(config);
 
             var harmony = new Harmony("globalwar.cosmoteer_mod");

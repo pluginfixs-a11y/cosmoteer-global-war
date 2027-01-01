@@ -7,11 +7,51 @@ namespace GlobalWar;
 
 public sealed class GlobalWarConfig
 {
-    /// <summary>Config schema version. 0/absent = legacy (before 007e), 1 = 007e..014, current = 2. Written by Save/LoadOrCreate.</summary>
+    /// <summary>Config schema version. 0/absent = legacy (before 007e), 1 = 007e..014, 2 = 015..031, current = 3 (8.6a Tunnels). Written by Save/LoadOrCreate.</summary>
     public int ConfigVersion { get; set; }
     public LimitsConfig Limits { get; set; } = new LimitsConfig();
     public BoostTuning Boost { get; set; } = new BoostTuning();
     public GlobalWar.Core.Radar.RadarTuning Radar { get; set; } = new GlobalWar.Core.Radar.RadarTuning();
+
+    /// <summary>8.6a spike (iteration 032): tunnel zone prototype. Disabled by default; Enabled=false keeps 8.5 behavior.</summary>
+    public TunnelsConfig Tunnels { get; set; } = new TunnelsConfig();
+}
+
+/// <summary>
+/// 8.6a spike: speed tunnel prototype settings. Defaults keep the spike off (Enabled=false) so the
+/// game behaves exactly like 8.5 until the go/no-go decision in specs/020-stage8/8.6a-tunnels/audit.md.
+/// </summary>
+public sealed class TunnelsConfig
+{
+    /// <summary>Spike flag: enables the TunnelManager corridor/drag prototype.</summary>
+    public bool Enabled { get; set; } = false;
+
+    /// <summary>Tunnel speed/drag factor (x5 / x10 / x20 presets), separate from the boost cap x10.</summary>
+    public double SpeedMultiplier { get; set; } = 10.0;
+
+    /// <summary>Corridor capsule radius around the A-B axis in meters.</summary>
+    public float CorridorRadiusMeters { get; set; } = 2000f;
+
+    /// <summary>Telemetry line interval inside an active corridor (seconds, sim time).</summary>
+    public float TelemetryIntervalSeconds { get; set; } = 1.0f;
+
+    public List<string> Validate()
+    {
+        var errors = new List<string>();
+        if (!double.IsFinite(SpeedMultiplier) || SpeedMultiplier < 1.0 || SpeedMultiplier > 20.0)
+        {
+            errors.Add("Tunnels.SpeedMultiplier must be in [1, 20]");
+        }
+        if (!float.IsFinite(CorridorRadiusMeters) || CorridorRadiusMeters < 100f || CorridorRadiusMeters > 50000f)
+        {
+            errors.Add("Tunnels.CorridorRadiusMeters must be in [100, 50000]");
+        }
+        if (!float.IsFinite(TelemetryIntervalSeconds) || TelemetryIntervalSeconds <= 0f || TelemetryIntervalSeconds > 3600f)
+        {
+            errors.Add("Tunnels.TelemetryIntervalSeconds must be in (0, 3600]");
+        }
+        return errors;
+    }
 }
 
 public sealed class LimitsConfig
@@ -116,7 +156,7 @@ public static class GlobalWarHotkeySyntax
 
 public static class GlobalWarConfigIO
 {
-    public const int CurrentConfigVersion = 2;
+    public const int CurrentConfigVersion = 3;
 
     private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
     {
@@ -170,11 +210,17 @@ public static class GlobalWarConfigIO
                 config.Radar.RwrMinAlpha = 0.2f;
             }
         }
-        // Migration 0/1 -> 2 (stage 7 Q113): existing values are kept, AI boost defaults to on
-        // for old configs. Negative/unknown versions are left for ValidateAll to reject.
+        if (config.Tunnels == null)
+        {
+            config.Tunnels = new TunnelsConfig();
+        }
+        // Migration 0/1 -> 2 (stage 7 Q113): AI boost defaults to on only for configs older than v2
+        // (the field did not exist before v2). A v2+ explicit AiBoostEnabled=false is never overwritten.
+        // Migration 2 -> 3 (8.6a): Tunnels section defaults (Enabled=false); all existing values are kept.
+        // Negative/unknown versions are left for ValidateAll to reject.
         if (config.ConfigVersion >= 0 && config.ConfigVersion < CurrentConfigVersion)
         {
-            if (config.Boost != null)
+            if (config.ConfigVersion < 2 && config.Boost != null)
             {
                 config.Boost.AiBoostEnabled = true;
             }
@@ -291,6 +337,14 @@ public static class GlobalWarConfigIO
                 // mod later when the hotkey is parsed during boot.
                 errors.Add("Boost.Hotkey is not a valid key name: " + config.Boost.Hotkey);
             }
+        }
+        if (config.Tunnels == null)
+        {
+            errors.Add("Tunnels section missing");
+        }
+        else
+        {
+            errors.AddRange(config.Tunnels.Validate());
         }
         if (config.Radar == null)
         {

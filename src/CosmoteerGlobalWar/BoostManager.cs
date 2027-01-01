@@ -8,6 +8,7 @@ using Cosmoteer.Ships.Parts;
 using Cosmoteer.Ships.Parts.Defenses;
 using Cosmoteer.Ships.Parts.Thrusters;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.Tunnels;
 using Halfling.Physics2D.Dynamics.Drag;
 
 namespace GlobalWar;
@@ -237,17 +238,36 @@ internal static class BoostManager
 
     public static double DragLossFactor(Ship ship)
     {
-        if (!States.TryGetValue(ship, out ShipBoostState? state))
+        // Called from the physics drag solver on every fixed step: O(1) lookups only, never throws.
+        try
         {
-            return 1f;
+            bool hasState = States.TryGetValue(ship, out ShipBoostState? state) && state.Timers.Phase != BoostPhase.Idle;
+            if (!hasState)
+            {
+                // 8.6a spike: outside any active tunnel the tunnel factor is 1 (vanilla); inside it is 1/scale^3.
+                return TunnelManager.TryGetTunnelDrag(ship, out double tunnelScale) && tunnelScale > 1.0001
+                    ? TunnelRules.EffectiveDragLoss(1.0, tunnelScale, true)
+                    : 1.0;
+            }
+            if (state!.Timers.Phase == BoostPhase.Recovery)
+            {
+                // Recovery is an absolute brake curve; physical drag stays off.
+                return 0.0;
+            }
+            SimRoot? sim = ship.Sim;
+            double now = sim != null ? (double)sim.LogicalTime : 0.0;
+            double boostTarget = state.Timers.SpeedFactor(now);
+            if (TunnelManager.TryGetTunnelDrag(ship, out double scale) && scale > 1.0001)
+            {
+                // 8.6a spike: combine only inside an active corridor: cap = max(boostTarget, tunnelScale).
+                return TunnelRules.EffectiveDragLoss(boostTarget, scale, true);
+            }
+            return state.Timers.DragLossFactor(now);
         }
-        if (state.Timers.Phase == BoostPhase.Idle)
+        catch
         {
-            return 1f;
+            return 1.0;
         }
-        SimRoot? sim = ship.Sim;
-        double now = sim != null ? (double)sim.LogicalTime : 0.0;
-        return (float)state.Timers.DragLossFactor(now);
     }
 
     public static void BindDrag(Ship ship, ShipBoostState state)
@@ -255,6 +275,40 @@ internal static class BoostManager
         try
         {
             var body = ship.Physics.Body;
+            if (body == null)
+            {
+                state.DragBound = false;
+                return;
+            }
+            ILinearDragSolver? inner = body.LinearDragSolver;
+            if (inner == null)
+            {
+                state.DragBound = false;
+                return;
+            }
+            if (inner is BoostDragSolver)
+            {
+                state.DragBound = true;
+                return;
+            }
+            body.LinearDragSolver = new BoostDragSolver(inner, ship);
+            state.DragBound = true;
+        }
+        catch (Exception ex)
+        {
+            ModEntry.Log("BOOST bind drag error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 8.6a spike: wrap the ship's drag solver for the tunnel prototype without creating a ShipBoostState.
+    /// Shared with BoostManager via BoostDragSolver (its factor reads both boost and tunnel caches).
+    /// </summary>
+    public static void BindDragForTunnel(Ship ship)
+    {
+        try
+        {
+            var body = ship.Physics?.Body;
             if (body == null)
             {
                 return;
@@ -265,11 +319,10 @@ internal static class BoostManager
                 return;
             }
             body.LinearDragSolver = new BoostDragSolver(inner, ship);
-            state.DragBound = true;
         }
         catch (Exception ex)
         {
-            ModEntry.Log("BOOST bind drag error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
+            ModEntry.LogOnce("TUNNEL bind drag error ship=" + ShipId(ship) + ": " + ex.GetType().Name + ": " + ex.Message);
         }
     }
 
@@ -317,7 +370,9 @@ internal static class BoostManager
             {
                 continue;
             }
-            if (!state.DragBound)
+            // iceman-01 major: ScenePhysicsWrapper.OnComponentActivated recreates the physics body with a
+            // fresh vanilla drag solver; DragBound alone would keep the stale flag and lose the wrapper.
+            if (!state.DragBound || ship.Physics.Body.LinearDragSolver is not BoostDragSolver)
             {
                 BindDrag(ship, state);
             }
@@ -366,6 +421,12 @@ internal static class BoostManager
     {
         BoostPhase phase = state.Timers.Phase;
         if (phase != BoostPhase.Charging && phase != BoostPhase.Active)
+        {
+            return;
+        }
+        // 8.6a spike: inside an active tunnel corridor auto-braking is suppressed; once the ship leaves
+        // the corridor SuppressAutoCancel returns false and the normal arrival logic resumes.
+        if (TunnelManager.SuppressAutoCancel(ship))
         {
             return;
         }
@@ -688,6 +749,39 @@ internal static class BoostManager
     }
 
     /// <summary>
+    /// iceman-01 major: Career/Creative saves run outside GlobalWarGameModeManager and never reached
+    /// PrepareBoostSnapshotsForSave, so saving during Charging/Active persisted zeroed shields and lost
+    /// the boost state. Cancel every live boost (restoring shields) before any single-player save.
+    /// Multiplayer saves are skipped (local cancel without an MPInput would desync peers, stage 13).
+    /// </summary>
+    public static void PrepareAllForSnapshot(Cosmoteer.Game.GameRoot? game)
+    {
+        if (game == null || game.Sim == null)
+        {
+            return;
+        }
+        if (game.NetManager != null && game.NetManager.IsMultiplayer)
+        {
+            return;
+        }
+        double now = game.Sim.LogicalTime.Seconds;
+        foreach (Ship ship in game.Sim.Ships)
+        {
+            try
+            {
+                if (ship != null && !ship.IsDisposed && ship.ExistsInSim(game.Sim))
+                {
+                    PrepareForSnapshot(ship, now);
+                }
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogOnce("BOOST snapshot error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+    }
+
+    /// <summary>
     /// H6-1 (Q113): AI may start boost only outside combat and only with a MoveCommand.Location.
     /// Gated by Boost.AiBoostEnabled, requires an eligible ship in Idle phase.
     /// </summary>
@@ -894,7 +988,7 @@ internal static class BoostManager
             state.NextTelemetryAt = now + 1.0;
             ModEntry.Log("TELEMETRY ship=" + ShipId(ship) + " phase=" + phase + " v=" + speed.ToString("0.0") + " vx=" + ship.Physics.Body.LinearVelocity.X.ToString("0.0") + " vy=" + ship.Physics.Body.LinearVelocity.Y.ToString("0.0") +
                 " pos=" + PosOf(ship) + " dist=" + dist.ToString("0") + " m=" + state.Timers.Multiplier.ToString("0.###") +
-                " thrustFactor=" + state.Timers.ThrustFactor(now).ToString("0.###") + " dragFactor=" + state.Timers.DragLossFactor(now).ToString("0.####") +
+                " thrustFactor=" + state.Timers.ThrustFactor(now).ToString("0.###") + " dragFactor=" + DragLossFactor(ship).ToString("0.####") +
                 " maxLinear=" + ship.Physics.PhysicsWrapper.MaxAbsLinearVelocity + " maxAngular=" + ship.Physics.PhysicsWrapper.MaxAbsAngularVelocity.ToString("0.##") +
                 " super=" + CountSuperEngines(ship) + " mass=" + MassOf(ship).ToString("0.#"));
         }

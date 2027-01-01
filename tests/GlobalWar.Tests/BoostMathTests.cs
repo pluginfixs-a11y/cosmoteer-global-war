@@ -357,7 +357,7 @@ public class BoostMathTests
             Assert.Equal("K", cfg.Boost.Hotkey);
             Assert.Equal(10.0, cfg.Boost.ChargeSeconds, 6);
             Assert.True(cfg.Boost.AiBoostEnabled);
-            Assert.Equal(2, cfg.ConfigVersion);
+            Assert.Equal(3, cfg.ConfigVersion);
         }
         finally
         {

@@ -294,6 +294,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
     {
         _hashCacheValid = false;
         _lastVisibilityUpdateSeconds = -1000.0;
+        TunnelManager.Reset();
         WorldPatches.ApplyRuntimeRules(globalWarActive: true);
         RepairLegacySimMode();
         base.OnGameStarting(loaded);
@@ -524,6 +525,7 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
 
     public override void Dispose()
     {
+        TunnelManager.Reset();
         // H6-5: never keep a stale strategy pointer from a previous session/mode.
         if (ReferenceEquals(Active, this))
         {

@@ -56,6 +56,7 @@
 - Файл: `Saved Games/Cosmoteer/<id>/Mods/globalwar/globalwar.json` (создаётся с дефолтами при первом запуске, настройка логируется в `global-war.log`).
 - Правило: после удаления/переименования полей в `BoostConfig`/`LimitsConfig` удалить (или пересоздать) `globalwar.json`, иначе старые значения/поля остаются в профиле. Лишние старые свойства при десериализации игнорируются, но конфиг всё равно пересоздаётся начисто.
 - 25.12.2026 после удаления `AutoBrakeLeadSeconds` профильный `globalwar.json` удалён и создан заново с дефолтами.
+- 8.6a (01.01.2027, итерация 032): конфиг v3 - секция `Tunnels` (`Enabled=false` по умолчанию, `SpeedMultiplier=10` в [1, 20], `CorridorRadiusMeters=2000` в [100, 50000], `TelemetryIntervalSeconds=1`); миграция 2->3 сохраняет значения, `AiBoostEnabled=true` ставится только для версий < 2. `BoostDragSolver` общий с туннельным прототипом (`BoostManager.DragLossFactor` читает `TunnelManager.TryGetTunnelDrag` из O(1)-кэша, при `Enabled=false` фактор 1); `BoostManager.Tick` перевязывает обёртку drag-солвера, если тело пересоздано (`LinearDragSolver is not BoostDragSolver`). Подробности - `docs/Tech_Tunnels.md`.
 
 ## Проверено в игре 25.12.2026 (логи и скриншоты)
 

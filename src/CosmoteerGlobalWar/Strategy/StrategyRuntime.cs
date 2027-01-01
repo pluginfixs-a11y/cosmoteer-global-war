@@ -3430,6 +3430,7 @@ internal sealed class StrategyRuntime
             {
                 _failedMaterializations.Remove(ownerKey);
                 _commandTargets.Remove(ownerKey);
+                _commandProgress.Remove(ownerKey);
             }
             if (lostFleet != null || lostConvoy != null)
             {

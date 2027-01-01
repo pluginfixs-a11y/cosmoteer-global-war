@@ -19,6 +19,7 @@ namespace GlobalWar;
 internal static class BoostPatches
 {
     private static int _tickErrors;
+    private static int _tunnelTickErrors;
 
     public static void Patch(Harmony harmony, PatchReport report)
     {
@@ -59,6 +60,20 @@ internal static class BoostPatches
 
     private static void SimTickPostfix(SimRoot __instance)
     {
+        // 8.6a spike: tunnel corridor state is computed BEFORE BoostManager.Tick so auto-cancel and
+        // flight assist see this tick's corridor (enter/exit boundaries); no new Harmony targets.
+        try
+        {
+            TunnelManager.Tick(__instance);
+        }
+        catch (Exception ex)
+        {
+            _tunnelTickErrors++;
+            if (_tunnelTickErrors <= 5 || _tunnelTickErrors % 100 == 0)
+            {
+                ModEntry.Log("TUNNEL tick error #" + _tunnelTickErrors + ": " + ex);
+            }
+        }
         try
         {
             BoostManager.Tick(__instance);
@@ -218,6 +233,26 @@ internal static class BoostPatches
         Cosmoteer.Game.GameRoot? game = __instance._game;
         if (game?.Mode is not GlobalWarGameModeManager manager)
         {
+            // iceman-01 major: boost works in Career/Creative too, but their saves skipped the
+            // GlobalWar boost snapshot pass and persisted zeroed shields during Charging/Active.
+            if (game?.Mode is CareerGameModeManager || game?.Mode is CreativeGameModeManager)
+            {
+                try
+                {
+                    if (!__instance.IsGameSavingBlocked && !__instance.IsSavingAsync && game.Mode != null && game.Mode.AllowSaveGame)
+                    {
+                        BoostManager.PrepareAllForSnapshot(game);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // Fail closed like the GlobalWar path: never save ships whose boost snapshot failed
+                    // (they would persist zeroed shields / lost boost state).
+                    ModEntry.Log("BOOST save snapshot fail (save aborted) in prefix: " + ex.GetType().Name + ": " + ex.Message);
+                    __result = Task.FromResult(false);
+                    return false;
+                }
+            }
             return true;
         }
         try
