@@ -185,6 +185,12 @@ public sealed class ConvoyRecord
     /// <summary>8.4: true for player company convoys (no separate faction; FactionId stays Coalition A).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsPlayerCompany { get; set; }
+    /// <summary>8.5 (Q118): abstract convoy carries a super-engine module (faster, higher trip supplies).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasSuperEngine { get; set; }
+    /// <summary>8.5: tick when the convoy left Loading (trip duration statistics; saved only when > 0).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long TripStartTick { get; set; }
 }
 
 public sealed class SectorState
@@ -348,7 +354,9 @@ public sealed class StrategyState
                     LastAbortedToStationId = c.LastAbortedToStationId,
                     AbortedToUntilTick = c.AbortedToUntilTick,
                     TripCost = c.TripCost,
-                    IsPlayerCompany = c.IsPlayerCompany
+                    IsPlayerCompany = c.IsPlayerCompany,
+                    HasSuperEngine = c.HasSuperEngine,
+                    TripStartTick = c.TripStartTick
                 });
             }
         }
@@ -520,6 +528,14 @@ public sealed class StrategyState
         clone.ConvoysRerouted = economy.ConvoysRerouted;
         clone.ConvoysAborted = economy.ConvoysAborted;
         clone.NextConvoyOrderId = economy.NextConvoyOrderId;
+        // 8.5 (Q118/Q125): super-engine counters and trip supply split.
+        clone.SuperEngineConvoysBuilt = economy.SuperEngineConvoysBuilt;
+        clone.SuperEngineTripsCompleted = economy.SuperEngineTripsCompleted;
+        clone.NormalTripsCompleted = economy.NormalTripsCompleted;
+        clone.SuperEngineTripTicksTotal = economy.SuperEngineTripTicksTotal;
+        clone.NormalTripTicksTotal = economy.NormalTripTicksTotal;
+        clone.SuperEngineSupplyUsed = economy.SuperEngineSupplyUsed;
+        clone.NormalSupplyUsed = economy.NormalSupplyUsed;
         if (economy.ConvoyOrders != null)
         {
             for (int i = 0; i < economy.ConvoyOrders.Count; i++)
@@ -556,7 +572,12 @@ public sealed class StrategyState
             Expenses = c.Expenses,
             CargoLostUnits = c.CargoLostUnits,
             CargoLostValue = c.CargoLostValue,
-            ShipLostValue = c.ShipLostValue
+            ShipLostValue = c.ShipLostValue,
+            SuperEnginesOwned = c.SuperEnginesOwned,
+            SuperEnginesBought = c.SuperEnginesBought,
+            SuperEnginesSold = c.SuperEnginesSold,
+            SuperEngineConvoysSent = c.SuperEngineConvoysSent,
+            SuperEngineSpend = c.SuperEngineSpend
         };
     }
 
@@ -635,7 +656,17 @@ public sealed class StrategyState
             CompanyTripExpensePerShip = t.CompanyTripExpensePerShip,
             CompanyAutoConvoyTarget = t.CompanyAutoConvoyTarget,
             CompanyAutoIntervalTicks = t.CompanyAutoIntervalTicks,
-            CompanyDockRadiusMeters = t.CompanyDockRadiusMeters
+            CompanyDockRadiusMeters = t.CompanyDockRadiusMeters,
+            MarketMidPhaseTick = t.MarketMidPhaseTick,
+            MarketLatePhaseTick = t.MarketLatePhaseTick,
+            SuperEngineBasePrice = t.SuperEngineBasePrice,
+            SuperEngineSellFraction = t.SuperEngineSellFraction,
+            SuperEngineReputationThreshold = t.SuperEngineReputationThreshold,
+            MarketMaxPurchase = t.MarketMaxPurchase,
+            ConvoySuperEngineSpeedMultiplier = t.ConvoySuperEngineSpeedMultiplier,
+            ConvoySuperEngineSupplyMultiplier = t.ConvoySuperEngineSupplyMultiplier,
+            NpcConvoySuperEngineChanceMid = t.NpcConvoySuperEngineChanceMid,
+            NpcConvoySuperEngineChanceLate = t.NpcConvoySuperEngineChanceLate
         };
     }
 

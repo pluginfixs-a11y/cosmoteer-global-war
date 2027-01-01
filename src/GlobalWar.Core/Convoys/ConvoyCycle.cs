@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using GlobalWar.Core.AI;
 using GlobalWar.Core.Economy;
+using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.War;
 using GlobalWar.Core.World;
@@ -209,6 +210,19 @@ public static class ConvoyCycle
                 }
             }
             ConvoyRecord convoy = ConvoyRules.CreateConvoyRecord(state, station, kind, comp, seed);
+            // 8.5 (Q118): coalition convoys may receive a super-engine module from the middle phase on.
+            StrategyTuning t = tuning ?? state.Tuning ?? new StrategyTuning();
+            if (station.FactionId == FactionModel.CoalitionA || station.FactionId == FactionModel.CoalitionB)
+            {
+                MarketPhase phase = StationMarket.PhaseFor(state, t);
+                float chance = phase == MarketPhase.Middle ? t.NpcConvoySuperEngineChanceMid
+                    : phase == MarketPhase.Late ? t.NpcConvoySuperEngineChanceLate : 0f;
+                if (chance > 0f && ConvoyRules.Chance(state.Seed, tick, station.Id, convoy.Id, ConvoyRules.SaltSuperEngine, chance))
+                {
+                    convoy.HasSuperEngine = true;
+                    economy.SuperEngineConvoysBuilt++;
+                }
+            }
             if (kind == ConvoyKind.Mining && nearestField != null)
             {
                 convoy.FieldId = nearestField.Id;

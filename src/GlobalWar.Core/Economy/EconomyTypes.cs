@@ -50,6 +50,14 @@ public sealed class EconomyState
     public int ConvoysAborted { get; set; }
     public List<ConvoyOrderRecord> ConvoyOrders { get; set; } = new List<ConvoyOrderRecord>();
     public int NextConvoyOrderId { get; set; } = 1;
+    // 8.5 (Q118): super-engine convoy counters and trip supply usage split (fuel + supplies).
+    public int SuperEngineConvoysBuilt { get; set; }
+    public int SuperEngineTripsCompleted { get; set; }
+    public int NormalTripsCompleted { get; set; }
+    public long SuperEngineTripTicksTotal { get; set; }
+    public long NormalTripTicksTotal { get; set; }
+    public float SuperEngineSupplyUsed { get; set; }
+    public float NormalSupplyUsed { get; set; }
 }
 
 /// <summary>

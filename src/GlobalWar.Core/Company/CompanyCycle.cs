@@ -116,15 +116,40 @@ public static class CompanyCycle
         if (affordable <= 0) return;
         float qty = EconomyRules.Round3(MathF.Min(want, affordable));
         if (qty <= 0f) return;
-        float taken = EconomyRules.TakeStock(from, good, qty);
-        if (taken <= 0f) return;
-        convoy.Cargo[good] = EconomyRules.Round3((convoy.Cargo.TryGetValue(good, out float cur) && float.IsFinite(cur) ? cur : 0f) + taken);
-        EconomyRules.RecordTransported(state.Economy, good, taken);
-        float cost = EconomyRules.Round2(taken * buy);
+        // BH 8.5 (iceman M-02) + reviewer 8.5: compute the exact payment BEFORE mutating stock/cargo
+        // (finite guard and atomic check against the pay limit; shrink qty by one buy-step when
+        // rounding overshoots). A station stock with >3 decimals may round up in Round3: never
+        // request or charge more than the station actually holds.
+        float willTake = MathF.Min(available, EconomyRules.Round3(qty));
+        if (willTake <= 0f) return;
+        float cost = EconomyRules.Round2(willTake * buy);
+        if (!float.IsFinite(cost) || cost < 0f || cost >= PlayerMoneyRules.MaxMoney) return;
         int paid = (int)MathF.Ceiling(cost - 1e-4f);
         if (paid < 0) paid = 0;
         int payLimit = Math.Max(0, company.Money - reserve);
-        if (paid > payLimit) paid = payLimit;
+        if (paid > payLimit)
+        {
+            qty = EconomyRules.Round3(MathF.Min(qty, MathF.Floor(payLimit / buy)));
+            if (qty <= 0f) return;
+            willTake = MathF.Min(available, EconomyRules.Round3(qty));
+            if (willTake <= 0f) return;
+            cost = EconomyRules.Round2(willTake * buy);
+            if (!float.IsFinite(cost) || cost < 0f || cost >= PlayerMoneyRules.MaxMoney) return;
+            paid = (int)MathF.Ceiling(cost - 1e-4f);
+            if (paid < 0) paid = 0;
+            if (paid > payLimit) return;
+        }
+        float taken = EconomyRules.TakeStock(from, good, willTake);
+        if (taken <= 0f) return;
+        if (taken != willTake)
+        {
+            // Defensive: charge only what was actually taken (taken <= willTake, so paid stays <= payLimit).
+            cost = EconomyRules.Round2(taken * buy);
+            paid = (int)MathF.Ceiling(cost - 1e-4f);
+            if (paid < 0) paid = 0;
+        }
+        convoy.Cargo[good] = EconomyRules.Round3((convoy.Cargo.TryGetValue(good, out float cur) && float.IsFinite(cur) ? cur : 0f) + taken);
+        EconomyRules.RecordTransported(state.Economy, good, taken);
         company.Money -= paid;
         company.Expenses = EconomyRules.Round2(company.Expenses + paid);
     }

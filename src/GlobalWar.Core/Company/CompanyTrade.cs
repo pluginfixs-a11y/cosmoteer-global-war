@@ -15,6 +15,8 @@ namespace GlobalWar.Core.Company;
 /// </summary>
 public static class CompanyTrade
 {
+    public const float MaxManualAmount = 100_000f;
+
     public static bool TryManualSell(StrategyState state, WorldModel world, int stationId, int convoyId, string resource, float amount, long tick, StrategyTuning tuning, out float revenue, out string error)
     {
         revenue = 0f;
@@ -77,21 +79,17 @@ public static class CompanyTrade
                 return false;
             }
             // Add to the station stock first: when the station is full nothing is taken from the hold.
+            // BH 8.5 (iceman M-03): only the amount that actually fit is taken from the hold; the rest
+            // stays in the convoy cargo (never written off as lost).
             float added = EconomyRules.AddStock(station, resource, qty, EconomyRules.OverflowCap);
             if (added <= 0f)
             {
                 error = "no-space";
                 return false;
             }
-            float left = EconomyRules.Round3(have - qty);
-            if (left <= 0f) convoy.Cargo!.Remove(resource);
+            float left = EconomyRules.Round3(have - added);
+            if (left <= 0.0001f) convoy.Cargo!.Remove(resource);
             else convoy.Cargo![resource] = left;
-            float lost = EconomyRules.Round3(qty - added);
-            if (lost > 0f)
-            {
-                EconomyRules.RecordLost(state.Economy, resource, lost);
-                CompanyCycle.RecordCompanyLoss(company, resource, lost);
-            }
             sold = added;
         }
         else
@@ -141,7 +139,7 @@ public static class CompanyTrade
             return false;
         }
         float qty = EconomyRules.Round3(amount);
-        if (qty <= 0f)
+        if (qty <= 0f || qty > MaxManualAmount)
         {
             error = "bad-amount";
             return false;
@@ -181,6 +179,12 @@ public static class CompanyTrade
         float price = EconomyCycle.PriceAt(prices, market.Id, resource);
         float buyPrice = PriceTable.BuyPrice(price);
         cost = EconomyRules.Round2(qty * buyPrice);
+        // BH 8.5 (iceman M-01): finite guard before the int cast (huge finite amount/price -> Infinity).
+        if (!float.IsFinite(cost) || cost <= 0f || cost >= PlayerMoneyRules.MaxMoney)
+        {
+            error = "bad-amount";
+            return false;
+        }
         int paid = (int)MathF.Ceiling(cost - 1e-4f);
         if (paid < 0) paid = 0;
         CompanyState company = state.Company;

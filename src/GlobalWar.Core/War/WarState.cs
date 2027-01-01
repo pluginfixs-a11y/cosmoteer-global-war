@@ -448,6 +448,9 @@ public static class WarSystem
             if (convoy.FactionId == loserFaction)
             {
                 convoy.FactionId = FactionModel.Pirates;
+                // 8.5 (G1/F2): pirate convoys never carry the super-engine module (flag is coalition/company only).
+                convoy.HasSuperEngine = false;
+                convoy.TripStartTick = 0;
             }
             // Bugfix (iceman-14 major): retarget endpoints to pirate stations ONLY for convoys that are
             // pirates now (converted loser remnants or already pirates). Winner/trader/miner/mercenary

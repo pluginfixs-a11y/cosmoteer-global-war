@@ -359,6 +359,27 @@ internal static class Program
                 co?.ConvoysSent ?? 0, co?.ConvoysArrived ?? 0, co?.ConvoysLost ?? 0, co?.ConvoysRobbed ?? 0,
                 companyConvoysEnd, companyEventsArrived, companyEventsRobbed));
         }
+        // 8.5 (Q125/Q118): station market and super-engine convoy metrics (console; other summary lines keep their format).
+        int convoysSuperEnd = 0;
+        for (int i = 0; i < state.Convoys.Count; i++)
+        {
+            ConvoyRecord c = state.Convoys[i];
+            if (c != null && c.HasSuperEngine) convoysSuperEnd++;
+        }
+        int superEngineBuilt = state.Economy?.SuperEngineConvoysBuilt ?? 0;
+        int superTrips = state.Economy?.SuperEngineTripsCompleted ?? 0;
+        int normalTrips = state.Economy?.NormalTripsCompleted ?? 0;
+        double avgSuperTicks = superTrips > 0 ? (double)(state.Economy?.SuperEngineTripTicksTotal ?? 0) / superTrips : 0.0;
+        double avgNormalTicks = normalTrips > 0 ? (double)(state.Economy?.NormalTripTicksTotal ?? 0) / normalTrips : 0.0;
+        float supplySuper = state.Economy?.SuperEngineSupplyUsed ?? 0f;
+        float supplyNormal = state.Economy?.NormalSupplyUsed ?? 0f;
+        Console.WriteLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "MARKET superEngineBuilt={0} convoysSuperEnd={1} tripsSuper={2} avgSuperTicks={3:0.00} tripsNormal={4} avgNormalTicks={5:0.00} companyOwned={6} companyBought={7} companySpend={8:0.##} companySuperConvoys={9} supplySuper={10:0.##} supplyNormal={11:0.##}",
+            superEngineBuilt, convoysSuperEnd, superTrips, avgSuperTicks, normalTrips, avgNormalTicks,
+            state.Company?.SuperEnginesOwned ?? 0, state.Company?.SuperEnginesBought ?? 0,
+            state.Company?.SuperEngineSpend ?? 0f, state.Company?.SuperEngineConvoysSent ?? 0,
+            supplySuper, supplyNormal));
         if (determinism)
         {
             // Second independent run with the same seed/world: state hash and counts must match.
@@ -392,9 +413,24 @@ internal static class Program
                 && second.Company.ConvoysSent == state.Company.ConvoysSent
                 && second.Company.ConvoysArrived == state.Company.ConvoysArrived
                 && second.Company.ConvoysLost == state.Company.ConvoysLost
-                && second.Company.ConvoysRobbed == state.Company.ConvoysRobbed;
+                && second.Company.ConvoysRobbed == state.Company.ConvoysRobbed
+                && second.Company.SuperEnginesOwned == state.Company.SuperEnginesOwned
+                && second.Company.SuperEnginesBought == state.Company.SuperEnginesBought
+                && second.Company.SuperEnginesSold == state.Company.SuperEnginesSold
+                && second.Company.SuperEngineConvoysSent == state.Company.SuperEngineConvoysSent
+                && second.Company.SuperEngineSpend == state.Company.SuperEngineSpend;
+            EconomyState? e1 = state.Economy;
+            EconomyState? e2 = second.Economy;
+            bool marketEqual = e1 != null && e2 != null
+                && e2.SuperEngineConvoysBuilt == e1.SuperEngineConvoysBuilt
+                && e2.SuperEngineTripsCompleted == e1.SuperEngineTripsCompleted
+                && e2.NormalTripsCompleted == e1.NormalTripsCompleted
+                && e2.SuperEngineTripTicksTotal == e1.SuperEngineTripTicksTotal
+                && e2.NormalTripTicksTotal == e1.NormalTripTicksTotal
+                && e2.SuperEngineSupplyUsed == e1.SuperEngineSupplyUsed
+                && e2.NormalSupplyUsed == e1.NormalSupplyUsed;
             bool ok = hash2 == hash && second.Fleets.Count == state.Fleets.Count && second.Convoys.Count == state.Convoys.Count
-                && second.LastEventId == state.LastEventId && second.Tick == state.Tick && companyEqual;
+                && second.LastEventId == state.LastEventId && second.Tick == state.Tick && companyEqual && marketEqual;
             Console.WriteLine("DETERMINISM " + (ok ? "ok" : "FAIL") + " hash1=" + hash + " hash2=" + hash2);
             if (!ok) return 3;
         }
@@ -490,6 +526,18 @@ internal static class Program
                 ["companyConvoysEnd"] = state.Convoys.Count(c => c != null && c.IsPlayerCompany && c.Ships != null && c.Ships.Count > 0),
                 ["companyEventsArrived"] = companyEventsArrived,
                 ["companyEventsRobbed"] = companyEventsRobbed,
+                ["superEngineConvoysBuilt"] = superEngineBuilt,
+                ["convoysSuperEngineEnd"] = convoysSuperEnd,
+                ["superEngineTripsCompleted"] = superTrips,
+                ["superEngineAvgTripTicks"] = avgSuperTicks,
+                ["normalTripsCompleted"] = normalTrips,
+                ["normalAvgTripTicks"] = avgNormalTicks,
+                ["superEngineSupplyUsed"] = supplySuper,
+                ["normalSupplyUsed"] = supplyNormal,
+                ["companySuperEnginesOwned"] = state.Company?.SuperEnginesOwned ?? 0,
+                ["companySuperEnginesBought"] = state.Company?.SuperEnginesBought ?? 0,
+                ["companySuperEngineSpend"] = state.Company?.SuperEngineSpend ?? 0f,
+                ["companySuperEngineConvoysSent"] = state.Company?.SuperEngineConvoysSent ?? 0,
                 ["cargoTransportedByResource"] = CargoTransportedByResource(state),
                 ["stationsDestroyed"] = state.War?.Stats?.StationsDestroyed ?? 0,
                 ["stationsRebuilt"] = state.War?.Stats?.StationsBuilt ?? 0,
@@ -1273,11 +1321,16 @@ internal static class Program
         {
             if (company.Money < 0 || company.ConvoysSent < 0 || company.ConvoysArrived < 0 || company.ConvoysLost < 0
                 || company.ConvoysRobbed < 0 || company.ShipsLost < 0) invariants = true;
+            if (company.SuperEnginesOwned < 0 || company.SuperEnginesBought < 0 || company.SuperEnginesSold < 0
+                || company.SuperEngineConvoysSent < 0) invariants = true;
             CheckValue(company.Income, ref negative, ref nan);
             CheckValue(company.Expenses, ref negative, ref nan);
             CheckValue(company.CargoLostUnits, ref negative, ref nan);
             CheckValue(company.CargoLostValue, ref negative, ref nan);
             CheckValue(company.ShipLostValue, ref negative, ref nan);
+            CheckValue(company.SuperEngineSpend, ref negative, ref nan);
+            // 8.5: owned parts must equal bought minus sold minus parts spent on convoys.
+            if (company.SuperEnginesOwned != company.SuperEnginesBought - company.SuperEnginesSold - company.SuperEngineConvoysSent) invariants = true;
         }
         int prevConvoyId = int.MinValue;
         foreach (ConvoyRecord convoy in state.Convoys)
@@ -1292,6 +1345,7 @@ internal static class Program
             if (convoy.Id > maxConvoyId) maxConvoyId = convoy.Id;
             convoyIds?.Add(convoy.Id);
             if (convoy.StateTicks < 0 || convoy.NextBattleTick < 0) invariants = true;
+            if (convoy.TripStartTick < 0 || convoy.TripStartTick > state.Tick) invariants = true;
             if (!stationRefs.Contains(convoy.FromStationId) || !stationRefs.Contains(convoy.ToStationId)) invariants = true;
             if (!Enum.IsDefined(typeof(ConvoyKind), convoy.Kind) || !Enum.IsDefined(typeof(ConvoyState), convoy.State)) invariants = true;
             if (convoy.Kind == ConvoyKind.Mining && !fieldIds.Contains(convoy.FieldId)) invariants = true;
@@ -1324,6 +1378,8 @@ internal static class Program
             if (convoy.LastAbortedToStationId != 0 && !stationRefs.Contains(convoy.LastAbortedToStationId)) invariants = true;
             if (float.IsNaN(convoy.TripCost) || float.IsInfinity(convoy.TripCost) || convoy.TripCost < 0f) invariants = true;
             if (convoy.Aborted && convoy.State != ConvoyState.Returning) invariants = true;
+            // 8.5 (G1/F2/S12): the super-engine flag is allowed only on coalition/company convoys.
+            if (convoy.HasSuperEngine && !convoy.IsPlayerCompany && convoy.FactionId != FactionModel.CoalitionA && convoy.FactionId != FactionModel.CoalitionB) invariants = true;
             int prevShipId = int.MinValue;
             foreach (ShipRecord ship in convoy.Ships)
             {
@@ -1388,6 +1444,15 @@ internal static class Program
             if (tuning.ConvoyRespondersMax < 0 || tuning.ConvoyResponseHoldTicks < 0 || tuning.ConvoyFuelPerShipPerTrip < 0f || !float.IsFinite(tuning.ConvoyFuelPerShipPerTrip) || tuning.ConvoySuppliesPerShipPerTrip < 0f || !float.IsFinite(tuning.ConvoySuppliesPerShipPerTrip)) invariants = true;
             // 8.4 company tuning mirror (GlobalWarStateRules.ValidateTuning).
             if (tuning.CompanyStartMoney < 0 || tuning.CompanyTripExpensePerShip < 0f || !float.IsFinite(tuning.CompanyTripExpensePerShip) || tuning.CompanyAutoConvoyTarget < 0 || tuning.CompanyAutoConvoyTarget > 64 || tuning.CompanyAutoIntervalTicks < 1 || tuning.CompanyDockRadiusMeters <= 0f || !float.IsFinite(tuning.CompanyDockRadiusMeters)) invariants = true;
+            // 8.5 market/super-engine tuning mirror.
+            if (tuning.MarketMidPhaseTick < 0 || tuning.MarketLatePhaseTick < tuning.MarketMidPhaseTick) invariants = true;
+            if (!float.IsFinite(tuning.SuperEngineBasePrice) || tuning.SuperEngineBasePrice < 1f || tuning.SuperEngineBasePrice > 10_000_000f) invariants = true;
+            if (!float.IsFinite(tuning.SuperEngineSellFraction) || tuning.SuperEngineSellFraction < 0f || tuning.SuperEngineSellFraction > 1f) invariants = true;
+            if (!float.IsFinite(tuning.SuperEngineReputationThreshold) || tuning.SuperEngineReputationThreshold < FactionModel.ReputationMin || tuning.SuperEngineReputationThreshold > FactionModel.ReputationMax) invariants = true;
+            if (tuning.MarketMaxPurchase < 1 || tuning.MarketMaxPurchase > 100) invariants = true;
+            if (!float.IsFinite(tuning.ConvoySuperEngineSpeedMultiplier) || tuning.ConvoySuperEngineSpeedMultiplier < 1f || tuning.ConvoySuperEngineSpeedMultiplier > 10f) invariants = true;
+            if (!float.IsFinite(tuning.ConvoySuperEngineSupplyMultiplier) || tuning.ConvoySuperEngineSupplyMultiplier < 1f || tuning.ConvoySuperEngineSupplyMultiplier > 10f) invariants = true;
+            if (!IsUnitProb(tuning.NpcConvoySuperEngineChanceMid) || !IsUnitProb(tuning.NpcConvoySuperEngineChanceLate)) invariants = true;
             if (state.War.Stats.MaxFullControlTicks > tuning.FullControlResettleTicks) invariants = true;
             if (state.War.WinnerFactionId != -1 && state.War.WinnerFactionId != 0 && state.War.WinnerFactionId != 1) invariants = true;
             if (state.War.CapitulatedTick < 0 || state.War.LastBattleTick < 0 || state.War.LastNewsId < 0) invariants = true;
@@ -1535,6 +1600,11 @@ internal static class Program
         // 8.3 convoy counters and orders.
         if (economy.ConvoysRobbed < 0 || economy.ConvoysBuilt < 0 || economy.ConvoyResponses < 0 || economy.ConvoysRerouted < 0 || economy.ConvoysAborted < 0) invariants = true;
         if (float.IsNaN(economy.ConvoyCargoLost) || float.IsInfinity(economy.ConvoyCargoLost) || economy.ConvoyCargoLost < 0f) invariants = true;
+        // 8.5 super-engine convoy counters and trip supply split.
+        if (economy.SuperEngineConvoysBuilt < 0 || economy.SuperEngineTripsCompleted < 0 || economy.NormalTripsCompleted < 0
+            || economy.SuperEngineTripTicksTotal < 0 || economy.NormalTripTicksTotal < 0) invariants = true;
+        if (!float.IsFinite(economy.SuperEngineSupplyUsed) || economy.SuperEngineSupplyUsed < 0f) invariants = true;
+        if (!float.IsFinite(economy.NormalSupplyUsed) || economy.NormalSupplyUsed < 0f) invariants = true;
         if (economy.ConvoyOrders == null) invariants = true;
         else
         {

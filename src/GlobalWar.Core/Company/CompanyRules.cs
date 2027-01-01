@@ -174,6 +174,14 @@ public static class CompanyRules
             }
         }
 
+        // 8.5 (Q118): a super-engine module is paid once at the station market (SuperEngineSpend),
+        // assembling spends one owned part; a missing part rejects before any mutation.
+        if (req.SuperEngine && state.Company.SuperEnginesOwned <= 0)
+        {
+            error = "no-super-engine";
+            return false;
+        }
+
         Dictionary<int, SortedDictionary<string, float>> prices = PriceTable.Build(state, world, t);
         ShipCost transportCost = EconomyRules.GetShipCost(ShipClass.Civilian, ShipRole.Transport, t);
         ShipCost escortCost = EconomyRules.GetShipCost(ShipClass.Medium, ShipRole.Escort, t);
@@ -214,6 +222,13 @@ public static class CompanyRules
         convoy.ToStationId = to.Id;
         convoy.State = ConvoyState.Loading;
         convoy.StateTicks = 0;
+        if (req.SuperEngine)
+        {
+            company.SuperEnginesOwned--;
+            company.SuperEngineConvoysSent++;
+            convoy.HasSuperEngine = true;
+            state.Economy.SuperEngineConvoysBuilt++;
+        }
         foreach (KeyValuePair<string, float> kv in cargo)
         {
             float taken = EconomyRules.TakeStock(from, kv.Key, kv.Value);
@@ -356,13 +371,31 @@ public static class CompanyRules
                 bestScore = score;
             }
         }
+        // 8.5 (Q125/Q118): buy one super-engine part when the source station sells it (middle/late
+        // phase + Friendly reputation) and the wallet keeps a 2000 reserve; the assembled convoy then
+        // spends that part. With reputation 0 (50h SimHarness) the purchase is refused.
+        if (state.Company.SuperEnginesOwned == 0 && state.Company.Money >= 1000
+            && StationMarket.SellsSuperEngine(state, from, tuning, out _))
+        {
+            float basePrice = tuning.SuperEngineBasePrice;
+            if (float.IsFinite(basePrice) && basePrice > 0f && basePrice <= StationMarket.SuperEnginePriceCap)
+            {
+                float cost = EconomyRules.Round2(basePrice);
+                int paid = (int)MathF.Ceiling(cost - 1e-4f);
+                if (paid >= 0 && state.Company.Money >= paid + 2000)
+                {
+                    StationMarket.TryBuySuperEngine(state, from.Id, 1, tuning, out _, out _);
+                }
+            }
+        }
         var req = new CompanyConvoyRequest
         {
             FromStationId = from.Id,
             ToStationId = bestTo!.Id,
             Transports = comp.Transports,
             Escorts = comp.Escorts,
-            Cargo = null
+            Cargo = null,
+            SuperEngine = state.Company.SuperEnginesOwned > 0
         };
         if (!TryAssembleConvoy(state, world, req, tick, tuning, out int convoyId, out _)) return 0;
         return convoyId;

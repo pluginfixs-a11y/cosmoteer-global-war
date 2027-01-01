@@ -16,6 +16,12 @@ public sealed class CompanyState
     public float CargoLostUnits { get; set; }
     public float CargoLostValue { get; set; }
     public float ShipLostValue { get; set; }
+    // 8.5 (Q125/Q118): super-engine parts bought/sold/spent and company convoys sent with one.
+    public int SuperEnginesOwned { get; set; }
+    public int SuperEnginesBought { get; set; }
+    public int SuperEnginesSold { get; set; }
+    public int SuperEngineConvoysSent { get; set; }
+    public float SuperEngineSpend { get; set; }
 }
 
 /// <summary>8.4: request to assemble one company trade convoy at a station.</summary>
@@ -28,6 +34,8 @@ public sealed class CompanyConvoyRequest
     public SortedDictionary<string, float>? Cargo { get; set; }
     public string? TransportBlueprintId { get; set; }
     public string? EscortBlueprintId { get; set; }
+    /// <summary>8.5 (Q118): spend one owned super-engine part to mark the convoy.</summary>
+    public bool SuperEngine { get; set; }
 }
 
 /// <summary>8.4: minimal adapter contract for future UI (9/12); game-free command record.</summary>
@@ -48,6 +56,8 @@ public sealed class CompanyCommand
     public string? Resource { get; set; }
     public float Amount { get; set; }
     public int Dest { get; set; }
+    // 8.5: assemble with a super-engine module (buy-engine/sell-engine reuse Station/Amount).
+    public bool SuperEngine { get; set; }
 }
 
 /// <summary>8.4: result of one company command (never throws on bad input).</summary>

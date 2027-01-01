@@ -103,5 +103,17 @@ public sealed class StrategyTuning
     public int CompanyAutoIntervalTicks { get; set; } = 300;
     public float CompanyDockRadiusMeters { get; set; } = 15_000f;
 
+    // 8.5 (schema v6): station market phases/prices/reputation gate (Q125) and convoy super-engine boost (Q118).
+    public int MarketMidPhaseTick { get; set; } = 36000;
+    public int MarketLatePhaseTick { get; set; } = 108000;
+    public float SuperEngineBasePrice { get; set; } = 25_000f;
+    public float SuperEngineSellFraction { get; set; } = 0.5f;
+    public float SuperEngineReputationThreshold { get; set; } = 25f;
+    public int MarketMaxPurchase { get; set; } = 10;
+    public float ConvoySuperEngineSpeedMultiplier { get; set; } = 2.0f;
+    public float ConvoySuperEngineSupplyMultiplier { get; set; } = 2.0f;
+    public float NpcConvoySuperEngineChanceMid { get; set; } = 0.25f;
+    public float NpcConvoySuperEngineChanceLate { get; set; } = 0.5f;
+
     public const float DefaultStationDefense = 1f;
 }

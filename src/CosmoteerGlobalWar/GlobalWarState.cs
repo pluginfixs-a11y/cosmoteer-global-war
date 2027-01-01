@@ -253,7 +253,12 @@ public static class GlobalWarStateRules
             if (station.DestroyedAtTick > 0 && station.Health > 0f) errors.Add("strategy.stations[" + station.Id + "] destroyed station has health");
             if (!ValidPosition(station.Position, maxR)) errors.Add("strategy.stations[" + station.Id + "] position outside 0.9R");
             if (station.Inventory == null) errors.Add("strategy.stations[" + station.Id + "].inventory is null");
-            else if (!ValidCargo(station.Inventory)) errors.Add("strategy.stations[" + station.Id + "].inventory has negative/NaN");
+            else
+            {
+                if (!ValidCargo(station.Inventory)) errors.Add("strategy.stations[" + station.Id + "].inventory has negative/NaN");
+                // BH 8.5 (iceman M-06): station inventory keys must be known resources too.
+                if (!ValidCargoKeys(station.Inventory)) errors.Add("strategy.stations[" + station.Id + "].inventory unknown resource");
+            }
             if (station.InsuranceInventory != null)
             {
                 if (station.DestroyedAtTick <= 0) errors.Add("strategy.stations[" + station.Id + "].insuranceInventory is only allowed on a destroyed station");
@@ -311,6 +316,7 @@ public static class GlobalWarStateRules
             if (convoy.Ships == null) { errors.Add("strategy.convoys[" + convoy.Id + "].ships is null"); continue; }
             if (convoy.StateTicks < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative stateTicks");
             if (convoy.NextBattleTick < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative nextBattleTick");
+            if (convoy.TripStartTick < 0 || convoy.TripStartTick > strategy.Tick) errors.Add("strategy.convoys[" + convoy.Id + "] tripStartTick invalid");
             if (!FactionModel.IsKnown(convoy.FactionId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown factionId " + convoy.FactionId);
             // 8.4: player company convoys are Coalition A trade convoys with Coalition A ships.
             if (convoy.IsPlayerCompany)
@@ -325,6 +331,11 @@ public static class GlobalWarStateRules
                         if (csShip != null && csShip.FactionId != FactionModel.CoalitionA) errors.Add("strategy.convoys[" + convoy.Id + "].ships[" + cs + "] player company ship faction must be 0");
                     }
                 }
+            }
+            // 8.5 (S12): the super-engine flag is allowed only on coalition/company convoys (ConvertToPirates clears it).
+            if (convoy.HasSuperEngine && !convoy.IsPlayerCompany && convoy.FactionId != FactionModel.CoalitionA && convoy.FactionId != FactionModel.CoalitionB)
+            {
+                errors.Add("strategy.convoys[" + convoy.Id + "] superEngine allowed only for coalition/company convoys");
             }
             if (convoy.Cargo == null || !ValidCargo(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has negative/NaN");
             else if (!ValidCargoKeys(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has unknown resource");
@@ -515,6 +526,14 @@ public static class GlobalWarStateRules
         if (!FiniteNonNegative(company.CargoLostUnits)) errors.Add("strategy.company.cargoLostUnits invalid");
         if (!FiniteNonNegative(company.CargoLostValue)) errors.Add("strategy.company.cargoLostValue invalid");
         if (!FiniteNonNegative(company.ShipLostValue)) errors.Add("strategy.company.shipLostValue invalid");
+        // 8.5 (S6): super-engine parts and spending.
+        if (company.SuperEnginesOwned < 0) errors.Add("strategy.company.superEnginesOwned must be >= 0");
+        if (company.SuperEnginesBought < 0) errors.Add("strategy.company.superEnginesBought must be >= 0");
+        if (company.SuperEnginesSold < 0) errors.Add("strategy.company.superEnginesSold must be >= 0");
+        if (company.SuperEngineConvoysSent < 0) errors.Add("strategy.company.superEngineConvoysSent must be >= 0");
+        if (company.SuperEnginesOwned != company.SuperEnginesBought - company.SuperEnginesSold - company.SuperEngineConvoysSent)
+            errors.Add("strategy.company.superEnginesOwned must equal superEnginesBought - superEnginesSold - superEngineConvoysSent");
+        if (!FiniteNonNegative(company.SuperEngineSpend)) errors.Add("strategy.company.superEngineSpend invalid");
     }
 
     /// <summary>8.1 (schema v6): Core economy invariants - ore deposits and abstract shipyard orders.</summary>
@@ -635,6 +654,14 @@ public static class GlobalWarStateRules
         if (economy.ConvoysRerouted < 0) errors.Add("strategy.economy.convoysRerouted must be >= 0");
         if (economy.ConvoysAborted < 0) errors.Add("strategy.economy.convoysAborted must be >= 0");
         if (!FiniteNonNegative(economy.ConvoyCargoLost)) errors.Add("strategy.economy.convoyCargoLost negative/not finite");
+        // 8.5 (S7): super-engine convoy counters and trip supply split.
+        if (economy.SuperEngineConvoysBuilt < 0) errors.Add("strategy.economy.superEngineConvoysBuilt must be >= 0");
+        if (economy.SuperEngineTripsCompleted < 0) errors.Add("strategy.economy.superEngineTripsCompleted must be >= 0");
+        if (economy.NormalTripsCompleted < 0) errors.Add("strategy.economy.normalTripsCompleted must be >= 0");
+        if (economy.SuperEngineTripTicksTotal < 0) errors.Add("strategy.economy.superEngineTripTicksTotal must be >= 0");
+        if (economy.NormalTripTicksTotal < 0) errors.Add("strategy.economy.normalTripTicksTotal must be >= 0");
+        if (!FiniteNonNegative(economy.SuperEngineSupplyUsed)) errors.Add("strategy.economy.superEngineSupplyUsed invalid");
+        if (!FiniteNonNegative(economy.NormalSupplyUsed)) errors.Add("strategy.economy.normalSupplyUsed invalid");
         if (economy.ConvoyOrders == null)
         {
             errors.Add("strategy.economy.convoyOrders is null");
@@ -912,6 +939,17 @@ public static class GlobalWarStateRules
         if (t.CompanyAutoConvoyTarget < 0 || t.CompanyAutoConvoyTarget > 64) errors.Add("strategy.tuning.companyAutoConvoyTarget invalid");
         if (t.CompanyAutoIntervalTicks < 1) errors.Add("strategy.tuning.companyAutoIntervalTicks must be >= 1");
         if (!Finite(t.CompanyDockRadiusMeters) || t.CompanyDockRadiusMeters <= 0f) errors.Add("strategy.tuning.companyDockRadiusMeters invalid");
+        // 8.5 market/super-engine fields (F4: bounded base price).
+        if (t.MarketMidPhaseTick < 0) errors.Add("strategy.tuning.marketMidPhaseTick must be >= 0");
+        if (t.MarketLatePhaseTick < t.MarketMidPhaseTick) errors.Add("strategy.tuning.marketLatePhaseTick must be >= marketMidPhaseTick");
+        if (!Finite(t.SuperEngineBasePrice) || t.SuperEngineBasePrice < 1f || t.SuperEngineBasePrice > 10_000_000f) errors.Add("strategy.tuning.superEngineBasePrice invalid");
+        if (!Finite(t.SuperEngineSellFraction) || t.SuperEngineSellFraction < 0f || t.SuperEngineSellFraction > 1f) errors.Add("strategy.tuning.superEngineSellFraction invalid");
+        if (!Finite(t.SuperEngineReputationThreshold) || t.SuperEngineReputationThreshold < FactionModel.ReputationMin || t.SuperEngineReputationThreshold > FactionModel.ReputationMax) errors.Add("strategy.tuning.superEngineReputationThreshold invalid");
+        if (t.MarketMaxPurchase < 1 || t.MarketMaxPurchase > 100) errors.Add("strategy.tuning.marketMaxPurchase invalid");
+        if (!Finite(t.ConvoySuperEngineSpeedMultiplier) || t.ConvoySuperEngineSpeedMultiplier < 1f || t.ConvoySuperEngineSpeedMultiplier > 10f) errors.Add("strategy.tuning.convoySuperEngineSpeedMultiplier invalid");
+        if (!Finite(t.ConvoySuperEngineSupplyMultiplier) || t.ConvoySuperEngineSupplyMultiplier < 1f || t.ConvoySuperEngineSupplyMultiplier > 10f) errors.Add("strategy.tuning.convoySuperEngineSupplyMultiplier invalid");
+        if (!Finite(t.NpcConvoySuperEngineChanceMid) || t.NpcConvoySuperEngineChanceMid < 0f || t.NpcConvoySuperEngineChanceMid > 1f) errors.Add("strategy.tuning.npcConvoySuperEngineChanceMid invalid");
+        if (!Finite(t.NpcConvoySuperEngineChanceLate) || t.NpcConvoySuperEngineChanceLate < 0f || t.NpcConvoySuperEngineChanceLate > 1f) errors.Add("strategy.tuning.npcConvoySuperEngineChanceLate invalid");
     }
 
     private static void ValidateFactions(FactionState factions, List<string> errors)
@@ -931,6 +969,16 @@ public static class GlobalWarStateRules
             if (!Finite(kv.Value) || kv.Value < FactionModel.ReputationMin || kv.Value > FactionModel.ReputationMax)
             {
                 errors.Add("strategy.factions.reputation[" + kv.Key + "] out of range");
+            }
+        }
+        // BH 8.5 (iceman M-05): every known faction must have an explicit reputation entry;
+        // GetReputation returns 0 for a missing key, which would silently bypass the 8.5 market gate.
+        if (factions.Reputation.Count == 0) errors.Add("strategy.factions.reputation is empty");
+        else
+        {
+            for (int f = FactionModel.CoalitionA; f <= FactionModel.Mercenaries; f++)
+            {
+                if (!factions.Reputation.ContainsKey(f)) errors.Add("strategy.factions.reputation missing faction " + f);
             }
         }
     }
@@ -1224,6 +1272,17 @@ public static class GlobalWarStateMigrations
         if (t.CompanyAutoConvoyTarget < 0 || t.CompanyAutoConvoyTarget > 64) t.CompanyAutoConvoyTarget = d.CompanyAutoConvoyTarget;
         if (t.CompanyAutoIntervalTicks < 1) t.CompanyAutoIntervalTicks = d.CompanyAutoIntervalTicks;
         if (!float.IsFinite(t.CompanyDockRadiusMeters) || t.CompanyDockRadiusMeters <= 0f) t.CompanyDockRadiusMeters = d.CompanyDockRadiusMeters;
+        // 8.5 market/super-engine tuning backfill.
+        if (t.MarketMidPhaseTick < 0) t.MarketMidPhaseTick = d.MarketMidPhaseTick;
+        if (t.MarketLatePhaseTick < t.MarketMidPhaseTick) t.MarketLatePhaseTick = Math.Max(d.MarketLatePhaseTick, t.MarketMidPhaseTick);
+        if (!float.IsFinite(t.SuperEngineBasePrice) || t.SuperEngineBasePrice < 1f || t.SuperEngineBasePrice > 10_000_000f) t.SuperEngineBasePrice = d.SuperEngineBasePrice;
+        if (!float.IsFinite(t.SuperEngineSellFraction) || t.SuperEngineSellFraction < 0f || t.SuperEngineSellFraction > 1f) t.SuperEngineSellFraction = d.SuperEngineSellFraction;
+        if (!float.IsFinite(t.SuperEngineReputationThreshold) || t.SuperEngineReputationThreshold < FactionModel.ReputationMin || t.SuperEngineReputationThreshold > FactionModel.ReputationMax) t.SuperEngineReputationThreshold = d.SuperEngineReputationThreshold;
+        if (t.MarketMaxPurchase < 1 || t.MarketMaxPurchase > 100) t.MarketMaxPurchase = d.MarketMaxPurchase;
+        if (!float.IsFinite(t.ConvoySuperEngineSpeedMultiplier) || t.ConvoySuperEngineSpeedMultiplier < 1f || t.ConvoySuperEngineSpeedMultiplier > 10f) t.ConvoySuperEngineSpeedMultiplier = d.ConvoySuperEngineSpeedMultiplier;
+        if (!float.IsFinite(t.ConvoySuperEngineSupplyMultiplier) || t.ConvoySuperEngineSupplyMultiplier < 1f || t.ConvoySuperEngineSupplyMultiplier > 10f) t.ConvoySuperEngineSupplyMultiplier = d.ConvoySuperEngineSupplyMultiplier;
+        if (!float.IsFinite(t.NpcConvoySuperEngineChanceMid) || t.NpcConvoySuperEngineChanceMid < 0f || t.NpcConvoySuperEngineChanceMid > 1f) t.NpcConvoySuperEngineChanceMid = d.NpcConvoySuperEngineChanceMid;
+        if (!float.IsFinite(t.NpcConvoySuperEngineChanceLate) || t.NpcConvoySuperEngineChanceLate < 0f || t.NpcConvoySuperEngineChanceLate > 1f) t.NpcConvoySuperEngineChanceLate = d.NpcConvoySuperEngineChanceLate;
         if (strategy.Company == null) strategy.Company = new CompanyState { Money = isMain ? t.CompanyStartMoney : 0 };
         strategy.Economy ??= new EconomyState();
         DepositRules.EnsureDeposits(strategy, world, t);

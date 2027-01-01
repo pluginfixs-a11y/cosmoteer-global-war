@@ -70,7 +70,10 @@ public static class PriceTable
     public static float BuyPrice(float sellPrice)
     {
         if (!float.IsFinite(sellPrice) || sellPrice <= 0f) return 0f;
-        return MathF.Round(sellPrice * (1f + EconomyRules.PriceSpread), 2, MidpointRounding.AwayFromZero);
+        float result = MathF.Round(sellPrice * (1f + EconomyRules.PriceSpread), 2, MidpointRounding.AwayFromZero);
+        // BH 8.5 (iceman M-04): a huge finite sell price must not return Infinity.
+        if (!float.IsFinite(result) || result <= 0f) return 0f;
+        return result;
     }
 
     private static bool HasRecentBattle(StrategyState state, WorldVector2 position, long tick, int window, float radius)

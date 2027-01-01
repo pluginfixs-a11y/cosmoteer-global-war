@@ -648,6 +648,8 @@ public static class StrategySim
                     }
                     convoy.State = ConvoyState.EnRoute;
                     convoy.StateTicks = 0;
+                    // 8.5 (Q118): trip duration statistics start when the convoy departs.
+                    convoy.TripStartTick = tick;
                 }
                 break;
             case ConvoyState.EnRoute:
@@ -691,7 +693,8 @@ public static class StrategySim
                         }
                     }
                 }
-                bool tradeArrived = MoveTowardPinned(pinned, convoy.Position, legTarget!.Position, StrategyConstants.ConvoySpeed, out WorldVector2 tradeNext);
+                float tradeSpeed = ConvoyRules.SpeedWithSuperEngine(convoy, StrategyConstants.ConvoySpeed, tuning);
+                bool tradeArrived = MoveTowardPinned(pinned, convoy.Position, legTarget!.Position, tradeSpeed, out WorldVector2 tradeNext);
                 convoy.Position = tradeNext;
                 if (tradeArrived)
                 {
@@ -701,6 +704,22 @@ public static class StrategySim
                     }
                     else
                     {
+                        // 8.5 (Q118): record trip duration split by super-engine flag.
+                        if (state.Economy != null && convoy.TripStartTick > 0 && tick >= convoy.TripStartTick)
+                        {
+                            long dur = tick - convoy.TripStartTick;
+                            if (convoy.HasSuperEngine)
+                            {
+                                state.Economy.SuperEngineTripsCompleted++;
+                                state.Economy.SuperEngineTripTicksTotal += dur;
+                            }
+                            else
+                            {
+                                state.Economy.NormalTripsCompleted++;
+                                state.Economy.NormalTripTicksTotal += dur;
+                            }
+                        }
+                        convoy.TripStartTick = 0;
                         convoy.State = ConvoyState.Unloading;
                         convoy.StateTicks = 0;
                     }
@@ -731,10 +750,12 @@ public static class StrategySim
                 }
                 break;
             case ConvoyState.Returning:
-                bool returnedArrived = MoveTowardPinned(pinned, convoy.Position, from!.Position, StrategyConstants.ConvoySpeed, out WorldVector2 returnedNext);
+                float returnSpeed = ConvoyRules.SpeedWithSuperEngine(convoy, StrategyConstants.ConvoySpeed, tuning);
+                bool returnedArrived = MoveTowardPinned(pinned, convoy.Position, from!.Position, returnSpeed, out WorldVector2 returnedNext);
                 convoy.Position = returnedNext;
                 if (returnedArrived)
                 {
+                    convoy.TripStartTick = 0;
                     if (convoy.Aborted)
                     {
                         // 8.4: a company convoy never returns aborted cargo to the stock: the cargo stays on
@@ -785,6 +806,7 @@ public static class StrategySim
         convoy.LastAbortedToStationId = convoy.ToStationId;
         int memory = tuning != null ? Math.Max(0, tuning.RouteThreatMemoryTicks) : 900;
         convoy.AbortedToUntilTick = tick + memory;
+        convoy.TripStartTick = 0;
         if (state.Economy != null) state.Economy.ConvoysAborted++;
     }
 
@@ -794,15 +816,33 @@ public static class StrategySim
         if (ships <= 0 || station == null || station.Inventory == null) return;
         float fuelPer = tuning != null && float.IsFinite(tuning.ConvoyFuelPerShipPerTrip) && tuning.ConvoyFuelPerShipPerTrip > 0f ? tuning.ConvoyFuelPerShipPerTrip : 0f;
         float suppliesPer = tuning != null && float.IsFinite(tuning.ConvoySuppliesPerShipPerTrip) && tuning.ConvoySuppliesPerShipPerTrip > 0f ? tuning.ConvoySuppliesPerShipPerTrip : 0f;
+        // 8.5 (Q118): a super-engine convoy burns more trip fuel/supplies on departure.
+        float factor = ConvoyRules.SupplyFactor(convoy, tuning);
+        fuelPer *= factor;
+        suppliesPer *= factor;
+        float used = 0f;
         if (fuelPer > 0f)
         {
             float taken = EconomyRules.TakeStock(station, ResourceKind.Fuel, EconomyRules.Round3(fuelPer * ships));
-            if (taken > 0f) EconomyRules.RecordConsumed(state.Economy, ResourceKind.Fuel, taken);
+            if (taken > 0f)
+            {
+                EconomyRules.RecordConsumed(state.Economy, ResourceKind.Fuel, taken);
+                used += taken;
+            }
         }
         if (suppliesPer > 0f)
         {
             float taken = EconomyRules.TakeStock(station, ResourceKind.Supplies, EconomyRules.Round3(suppliesPer * ships));
-            if (taken > 0f) EconomyRules.RecordConsumed(state.Economy, ResourceKind.Supplies, taken);
+            if (taken > 0f)
+            {
+                EconomyRules.RecordConsumed(state.Economy, ResourceKind.Supplies, taken);
+                used += taken;
+            }
+        }
+        if (used > 0f && state.Economy != null)
+        {
+            if (convoy.HasSuperEngine) state.Economy.SuperEngineSupplyUsed = EconomyRules.Round3(state.Economy.SuperEngineSupplyUsed + used);
+            else state.Economy.NormalSupplyUsed = EconomyRules.Round3(state.Economy.NormalSupplyUsed + used);
         }
     }
 
@@ -877,7 +917,8 @@ public static class StrategySim
                     ConsumeTripSupplies(state, home, convoy, tuning);
                     convoy.StateTicks = 1;
                 }
-                bool toFieldArrived = MoveTowardPinned(pinned, convoy.Position, field.Position, StrategyConstants.MiningSpeed, out WorldVector2 toFieldNext);
+                float toFieldSpeed = ConvoyRules.SpeedWithSuperEngine(convoy, StrategyConstants.MiningSpeed, tuning);
+                bool toFieldArrived = MoveTowardPinned(pinned, convoy.Position, field.Position, toFieldSpeed, out WorldVector2 toFieldNext);
                 convoy.Position = toFieldNext;
                 if (toFieldArrived)
                 {
@@ -911,7 +952,8 @@ public static class StrategySim
                 }
                 break;
             case ConvoyState.Returning:
-                bool toHomeArrived = MoveTowardPinned(pinned, convoy.Position, home.Position, StrategyConstants.MiningSpeed, out WorldVector2 toHomeNext);
+                float toHomeSpeed = ConvoyRules.SpeedWithSuperEngine(convoy, StrategyConstants.MiningSpeed, tuning);
+                bool toHomeArrived = MoveTowardPinned(pinned, convoy.Position, home.Position, toHomeSpeed, out WorldVector2 toHomeNext);
                 convoy.Position = toHomeNext;
                 if (toHomeArrived)
                 {
@@ -2690,7 +2732,8 @@ public static class StrategySim
         next = pos;
         // h2: live ships dock at a station radius (hundreds of metres) and cannot approach closer
         // than the abstract 70..120 m step; use a docking tolerance so pinned units do not loop in EnRoute.
-        float tolerance = MathF.Max(speed, PinnedArrivalMeters);
+        // BH 8.5 (iceman Q118-01): the pinned tolerance must not grow with the (boosted) abstract speed.
+        float tolerance = PinnedArrivalMeters;
         return dx * dx + dy * dy <= tolerance * tolerance;
     }
 

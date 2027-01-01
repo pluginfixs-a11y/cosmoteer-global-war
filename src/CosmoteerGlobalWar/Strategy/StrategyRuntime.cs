@@ -283,9 +283,9 @@ internal sealed class StrategyRuntime
     }
 
     /// <summary>
-    /// 8.4: minimal company command adapter (assemble | sell | buy | status) used by future UI 9/12
-    /// and by the temporary in-game scenario hook. Main + single-player only; runs on the main thread
-    /// and applies the wallet delta to PlayerState.Money immediately (commands may run outside Update).
+    /// 8.4: minimal company command adapter (assemble | sell | buy | status | market | buy-engine |
+    /// sell-engine) used by future UI 9/12. Main + single-player only; runs on the main thread and
+    /// applies the wallet delta to PlayerState.Money immediately (commands may run outside Update).
     /// </summary>
     public CompanyCommandResult TryExecuteCompanyCommand(GameRoot? game, GlobalWarSaveState? state, CompanyCommand? cmd)
     {
@@ -335,12 +335,38 @@ internal sealed class StrategyRuntime
             _companyMoneyBaseline = newCompany;
             _liveRevision++;
         }
+        else if (result.Ok && IsMutatingCompanyOp(cmd.Op))
+        {
+            // iceman-04: a successful mutating op with a zero wallet delta (e.g. sell-engine at
+            // SuperEngineSellFraction=0) must still invalidate the integrity-hash/save-header cache.
+            _liveRevision++;
+        }
         ModEntry.Log("COMPANY op=" + (cmd.Op ?? "") + " ok=" + (result.Ok ? "true" : "false")
             + " err=" + (result.Error ?? "")
             + " convoy=" + result.ConvoyId.ToString(CultureInfo.InvariantCulture)
             + " amount=" + result.Amount.ToString("0.###", CultureInfo.InvariantCulture)
             + " money=" + company.Money.ToString(CultureInfo.InvariantCulture));
+        // 8.5 (G5/F7): the 8.4 "COMPANY op=" line stays untouched; market prints its offer summary separately.
+        if (result.Ok && string.Equals((cmd.Op ?? "").Trim(), "market", StringComparison.OrdinalIgnoreCase))
+        {
+            ModEntry.Log("COMPANY market " + (result.Summary ?? ""));
+        }
         return result;
+    }
+
+    private static bool IsMutatingCompanyOp(string? op)
+    {
+        switch ((op ?? "").Trim().ToLowerInvariant())
+        {
+            case "assemble":
+            case "sell":
+            case "buy":
+            case "buy-engine":
+            case "sell-engine":
+                return true;
+            default:
+                return false;
+        }
     }
 
     public void Bind(GlobalWarSaveState state)

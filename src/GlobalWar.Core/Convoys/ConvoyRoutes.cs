@@ -348,6 +348,7 @@ public static class ConvoyRoutes
         convoy.Aborted = true;
         convoy.State = ConvoyState.Returning;
         convoy.StateTicks = 0;
+        convoy.TripStartTick = 0;
         convoy.Route.Clear();
         convoy.RouteIndex = 0;
         convoy.LastAbortedToStationId = convoy.ToStationId;

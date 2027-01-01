@@ -19,6 +19,30 @@ public static class ConvoyRules
     public const ulong SaltShipLoss = 0xC0A05UL;
     public const ulong SaltBattleRaid = 0xC0A06UL;
     public const ulong SaltOrderKind = 0xC0A07UL;
+    public const ulong SaltSuperEngine = 0xC0A20UL;
+
+    /// <summary>8.5 (Q118): abstract convoy speed with the super-engine module (clamped multiplier).</summary>
+    public static float SpeedWithSuperEngine(ConvoyRecord? convoy, float baseSpeed, StrategyTuning? tuning)
+    {
+        return baseSpeed * SuperEngineFactor(convoy, tuning);
+    }
+
+    public static float SuperEngineFactor(ConvoyRecord? convoy, StrategyTuning? tuning)
+    {
+        if (convoy == null || !convoy.HasSuperEngine) return 1f;
+        float mult = tuning != null ? tuning.ConvoySuperEngineSpeedMultiplier : 2f;
+        if (!float.IsFinite(mult)) return 1f;
+        return Math.Clamp(mult, 1f, 10f);
+    }
+
+    /// <summary>8.5 (Q118): trip fuel/supplies multiplier for a super-engine convoy.</summary>
+    public static float SupplyFactor(ConvoyRecord? convoy, StrategyTuning? tuning)
+    {
+        if (convoy == null || !convoy.HasSuperEngine) return 1f;
+        float mult = tuning != null ? tuning.ConvoySuperEngineSupplyMultiplier : 2f;
+        if (!float.IsFinite(mult)) return 1f;
+        return Math.Clamp(mult, 1f, 10f);
+    }
 
     /// <summary>Uniform 64-bit roll bound to (seed, tick, a, b, salt). Deterministic, sign-safe casts.</summary>
     public static ulong Roll(ulong seed, long tick, int a, int b, ulong salt)
