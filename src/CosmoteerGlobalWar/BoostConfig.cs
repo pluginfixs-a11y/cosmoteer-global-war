@@ -7,26 +7,26 @@ namespace GlobalWar;
 
 public sealed class GlobalWarConfig
 {
-    /// <summary>Config schema version. 0/absent = legacy (before 007e), 1 = 007e..014, 2 = 015..031, current = 3 (8.6a Tunnels). Written by Save/LoadOrCreate.</summary>
+    /// <summary>Config schema version. 0/absent = legacy (before 007e), 1 = 007e..014, 2 = 015..031, 3 = 8.6a Tunnels, 4 = 8.6a B+C boost x7, current = 5 (8.6b Tunnels production: enabled by default + gate economy). Written by Save/LoadOrCreate.</summary>
     public int ConfigVersion { get; set; }
     public LimitsConfig Limits { get; set; } = new LimitsConfig();
     public BoostTuning Boost { get; set; } = new BoostTuning();
     public GlobalWar.Core.Radar.RadarTuning Radar { get; set; } = new GlobalWar.Core.Radar.RadarTuning();
 
-    /// <summary>8.6a spike (iteration 032): tunnel zone prototype. Disabled by default; Enabled=false keeps 8.5 behavior.</summary>
+    /// <summary>8.6a/8.6b tunnel zone settings (see TunnelsConfig: enabled by default since config v5).</summary>
     public TunnelsConfig Tunnels { get; set; } = new TunnelsConfig();
 }
 
 /// <summary>
-/// 8.6a spike: speed tunnel prototype settings. Defaults keep the spike off (Enabled=false) so the
-/// game behaves exactly like 8.5 until the go/no-go decision in specs/020-stage8/8.6a-tunnels/audit.md.
+/// 8.6b: production tunnel settings (8.6a decision B+C go, 01.01.2027). Enabled by default; gates
+/// need live same-faction stations at both ends and pay hourly supplies upkeep (StrategyTuning).
 /// </summary>
 public sealed class TunnelsConfig
 {
-    /// <summary>Spike flag: enables the TunnelManager corridor/drag prototype.</summary>
-    public bool Enabled { get; set; } = false;
+    /// <summary>Enables the TunnelManager corridor/drag effect and gate economy.</summary>
+    public bool Enabled { get; set; } = true;
 
-    /// <summary>Tunnel speed/drag factor (x5 / x10 / x20 presets), separate from the boost cap x10.</summary>
+    /// <summary>Tunnel speed/drag factor (x5 / x10 / x20 presets), separate from the boost cap x7 (owner decision 01.01.2027, B+C).</summary>
     public double SpeedMultiplier { get; set; } = 10.0;
 
     /// <summary>Corridor capsule radius around the A-B axis in meters.</summary>
@@ -34,6 +34,15 @@ public sealed class TunnelsConfig
 
     /// <summary>Telemetry line interval inside an active corridor (seconds, sim time).</summary>
     public float TelemetryIntervalSeconds { get; set; } = 1.0f;
+
+    /// <summary>Hourly supplies upkeep paid by each tunnel (half from each gate station); 0 = free gates.</summary>
+    public float GateUpkeepSuppliesPerHour { get; set; } = 2.0f;
+
+    /// <summary>Cooldown before a deactivated tunnel pair may reactivate after gates are restored.</summary>
+    public float ActivationCooldownSeconds { get; set; } = 30.0f;
+
+    /// <summary>Maximum simultaneously active tunnel pairs (0 disables activation, max 4).</summary>
+    public int MaxActiveTunnels { get; set; } = 3;
 
     public List<string> Validate()
     {
@@ -50,6 +59,18 @@ public sealed class TunnelsConfig
         {
             errors.Add("Tunnels.TelemetryIntervalSeconds must be in (0, 3600]");
         }
+        if (!float.IsFinite(GateUpkeepSuppliesPerHour) || GateUpkeepSuppliesPerHour < 0f || GateUpkeepSuppliesPerHour > 1000f)
+        {
+            errors.Add("Tunnels.GateUpkeepSuppliesPerHour must be in [0, 1000]");
+        }
+        if (!float.IsFinite(ActivationCooldownSeconds) || ActivationCooldownSeconds < 0f || ActivationCooldownSeconds > 3600f)
+        {
+            errors.Add("Tunnels.ActivationCooldownSeconds must be in [0, 3600]");
+        }
+        if (MaxActiveTunnels < 0 || MaxActiveTunnels > 4)
+        {
+            errors.Add("Tunnels.MaxActiveTunnels must be in [0, 4]");
+        }
         return errors;
     }
 }
@@ -64,8 +85,10 @@ public sealed class BoostTuning
 {
     public double ChargeSeconds { get; set; } = 10.0;
     public double BaseMultiplier { get; set; } = 5.0;
-    public double BonusPerSuperEngine { get; set; } = 1.0;
-    public double MaxMultiplier { get; set; } = 10.0;
+    // 8.6a owner decision B+C (01.01.2027): boost cap x10 -> x7; 5 super engines on a small ship
+    // still reach the cap: 5 + 5 * 0.4 = 7.
+    public double BonusPerSuperEngine { get; set; } = 0.4;
+    public double MaxMultiplier { get; set; } = 7.0;
     public double SmallShipMassTonnes { get; set; } = 3000.0;
     public double HugeShipMassTonnes { get; set; } = 30000.0;
     public double HugeShipSizeScale { get; set; } = 0.5;
@@ -156,7 +179,7 @@ public static class GlobalWarHotkeySyntax
 
 public static class GlobalWarConfigIO
 {
-    public const int CurrentConfigVersion = 3;
+    public const int CurrentConfigVersion = 5;
 
     private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
     {
@@ -217,12 +240,31 @@ public static class GlobalWarConfigIO
         // Migration 0/1 -> 2 (stage 7 Q113): AI boost defaults to on only for configs older than v2
         // (the field did not exist before v2). A v2+ explicit AiBoostEnabled=false is never overwritten.
         // Migration 2 -> 3 (8.6a): Tunnels section defaults (Enabled=false); all existing values are kept.
+        // Migration 3 -> 4 (8.6a decision B+C, 01.01.2027): boost cap x10 -> x7 (BonusPerSuperEngine 1 -> 0.4,
+        // MaxMultiplier 10 -> 7). Only the old default pair is rewritten: an explicitly customized pair
+        // (custom bonus or max) is preserved, like the radar alpha rule above.
         // Negative/unknown versions are left for ValidateAll to reject.
         if (config.ConfigVersion >= 0 && config.ConfigVersion < CurrentConfigVersion)
         {
             if (config.ConfigVersion < 2 && config.Boost != null)
             {
                 config.Boost.AiBoostEnabled = true;
+            }
+            if (config.ConfigVersion < 4 && config.Boost != null
+                && Math.Abs(config.Boost.MaxMultiplier - 10.0) <= 1e-9
+                && Math.Abs(config.Boost.BonusPerSuperEngine - 1.0) <= 1e-9
+                && double.IsFinite(config.Boost.BaseMultiplier)
+                && config.Boost.BaseMultiplier <= 7.0)
+            {
+                // iceman-06 major: a custom BaseMultiplier > 7 must not be bricked by lowering the
+                // cap below it; such custom configs keep their old values and fail-closed validation.
+                config.Boost.MaxMultiplier = 7.0;
+                config.Boost.BonusPerSuperEngine = 0.4;
+            }
+            if (config.ConfigVersion < 5 && config.Tunnels != null && !config.Tunnels.Enabled)
+            {
+                // 8.6b: the 8.6a spike default was Enabled=false; production tunnels are on by default.
+                config.Tunnels.Enabled = true;
             }
             config.ConfigVersion = CurrentConfigVersion;
             migrated = true;

@@ -54,6 +54,8 @@ public class StrategyEventTextTests
     [InlineData(StrategyEventKind.ConvoyRaided, "ConvoyRaided")]
     [InlineData(StrategyEventKind.ShipLost, "ShipLost")]
     [InlineData(StrategyEventKind.StationResupplied, "StationResupplied")]
+    [InlineData(StrategyEventKind.TunnelActivated, "TunnelActivated")]
+    [InlineData(StrategyEventKind.TunnelDeactivated, "TunnelDeactivated")]
     public void Format_SingleFactionKinds_UseFactionAAndTick(StrategyEventKind kind, string expectedSuffix)
     {
         var ev = new StrategyEvent { Kind = kind, FactionA = 1, FactionB = -1, Tick = 300 };

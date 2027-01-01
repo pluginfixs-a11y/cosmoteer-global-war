@@ -1,0 +1,21 @@
+# Goldfish drift-check 8.6b (01.01.2027)
+
+Проверено: чеклист `breakdown.md:198-216`, `8.6b-tunnels/audit.md`, `8.6a-tunnels/audit.md` §9, закрытые `iceman-06`/`beam-01`, код (`TunnelRules`, `TunnelSim`, `TunnelManager`, `BoostConfig`, `BoostPatches`, `StrategyRuntime`, `GlobalWarState`, `MapOrder`, `WarMapGui`), тесты (`Stage86Tests`, `GlobalWarConfigTests`, `BoostMathTests`, `MapOrderTests`), логи `gw86b_run2/run3.log`, `longrun/gw50h_033.log`, `gw_sim_50h_033.json`, `gw86_final_smoke.log`, `longrun/gw86b_smoke.log`. 0 blocker / 0 major; все числа в таблицах 8.6a §9 и 8.6b §2 совпали с логами; `iceman-06` major (защита `BaseMultiplier<=7`, `BoostConfig.cs:253-263`) и 3 major `beam-01` (try/finally `ResetStates`, `ClearShip`, `_mpBlocked` в `Configure/Reset`) отражены в коде.
+
+## Находки
+
+- [minor] `specs/020-stage8/breakdown.md:209`, `src/CosmoteerGlobalWar/Gui/WarMapGui.cs:953,985` — чеклист обещает игроку «MapOrder на дальний конец + waypoint», но игроку выдаётся одна `MoveCommand` на дальний_END от `HomeSpawn` (`MapOrder.cs:46-55`, всегда A→B); waypoint-логика (`TryTunnelWaypoint`) только в `StrategyRuntime`, корабль со стороны B полетит назад через коридор. Фикс: выбирать направление по позиции корабля / звать `FindRoute`/`TryNextWaypoint` в `WarMapGui`, либо уточнить чеклист.
+- [minor] `specs/020-stage8/8.6a-tunnels/audit.md:123`, `specs/020-stage8/8.6b-tunnels/audit.md:13` — формула «целевой множитель = clamp(scale,1,20)*clamp(superFactor,1,3)» опускает `max(boostTarget, ...)`: код `TunnelRules.cs:146` при бусте x7 в туннеле x5 даёт x7, а не x5; аудит завышает эффект туннеля при активном бусте. Фикс: привести формулу к `docs/Tech_Tunnels.md:35`.
+- [minor] `specs/020-stage8/8.6b-tunnels/audit.md:42`, `docs/Tech_Perf.md:180` — «кадровый путь не менялся» неверно при production `Tunnels.Enabled=true` (`BoostConfig.cs:26`): `TunnelManager.Tick` перебирает все `sim.Ships` и пары каждый фикс-тик, `AlignTick` и `CommandDecelDistancePrefix` работают во всех G2-сценах; G2-перемер не сделан. Фикс: честно сформулировать «объектов/эффектов не добавлено, но добавлен per-tick перебор; sustained перемер не проводился».
+- [minor] `tests/GlobalWar.Tests/Stage86Tests.cs:407` — тест `TunnelSim_DestructionCaptureAndLimitDeactivateTunnel` не разрушает врата (проверяет захват/лимит); разрушение покрыто только `IsTunnelActive_InvalidOwnershipOrState_False`, а чеклист `breakdown.md:211` требует разрушения в `TunnelSim`. Фикс: добавить `Health=0`/`DestroyedAtTick` + `TunnelSim.Tick` + проверку `reason=gate`.
+- [minor] `specs/020-stage8/8.6b-tunnels/audit.md:43` — утверждение «reviewer и drift-check отчёты в 8.6b-tunnels/reports/»: каталога `reports/` и отчёта `reviewer` на момент проверки нет. Фикс: сослаться на реально созданные файлы после генерации.
+- [minor] `docs/Tech_Base.md:82`, `docs/Tech_Mode.md:95` — не закрыты minor-пункты `iceman-06`: потолок x10 в разделе «Не проверено» и `max=10` без пометки «исторический замер». Фикс: пометить историческими / привести к x7.
+- [nit] `specs/020-stage8/8.6b-tunnels/audit.md:31` — «`Stage86Tests` +3 `[Fact]`»: дифф добавил 4 (`SuperEngineSpeedFactor_FoldsThrustIntoEffectiveTunnelLoss` от B+C; итого 16), 736+4=740 сходится. Фикс: «+4».
+- [nit] `src/CosmoteerGlobalWar/TunnelManager.cs:16-19` — шапка всё ещё «8.6a spike prototype ... Disabled by default» при `Enabled=true` и 8.6b-функциях. Фикс: обновить комментарий.
+
+## Проверки и пробелы
+
+- Статически сверен счётчик тестов: 604 `[Fact]` + 136 `[InlineData]` = 740 (совпадает с «740/740»); `dotnet test`/`build.ps1` **не запускались** (пишут в рабочее дерево), прохождение тестов не проверено.
+- `PATCHES applied=31 failed=0`, `TUNNEL config enabled=True ... upkeep=2 cooldown=30 maxActive=3`, `STATE migrated v5->v6`, `STRAT adopt tagged=83 stale=0`, dev-строк 0 в DLL подтверждены `gw86_final_smoke.log`/`longrun/gw86b_smoke.log`.
+- 50 ч подтверждены: `DETERMINISM ok e5f326ad85d2080a`, `invariants=0`, `events=4130` (+8 к 4122), `minA=33/minB=33`, `robbed=7`, `cargoLost=3350.275`, `companyEventsArrived=419`, `tripsSuper=306`, `capitulationTick=50185 winner=0`, `per1000AvgMs=0.4728/P99=1.1012`.
+- Не проверено (зафиксировано честно в аудитах): MP 2 ПК, CCD-столкновение на 1300-3000 м/с, отдельный `.test-run` NPC-маршрута.

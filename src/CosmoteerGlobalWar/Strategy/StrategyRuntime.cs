@@ -12,6 +12,7 @@ using GlobalWar.Core.Company;
 using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Strategy;
+using GlobalWar.Core.Tunnels;
 using GlobalWar.Core.World;
 using Halfling.Geometry;
 
@@ -1576,6 +1577,14 @@ internal sealed class StrategyRuntime
                     // disposed target: keep strategic destination
                 }
             }
+            // 8.6b: NPC units route through an active tunnel gate pair when it saves travel time.
+            WorldVector2 commandTarget = moveTarget;
+            bool tunnelWaypoint = false;
+            if (!wantAttack && TryTunnelWaypoint(game, strategy, ship, moveTarget, out WorldVector2 routeWaypoint))
+            {
+                commandTarget = routeWaypoint;
+                tunnelWaypoint = true;
+            }
             var current = ship.Commands != null ? ship.Commands.CurConfirmedCommand : null;
             bool currentMatches;
             if (wantAttack)
@@ -1589,12 +1598,14 @@ internal sealed class StrategyRuntime
                 if (currentMatches && move != null)
                 {
                     // 7.5.1 + 7.7-prep (03-B1): the cache key for a live target omits the destination,
-                    // so compare MoveCommand.Location against the current formation point for both the
-                    // live-target fallback and plain Move; a changed destination always reissues.
+                    // so compare MoveCommand.Location against the current expected point (tunnel
+                    // waypoint or formation point); a changed destination always reissues.
                     currentMatches = false;
                     try
                     {
-                        Vector2 expected = StrategyAdapter.FormationPosition(moveTarget, i, maxR);
+                        Vector2 expected = tunnelWaypoint
+                            ? new Vector2(commandTarget.X, commandTarget.Y)
+                            : StrategyAdapter.FormationPosition(moveTarget, i, maxR);
                         if (move.Location.HasValue)
                         {
                             Vector2 loc = move.Location.Value;
@@ -1625,13 +1636,13 @@ internal sealed class StrategyRuntime
                         }
                         else
                         {
-                            IssueMoveCommand(ship, moveTarget, i, maxR);
+                            IssueMoveCommand(ship, commandTarget, tunnelWaypoint, i, maxR);
                             issuedMove++;
                         }
                     }
                     else
                     {
-                        IssueMoveCommand(ship, moveTarget, i, maxR);
+                        IssueMoveCommand(ship, commandTarget, tunnelWaypoint, i, maxR);
                         issuedMove++;
                     }
                 }
@@ -1740,10 +1751,74 @@ internal sealed class StrategyRuntime
 
     private static void IssueMoveCommand(Ship ship, WorldVector2 target, int index, float maxR)
     {
-        Vector2 fp = StrategyAdapter.FormationPosition(target, index, maxR);
+        IssueMoveCommand(ship, target, rawPoint: false, index, maxR);
+    }
+
+    private static void IssueMoveCommand(Ship ship, WorldVector2 target, bool rawPoint, int index, float maxR)
+    {
+        Vector2 fp = rawPoint ? new Vector2(target.X, target.Y) : StrategyAdapter.FormationPosition(target, index, maxR);
         CommandID cmdId = ship.Commands.AllocGlobalCommandID();
         var move = new MoveCommand(ship, cmdId, new Vector2(fp.X, fp.Y), null, CollisionAvoidanceFlags.None, isTentative: false);
         ship.Commands.EnqueueCommand(move, append: false, confirmed: true);
+    }
+
+    /// <summary>
+    /// 8.6b: next tunnel waypoint for a materialized ship, or false when the direct route is best.
+    /// Inside an active corridor it aims far beyond the exit; outside it aims at the entry mouth.
+    /// </summary>
+    private static bool TryTunnelWaypoint(GameRoot game, StrategyState strategy, Ship ship, WorldVector2 finalTarget, out WorldVector2 waypoint)
+    {
+        waypoint = default;
+        try
+        {
+            if (!TunnelManager.Enabled || game.Mode is not GlobalWarGameModeManager gm)
+            {
+                return false;
+            }
+            WorldModel? world = gm.State?.World;
+            if (world?.TunnelCandidates == null)
+            {
+                return false;
+            }
+            var body = ship.Physics?.Body;
+            if (body == null)
+            {
+                return false;
+            }
+            var wc = body.WorldCenter;
+            var pos = new WorldVector2(wc.X, wc.Y);
+            float radius = TunnelManager.CorridorRadiusMeters;
+            if (TunnelManager.TryGetTunnelState(ship, out int tunnelId, out int dirSign))
+            {
+                for (int i = 0; i < world.TunnelCandidates.Count; i++)
+                {
+                    TunnelPair? pair = world.TunnelCandidates[i];
+                    if (pair == null || pair.Id != tunnelId)
+                    {
+                        continue;
+                    }
+                    var insideRoute = new TunnelRules.TunnelRoute
+                    {
+                        TunnelId = pair.Id,
+                        FromA = dirSign >= 0,
+                        Entry = dirSign >= 0 ? pair.A : pair.B,
+                        Exit = dirSign >= 0 ? pair.B : pair.A
+                    };
+                    return TunnelRules.TryNextWaypoint(world, insideRoute, pos, radius, insideCorridor: true, out waypoint);
+                }
+                return false;
+            }
+            TunnelRules.TunnelRoute? route = TunnelRules.FindRoute(world, strategy, pos, finalTarget, TunnelManager.SpeedMultiplier);
+            if (route == null)
+            {
+                return false;
+            }
+            return TunnelRules.TryNextWaypoint(world, route, pos, radius, insideCorridor: false, out waypoint);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool CanAttackTarget(Ship ship, Ship target)

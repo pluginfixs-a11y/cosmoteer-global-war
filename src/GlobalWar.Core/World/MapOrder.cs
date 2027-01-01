@@ -11,9 +11,10 @@ public static class MapOrder
 {
     /// <summary>
     /// Resolves the world-space destination for a map hit: Point/Body/Field use the object position,
-    /// Tunnel uses the midpoint of its two ends, None/Sector use the free world point under the
-    /// cursor. Returns false when the object is missing, coordinates are non-finite, or the target
-    /// lies outside the world radius.
+    /// Tunnel uses the far gate (direction from the player HomeSpawn towards the opposite end) so a
+    /// map order flies through the corridor, None/Sector use the free world point under the cursor.
+    /// Returns false when the object is missing, coordinates are non-finite, or the target lies
+    /// outside the world radius.
     /// </summary>
     public static bool TryResolveTarget(WorldModel world, MapHit hit, WorldVector2 freePoint, out WorldVector2 target)
     {
@@ -46,7 +47,11 @@ public static class MapOrder
             {
                 TunnelPair? tunnel = FindTunnel(world, hit.Id);
                 if (tunnel == null) return false;
-                target = new WorldVector2((tunnel.A.X + tunnel.B.X) * 0.5f, (tunnel.A.Y + tunnel.B.Y) * 0.5f);
+                // 8.6b: directed tunnel target - the far gate from the player home side.
+                WorldVector2 home = world.HomeSpawn;
+                float dHomeA = home.DistanceTo(tunnel.A);
+                float dHomeB = home.DistanceTo(tunnel.B);
+                target = dHomeA <= dHomeB ? tunnel.B : tunnel.A;
                 break;
             }
             default:

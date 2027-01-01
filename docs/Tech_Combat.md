@@ -148,6 +148,8 @@
 - Снимок/экипаж: `CreateShip` после decode и установки `spawnPos` чистит legacy confirmed `AttackCommand` (Move идёт в `spawnPos`); станция в `TryGetLiveShipForUnit` проверяет `ExistsInSim`/junk; `CollectPendingKeys` заменён на scratch `_runPassPendingScratch`.
 ## 7.8 (итерация 026, 31.12.2026): MVP 10v10, сверх-разгон x5-x10 в бою, негативные сценарии
 
+> С 01.01.2027 (8.6a/B+C, конфиг v5) дефолтный потолок буста снижен x10 -> x7 (`BonusPerSuperEngine=0.4`, `MaxMultiplier=7`); числа x10 ниже - исторический замер 7.8. См. `docs/Tech_Tunnels.md`, `specs/020-stage8/8.6a-tunnels/audit.md` §9.
+
 Проверено в `.test-run` (канонический Observer-сейв, `AutoSave=false`, профиль `.test-run`, сид состава `123456789`; временный сценарный хук `gw-scene.json` удалён после приёмки 7.8, в финальной DLL его строк нет). Логи: `D:\Temp\gw78_{mvp10v10,mvpboost,mvpai,mvpzone,qsl}.log`, скриншоты `D:\Temp\gw78_{mvp10v10,mvpboost,mvpai,mvpzone}.png`, итог - `specs/019-stage7/7.8-mvp/audit.md`.
 
 ### MVP 10v10 (`mvp10v10`, 2 повтора одного сида)

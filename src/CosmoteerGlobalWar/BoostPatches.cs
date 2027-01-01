@@ -6,11 +6,13 @@ using Cosmoteer.Modes;
 using Cosmoteer.Modes.Career;
 using Cosmoteer.Modes.Creative;
 using Cosmoteer.Ships;
+using Cosmoteer.Ships.Commands;
 using Cosmoteer.Ships.Parts;
 using Cosmoteer.Ships.Parts.Defenses;
 using Cosmoteer.Ships.Parts.Thrusters;
 using Cosmoteer.Ships.Parts.Weapons;
 using Cosmoteer.Simulation;
+using Halfling.Geometry;
 using Halfling.Network;
 using HarmonyLib;
 
@@ -20,6 +22,9 @@ internal static class BoostPatches
 {
     private static int _tickErrors;
     private static int _tunnelTickErrors;
+    // Reviewer 8.6b: true only while Command.GetDesiredLinearSRA is on the stack; the angular axis
+    // (GetDesiredRotationalSRA) also calls CalculateDecelerationDistance and must not be zeroed.
+    [ThreadStatic] private static bool _linearSraCall;
 
     public static void Patch(Harmony harmony, PatchReport report)
     {
@@ -31,6 +36,15 @@ internal static class BoostPatches
         PatchOne(harmony, report, "boost.Thruster.MinActivation", AccessTools.PropertyGetter(typeof(Thruster), "MinActivation"), null, nameof(ThrusterMinActivationPostfix), 500);
         PatchOne(harmony, report, "boost.Thruster.MaxActivation", AccessTools.PropertyGetter(typeof(Thruster), "MaxActivation"), null, nameof(ThrusterMaxActivationPostfix), 500);
         PatchOne(harmony, report, "boost.Thruster.ApplyForce", AccessTools.DeclaredMethod(typeof(Thruster), "ApplyForce", new[] { typeof(Halfling.Geometry.Vector2).MakeByRefType() }), nameof(ThrusterApplyForcePrefix), null, 500);
+        // 8.6b: inside an active tunnel the autopilot computes its braking distance with the tunnel
+        // drag solver and slows down far before the target (15 km -> ~476-494 m/s cap). Suppress that
+        // braking term only while inside a corridor and the MoveCommand target is still far (> 5 km).
+        PatchOne(harmony, report, "boost.Command.DecelDistance", AccessTools.DeclaredMethod(typeof(Command), "CalculateDecelerationDistance", new[]
+        {
+            typeof(float), typeof(float), typeof(float), typeof(float), typeof(float),
+            typeof(Halfling.Physics2D.Dynamics.Drag.IScalarDragSolver), typeof(float), typeof(float)
+        }), nameof(CommandDecelDistancePrefix), null, 500);
+        PatchOne(harmony, report, "boost.Command.LinearSRA", AccessTools.DeclaredMethod(typeof(Command), "GetDesiredLinearSRA"), nameof(CommandLinearSRAPrefix), nameof(CommandLinearSRAPostfix), 500);
         PatchOne(harmony, report, "boost.Weapon.HasPermissionToFire", AccessTools.DeclaredMethod(typeof(Weapon), "HasPermissionToFire"), null, nameof(WeaponPermissionPostfix), 500);
         PatchOne(harmony, report, "boost.ArcShield.ValidateShieldHit", AccessTools.DeclaredMethod(typeof(ArcShield), "ValidateShieldHit"), nameof(ShieldValidatePrefix), null, 500);
         PatchOne(harmony, report, "boost.Part.OnHealthChanged", AccessTools.DeclaredMethod(typeof(Part), "OnHealthChanged"), nameof(PartHealthChangedPrefix), null, 500);
@@ -62,6 +76,7 @@ internal static class BoostPatches
     {
         // 8.6a spike: tunnel corridor state is computed BEFORE BoostManager.Tick so auto-cancel and
         // flight assist see this tick's corridor (enter/exit boundaries); no new Harmony targets.
+        _linearSraCall = false;
         try
         {
             TunnelManager.Tick(__instance);
@@ -77,6 +92,8 @@ internal static class BoostPatches
         try
         {
             BoostManager.Tick(__instance);
+            // 8.6b: after boost flight assist, keep ships inside an active corridor aligned with its axis.
+            TunnelManager.AlignTick(__instance);
         }
         catch (Exception ex)
         {
@@ -85,6 +102,64 @@ internal static class BoostPatches
             {
                 ModEntry.Log("BOOST tick error #" + _tickErrors + ": " + ex);
             }
+        }
+        finally
+        {
+            _linearSraCall = false;
+        }
+    }
+
+    private static void CommandLinearSRAPrefix()
+    {
+        _linearSraCall = true;
+    }
+
+    private static void CommandLinearSRAPostfix()
+    {
+        _linearSraCall = false;
+    }
+
+    private static bool CommandDecelDistancePrefix(Command __instance, ref float __result)
+    {
+        try
+        {
+            if (!_linearSraCall)
+            {
+                // Angular call from GetDesiredRotationalSRA: keep vanilla braking distance.
+                return true;
+            }
+            if (!TunnelManager.Enabled || __instance == null || !__instance.HasShip)
+            {
+                return true;
+            }
+            Ship ship = __instance.Ship;
+            if (ship == null || ship.IsDisposed || !TunnelManager.TryGetTunnelDrag(ship, out _))
+            {
+                return true;
+            }
+            if (__instance is not MoveCommand move || !move.Location.HasValue)
+            {
+                return true;
+            }
+            var body = ship.Physics?.Body;
+            if (body == null)
+            {
+                return true;
+            }
+            Vector2 loc = move.Location.Value;
+            var pos = body.WorldCenter;
+            double dx = (double)loc.X - pos.X;
+            double dy = (double)loc.Y - pos.Y;
+            if (dx * dx + dy * dy <= 5000.0 * 5000.0)
+            {
+                return true;
+            }
+            __result = 0f;
+            return false;
+        }
+        catch
+        {
+            return true;
         }
     }
 
@@ -125,6 +200,10 @@ internal static class BoostPatches
         {
             return false;
         }
+        // Super engines are activated only by the boost phases (Charging/Active). Inside a tunnel
+        // their thrust potential is folded into the tunnel drag factor in TunnelRules instead of
+        // physically activating them: they are power-hungry and would drain the battery in ~1 s with
+        // shields on (measured 01.01.2027: 610 -> 322 m/s on the probe).
         return !BoostManager.TryGetState(ship, out ShipBoostState state) || !state.Timers.SuperEnginesActive;
     }
 

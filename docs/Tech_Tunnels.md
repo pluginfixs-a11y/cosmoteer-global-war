@@ -1,82 +1,75 @@
-# Tech_Tunnels: туннели (8.6a spike go/no-go, итерация 032)
+# Tech_Tunnels: туннели (8.6a spike, решение B+C 01.01.2027 и 8.6b реализация)
 
-Дата: 01.01.2027. База: коммит `2e4f66d` (8.5). Код спайка: `src/GlobalWar.Core/Tunnels/TunnelRules.cs`, `src/CosmoteerGlobalWar/TunnelManager.cs`, конфиг `Tunnels` v3 в `BoostConfig.cs`, интеграция в `BoostManager.cs`/`BoostPatches.cs`/`ModEntry.cs`/`GlobalWarModeManager.cs`; тесты `Stage86Tests`. Флаг `GlobalWarConfig.Tunnels.Enabled=false` по умолчанию: при выключенном флаге поведение игры совпадает с 8.5. Отчёт и вердикт: `specs/020-stage8/8.6a-tunnels/audit.md`.
+Дата: 01.01.2027. Код: `src/GlobalWar.Core/Tunnels/TunnelRules.cs`, `TunnelSim.cs`, `src/CosmoteerGlobalWar/TunnelManager.cs`, `Strategy/StrategyRuntime.cs` (маршрут и waypoint), `BoostManager.cs`, `BoostPatches.cs`, `BoostConfig.cs` (конфиг v5), `GlobalWarState.cs` (валидация/нормализация), `StrategySim.cs`/`StrategyRecords.cs`/`StrategyInitializer.cs`/`StrategyTuning.cs` (Core-модель). Отчёты: `specs/020-stage8/8.6a-tunnels/audit.md` (§9 - решение владельца B+C и вердикт GO), `specs/020-stage8/8.6b-tunnels/audit.md`.
 
 ## 1. Запрос владельца (Q22/Q123)
 
 - Q22: «туннели быстрого перемещения, строятся 2 дорогие постройки и между ними корабли ускоряются в десятки раз. туннели дорогие и имеют стратегическое значение».
-- Q123: гипердвигатель (`FtlDriveRules`/`FtlManager`/`Ftl*Command`) не перерабатывается; gate/local-jump остаётся как есть.
-- Разбивка 8.6a (`specs/020-stage8/breakdown.md:176-194`): spike go/no-go - зона между двумя постройками, патч скорости/drag для всех кораблей (NPC и игрок), направление, вход/выход, владение/разрушение, pathfinding/collision, MP-синхронизация; метрика - время пересечения; масштаб x5/x10/x20 отдельным капом, не связан с x10 разгона.
+- Q123: гипердвигатель (`FtlDriveRules`/`FtlManager`/`Ftl*Command`) не перерабатывается.
+- Решение владельца 01.01.2027 (через смотрителя) по 8.6a: вариант **B+C**: boost x10 снизить до x7; поднять кап/масштаб туннеля и/или разрешить суммирование с супер-двигателями; перемерить на каноническом сейве; при «tunnel x10 не хуже boost x7» - go и 8.6b.
 
-## 2. Факты ванили (0.30.5a, декомпил/данные; подробно - `requirements.md`)
+## 2. Ванильные факты (0.30.5a, декомпил/данные)
 
-- `FtlDriveRules`/`FtlManager`: только gate/local-jump (заряд `PowerStorage`, топливо, множители стоимости), непрерывного разгона/скорости в правилах нет.
-- Движение: `ShipPhysics` (`IsBullet=true`, `CCDThresholdVelocity=22.5*UniformScale`, `LinearDragSolver = Ship.Rules.LinearDrag.CreateLinearDragSolver()`, `MaxAbsAngularVelocity=25`); `base_ship.rules`: `LinearDrag { Type=Exponential, Coefficient=7.111111e-5, Exponent=3, MinDampingCoefficient=40% }`, `MaxAbsLinearVelocity=Infinity` (мод `Limits` оставляет Infinity при `ForceUnlimitedLinearVelocity=true`).
-- Ванильный drag (`ExponentialLinearDragSolver` + `BaseExponentialDragSolver.CalculateDamping`): доля сохраняемой скорости за шаг `kept = min(1/sqrt(1 + 2*a*v^2*dt), 1 - MinDampingCoefficient*dt)` (`a=7.111e-5`, dt=1/30): ниже ~75 м/с потери заморожены на 40%/с, выше - экспоненциальный спад `dv/dt=-a*v^3`. Поэтому терминальная скорость под сниженным drag-фактором растёт нелинейно (замер: `boost_probe` x5 -> 323 м/с, x10 -> 874 м/с, x20 -> 1574 м/с, а не 5/10/20-кратный рост).
-- Автопилот `MoveCommand` (`Command.GetDesiredLinearSRA`): вычитает `CalculateDecelerationDistance(...)` (с текущим drag-солвером и реверс-тягой); при цели на расстоянии `R` скорость ограничена ~`sqrt(2*a_decel*R)` - замер: цель в 15 км впереди давала потолок 474-494 м/с для туннеля x10/x20 и буста, цель в 80 км за B - 874/1574/1940 м/с. Для waypoint-коридора 8.6b точки надо ставить далеко (десятки км) либо добавлять assist.
-- Порядок шага физики (`Island.cs:307-345`): тяга в `_force` -> `ILinearDragSolver.SolveDrag(...)` -> интегрирование -> кламп перемещения `Settings.MaxTranslation=200` ед/шаг (`30 Гц` => верхняя граница 6000 ед/с; это не 600 м/с: `LIMIT SPEED>600` - только лог мода).
-- CCD: включается при `IsBullet` и относительной скорости >= `22.5 * UniformScale`; шаг 60-200 м на ×20 делает тонкие тела (астероиды, части кораблей) фактором риска.
-- Пересоздание тела (`ScenePhysicsWrapper.OnComponentActivated:623-637`) создаёт новое тело и восстанавливает только `BasisVelocity` - обёртку drag-солвера надо перевязывать (исправлено в `BoostManager.Tick`).
-- Скорость времени: `SimRoot.ClockScale` (`MPValue<float>`), `GameSpeeds` до 8; в `.test-run` установлено `ClockScale = 8`, фактический темп ~×3.7 из-за кадрового лимита при 8 шагах/кадр.
-- Автопилот: `MoveCommand.Location` + ванильный `CommandManager`/thruster solver; `SimNebulasManager.FindShortestPath`/`IsPassable` туннелей не знает (стена патчится `Limits`); автопилот тормозит у цели по `BrakeDistance`/`TargetReachedDistance`.
+- `ShipPhysics`: `IsBullet=true`, `CCDThresholdVelocity=22.5*UniformScale`, `base_ship.rules`: `LinearDrag { Exponential, Coefficient=7.111111e-5, Exponent=3, MinDampingCoefficient=40% }`; `MaxAbsLinearVelocity=Infinity` (мод `Limits`), жёсткий предел перемещения `Settings.MaxTranslation=200` ед/шаг (30 Гц = 6000 ед/с).
+- `ExponentialLinearDragSolver`: доля сохранения скорости за шаг `kept = min(1/sqrt(1 + 2*a*v^2*dt), 1 - MinDamping*dt)`; `BoostDragSolver` масштабирует потерю (delta) на drag-фактор. Из-за floor/нелинейности терминальная скорость под множителем не строго пропорциональна множителю (замеры ниже).
+- Автопилот `MoveCommand`: `Command.GetDesiredLinearSRA` вычитает `CalculateDecelerationDistance`; при низком drag тормозной путь огромен и автопилот режет скорость задолго до цели (замер 15 км -> 476-494 м/с; фикс 8.6b: `boost.Command.DecelDistance`, только внутри активного коридора и при цели > 5 км, только для линейного вызова).
+- CCD включается при относительной скорости >= `22.5*UniformScale`; при 1300-3000 м/с шаг 44-100 м/тик и тонкие тела - фактор риска (столкновение с препятствием в `.test-run` не проверялось).
+- `Command.CalculateDecelerationDistance` (private, 8 аргументов, `IScalarDragSolver`) вызывается и из `GetDesiredRotationalSRA` (угловая ось); патч 8.6b (`boost.Command.DecelDistance`, приоритет 500) подавляет только линейный вызов через флаг `boost.Command.LinearSRA` (`Command.GetDesiredLinearSRA`, prefix/postfix).
 
-## 3. Прототип
+## 3. Конфиг v5 (`GlobalWarConfig.Tunnels`)
 
-### 3.1 Core `TunnelRules` (game-free)
+- `Enabled=true` (8.6b production; в 8.6a spike было false, миграция v4 -> v5 включает), `SpeedMultiplier=10` (`[1, 20]`, пресеты x5/x10/x20), `CorridorRadiusMeters=2000` (`[100, 50000]`), `TelemetryIntervalSeconds=1.0` (`(0, 3600]`), `GateUpkeepSuppliesPerHour=2.0` (`[0, 1000]`; половина с каждых ворот раз в час), `ActivationCooldownSeconds=30` (`[0, 3600]`; тиков = секунды*30), `MaxActiveTunnels=3` (`[0, 4]`; 0 = выкл).
+- `BoostTuning`: `BaseMultiplier=5`, `BonusPerSuperEngine=0.4`, `MaxMultiplier=7` (5 super_engine на малом корабле = x7). Миграция v<4: старые дефолты `(10, 1.0)` -> `(7, 0.4)` только при `BaseMultiplier <= 7` (кастомный Base > 7 не ломается); явные кастомные значения сохраняются. Миграция v<5: `Tunnels.Enabled` false -> true (явный `false` в v5 сохраняется). `CurrentConfigVersion=5`.
+- `ModEntry`/`ApplyLiveConfig` прокидывают `TunnelManager.Configure(config)`; `GlobalWarModeManager.Update` перед `_strategy.Update` зовёт `TunnelManager.ApplyToStrategy(State?.Strategy)` -> `TunnelSim.ApplyConfig` пишет upkeep/cooldown/limit в `StrategyTuning` (при `Enabled=false` maxActive=0).
 
-- `Contains(pos, radius, a, b)` - капсула вокруг отрезка A-B: проекция `along` в `[0, L]` и `distSq <= radius^2`; радиус `[100, 50000]` м; NaN/нулевая длина -> false.
-- `IsTunnelActive(state, world, tunnel)` - обе станции-конца (`StrategicPointId == AId/BId`) существуют, живы (`DestroyedAtTick == 0 && Health > 0`), принадлежат одной фракции, не нейтрал (`-1`) и не пираты (`2`); `state == null`/дубли/нет конца -> false (fail-closed). Разрушение или захват одного конца -> туннель неактивен.
-- `EffectiveDragLoss(boostTarget, tunnelScale, inActiveTunnel)`: вне туннеля `1/boostTarget^3` (как буст: Idle 1, Charging 0.5 -> drag x8, Active M); внутри туннеля `1/max(boostTarget, clamp(tunnelScale, 1, 20))^3` - кап отдельный, не произведение (×10 буст в ×20 туннеле -> ×20, не ×200).
-- `DirectionSign(velocity, a, b)` (+1 A>B, -1 B>A, 0) и `SuppressAutoCancel(enabled, inActiveTunnel)`.
+## 4. Core-модель (8.6b, схема v6 additive)
 
-### 3.2 Мод `TunnelManager`
+- `TunnelRecord` (`StrategyRecords.cs`): `Id`, `Active`, `OwnerFactionId` (-1 неактивен), `LastUpkeepTick`, `InactiveSinceTick`, `UpkeepPaidCount`; `StrategyState.Tunnels` (`[JsonIgnore(WhenWritingDefault)]`, null у старых сейвов до `NormalizeStage8` или backfill в `GlobalWarState.Deserialize` для v6-сейва без списка).
+- `StrategyTuning` (+3 поля, v6 additive): `TunnelUpkeepSuppliesPerHour=2`, `TunnelActivationCooldownTicks=900`, `TunnelMaxActiveTunnels=3`; `GlobalWarState.ValidateTuning` и `NormalizeStage8` проверяют/чинят значения, `ValidateStrategy` проверяет список `Tunnels` (id из `world.TunnelCandidates`, сортировка, уникальность, владелец, неотрицательные тики), `CloneForSave` копирует.
+- `TunnelSim.Tick(state, world, tuning, tick)` вызывается в `StrategySim.Tick` после `TickStations`: активен только при живых вратах одной не-нейтральной/не-пиратской фракции, в пределах `MaxActiveTunnels`, после `ActivationCooldownTicks` с деактивации. Активный туннель раз в час (`TicksPerHour=108000`) списывает `UpkeepSuppliesPerHour/2` supplies с каждых ворот; неоплата/разрушение/захват/смена владельца/лимит деактивируют с событием `TunnelDeactivated` (reason=unpaid|gate|owner|limit) и стартом кулдауна; активация - событие `TunnelActivated`. `StrategyEventKind.TunnelActivated=18`, `TunnelDeactivated=19`, строки `EventTunnelActivated`/`EventTunnelDeactivated` в ru/en.
+- `TunnelSim.InitializeFromStations` (инициализатор новой кампании и `NormalizeStage8`) выставляет начальные `Active` по текущим станциям без событий; `TunnelRules.IsTunnelActive` при наличии `state.Tunnels` требует `record.Active` (у легаси-фикстур без списка - прежняя проверка по станциям).
+- Владение/разрушение/ремонт: станции-врата живут обычным циклом станций (`DestroyedAtTick`, `StationRebuildTicks=3 ч`, захват); при разрушении/захвате туннель гаснет, после восстановления/захвата обоих концов и кулдауна включается снова.
 
-- `Tick(SimRoot)` вызывается из `BoostPatches.SimTickPostfix` (единственный существующий postfix `SimRoot.FixedUpdate`, priority 600; новых Harmony-целей нет, `PATCHES applied=30 failed=0`) ДО `BoostManager.Tick`: авто-отмена и flight assist видят коридор текущего тика.
-- Гейты: `Tunnels.Enabled=false` -> ранний выход (нулевая стоимость); MP (`NetManager.IsMultiplayer`) -> принудительно выключено (fail-closed: локальный `globalwar.json` не синхронизирован); режим не `GlobalWarGameModeManager` / нет `State.World`/`State.Strategy` -> зоны неактивны (fail-closed).
-- Источник мира/стратегии: `sim.Game?.Mode as GlobalWarGameModeManager` -> `State.World.TunnelCandidates` (2-4, обычно 3) и `State.Strategy.Stations`; читается каждый тик, без статических ссылок.
-- Каждый тик: активные пары -> для каждого корабля `sim.Ships` (пропуск `IsDisposed`/junk/астероидов/без тела) проверка `Contains`; кэш фактора `ConditionalWeakTable<Ship, TunnelFactorCache>` (`Scale/Active`), вход/выход/телеметрия в лог `TUNNEL enter/exit/tele`; откат `LogicalTime` -> сброс состояния (`reason=rewind`); `Reset()` на `OnGameStarting`/`Dispose`.
-- `BoostManager.DragLossFactor(ship)` (O(1), без исключений): Recovery -> 0; внутри активного коридора (`TunnelManager.TryGetTunnelDrag` из кэша) -> `EffectiveDragLoss(boostTarget, scale, true)`; иначе чистый бустовый фактор. `BoostDragSolver` общий: `BindDragForTunnel` оборачивает ванильный солвер без `ShipBoostState`.
-- Авто-отмена буста (`TryAutoCancelOnArrival`): внутри активного коридора `TunnelManager.SuppressAutoCancel(ship)` -> возврат без Recovery/CancelToIdle; после выхода из коридора флаг false -> обычная логика (возврат после выхода). Recovery, начатый до/вне коридора, туннелем не переопределяется (абсолютная кривая торможения).
-- Телеметрия `BOOST/TELEMETRY`: печатает эффективный `DragLossFactor` (виден туннель).
+## 5. Движение, туннель и супер-двигатели
 
-### 3.3 Конфиг v3
+- `TunnelRules.EffectiveDragLoss(boostTarget, tunnelScale, superEngineFactor, inActiveTunnel)`: вне туннеля `1/max(0.01, boostTarget)^3`; внутри `1/max(boostTarget, clamp(scale,1,20) * clamp(superFactor,1,3))^3`; Recovery (drag 0) обрабатывает `BoostManager.DragLossFactor` до этого. `SuperEngineSpeedFactor = cbrt((normalForce + superForce)/normalForce)` по сумме `Thruster.Force` (обычные и `globalwar.super_engine`), 1 если нет супер-двигателей/обычной тяги; считается при входе в коридор и обновляется раз в 2 с в коридоре (`TunnelManager.ComputeSuperEngineFactor`, чтобы гибель/добавка двигателей не замораживала множитель), кэш `TunnelFactorCache.SuperFactor` читается в физике O(1).
+- Почему не физическая активация супер-двигателей в туннеле: с включёнными щитами батарея садится за ~1 с (замер 610 -> 322 м/с, `gw86b_run1.log`); суммирование вынесено в drag-фактор. `BoostTimers`/`Thruster` Min/MaxActivation не менялись (супер-двигатели активны только в Charging/Active буста).
+- `TunnelManager.Tick` в `BoostPatches.SimTickPostfix` до `BoostManager.Tick`; `TunnelManager.AlignTick` после `BoostManager.Tick` (без новых целей): внутри активного коридора проекция скорости на ось A-B (скорость сохраняется, боковой снос убирается; Recovery пропускается). Это лечит выход малого корабля из капсулы на x10 (замер 8.6b: haywire x10 прошёл 87.4 с, endLat 187 м, hits=0).
+- `boost.Command.DecelDistance` + `boost.Command.LinearSRA` (Harmony-патчи 31/32, приоритет 500, всего `PATCHES applied=32 failed=0`): внутри активного коридора при `MoveCommand.Location` дальше 5 км линейный `CalculateDecelerationDistance` возвращает 0 (автопилот не тормозит заранее); угловой вызов из `GetDesiredRotationalSRA` не подавляется (флаг `boost.Command.LinearSRA` ставится prefix и снимается postfix на `GetDesiredLinearSRA`, сбрасывается в конце `SimTickPostfix`); вне коридора/близкой цели поведение ванильное. Порядок патчей: Save 750 -> Limits 700 -> Boost tick/GUI/Map 600 -> MP 590/580 -> Boost systems 500 (включая DecelDistance/LinearSRA).
+- `BoostManager.DragLossFactor`: Recovery 0; в коридоре `EffectiveDragLoss(boostTarget, scale, superFactor, true)`; вне - бустовый фактор; `BindDragForTunnel`, перевязка при пересоздании тела, `SuppressAutoCancel` в коридоре, `PrepareAllForSnapshot` для Career/Creative save.
+- MP: туннели принудительно выключены (`NetManager.IsMultiplayer` -> `_mpBlocked`, кэш/состояние чистятся); конфиг `Tunnels` в MP не синхронизирован, подпись конфига/реальный кооп 2 ПК - этап 13, не проверялось. `TunnelManager.Reset()` на `OnGameStarting`/`Dispose` сбрасывает `_mpBlocked`/кэш/состояние; `ResetStates` чинит состояние каждого корабля в try/finally; `ClearShip` при пропуске корабля в `Tick`.
 
-- `GlobalWarConfig.Tunnels` (`TunnelsConfig`): `Enabled=false`, `SpeedMultiplier=10.0` (пресеты 5/10/20, `[1, 20]`), `CorridorRadiusMeters=2000` (`[100, 50000]`), `TelemetryIntervalSeconds=1.0` (`(0, 3600]`); `ConfigVersion 2 -> 3`: значения сохраняются, `Tunnels` - дефолты; `AiBoostEnabled=true` при миграции ставится только для `ConfigVersion < 2` (v2 с явным `false` сохраняется); невалидные/не-конечные значения -> ошибка валидации.
+## 6. Маршрутизация (NPC и игрок)
 
-## 4. MP-контракт (без реального 2 ПК)
+- `TunnelRules.FindRoute(world, state, from, to, speedMultiplier, minSavingMeters=1000)`: по активным парам выбирает направление A->B или B->A, минимизирующее `dist(from, entry) + len/speedMultiplier + dist(exit, to)`; маршрут только если экономит >= 1000 м; fail-closed без state/активных пар/NaN.
+- `TunnelRules.TryNextWaypoint(world, route, pos, radius, insideCorridor)`: снаружи ведёт к точке входа `entry + dir*1500 м` (внутри капсулы), внутри - к точке `exit + dir*30000 м` (далеко за выходом, чтобы автопилот не тормозил; подрезается в диск 0.9R); корабль, выбитый боком из коридора за плоскость входа, ведётся вперёд по оси (не назад к входу); после выхода (за плоскостью exit) маршрут завершён -> конечная цель. Направление в коридоре: `TunnelRules.ResolveDirectionSign(prevDir, velocity, pos, a, b)` - нулевая скорость (Recovery/удар) сохраняет прошлый знак, первый нулевой замер берёт ближние врата.
+- `StrategyRuntime.IssueMoveForPinnedUnit` (NPC флоты/конвои, материализованные): для не-атаки зовёт `TryTunnelWaypoint`; при маршруте команда `MoveCommand` идёт на waypoint без формационного разброса (все корабли в капсуле), сверка текущей команды и перевыпуск учитывают waypoint/коридор; при атаке/вне маршрута поведение прежнее. `IssueMoveCommand(..., rawPoint)` - точечная цель.
+- `MapOrder.TryResolveTarget` для `MapHitKind.Tunnel` возвращает дальний конец от `HomeSpawn` (направленный заказ через туннель); игрок летит к дальним вратам, проходя коридор (при цели-точке автопилот тормозит у цели; при дальнем заказе - DecelDistance помогает).
+- ИИ pathfinder (`SimNebulasManager.FindShortestPath`) туннелей не знает: маршрут через туннель применяется на уровне команд материализованным юнитам, абстрактные флоты/конвои в `StrategySim` туннель как ускоритель не используют.
 
-- В 8.6a в MP туннели принудительно выключены (fail-closed): `StrategyRuntime` в MP выключен (`STRAT disabled reason=multiplayer`), `StrategyState` не синхронизируется, локальный `globalwar.json` клиентов может различаться -> физика зоны разошлась бы.
-- Контракт для 8.6b: туннель - свойство детерминированного мира (`TunnelCandidates` из сида/радиуса) + состояние концов (`StrategyState.Stations`, после появления MP-стратегии этапа 13); вход/выход/направление/масштаб/эффект drag вычисляются локально из позиции/скорости корабля; новых пакетов и `MPInput` нет; игрок - ванильный `MoveCommand`, буст - существующий `MPBoostInput`; при подключении сверять подпись конфига `Tunnels` (по образцу `BoostNetRules`).
-- Реальный кооп 2 ПК - этап 13, не проверялось.
+## 7. Замеры `.test-run` (канонический сейв Observer, seed 141296857001809201, пара id=2, коридор 184 697 м, R=2000, цель 80 км за B, `ClockScale=8`)
 
-## 5. Замеры `.test-run` (канонический сейв Observer, seed 141296857001809201, 89 кораблей, 83 записи, 3 станции)
+8.6a/решение B+C (`D:\Temp\gw86b_run2.log`, dev-хук удалён из финальной сборки):
 
-Канонический сейв: активна пара id=2 (`S20137`/`S20135`, f=1, hp=1), длина коридора 184 697 м, радиус 2000 м, цель - 80 км за B (264 697 м по оси, предел 0.88R). Война в финальных замерах заморожена временным dev-хуком (удалён; в production не входит), т.к. в незамороженных прогонах врата меняли владельца/разрушались. `ClockScale=8` (фактический темп ~×3.7). Полная таблица и логи - `specs/020-stage8/8.6a-tunnels/audit.md` §4 (`D:\Temp\gw86_frozen1.log`, `D:\Temp\gw86_run5.log`).
-
-| режим | корабль | drag | crossSec, с | maxSpeed, м/с | maxStep, м/тик | hits/hpLoss | endLat, м |
+| режим | корабль | drag | crossSec, с | maxSpeed, м/с | maxStep | hits/hpLoss | endLat, м |
 |---|---|---|---|---|---|---|---|
-| normal | haywire | 1 | 1757.0 | 105.2 | 4.6 | 0/0 | 444 |
-| boost x10 | boost_probe | 0.001 | 125.833 | 1940.3 | 83.2 | 0/0 | 140 |
-| tunnel x5 | boost_probe | 0.008 | 584.9 | 323.3 | 15.1 | 0/0 | 32 |
-| tunnel x10 | boost_probe | 0.001 | 252.9 | 874.1 | 37.1 | 0/0 | 156 |
-| tunnel x20 | boost_probe | 0.000125 | 182.467 | 1573.9 | 62.0 | 0/0 | 102 |
-| tunnel x5 | haywire | 0.008 | 274.8 | 693.0 | 30.1 | 0/0 | 1098 |
-| tunnel x10 | haywire | 0.001 | 45.1 (fail lateral) | 587.3 | 22.5 | 0/0 | выход на 23.4 км |
+| tunnel x5 | boost_probe | 0.003973 | 444.167 | 433.8 | 18.8 | 0/0 | 184 |
+| tunnel x10 | boost_probe | 0.000627 | 203.933 | 1282.5 | 52.9 | 0/0 | 487 |
+| tunnel x20 | boost_probe | 0.000062 | 178.633 | 1594.8 | 65.2 | 0/0 | 84 |
+| boost x7 | boost_probe | 0.002915 | 292.333 | 1003.5 | 43.9 | 0/0 | 31 |
+| normal (8.6a) | haywire | 1 | 1757.0 | 105.2 | 4.6 | 0/0 | 444 |
 
-- Пересечение 184.7 км: 1757 -> 585 (×3.0) -> 253 (×6.9) -> 182 с (×9.6); туннель действует на NPC так же (в незамороженном прогоне 8 NPC-кораблей прошли активный туннель 3 на 446-493 м/с).
-- Boost x10 быстрее tunnel x10 (125.8 с / 1940 м/с против 252.9 с / 874 м/с): тот же drag 0.001 плюс тяга 5 `super_engine` (~×2.2); tunnel x20 (1574 м/с) на 45% медленнее boost x10 по времени. Вопрос владельцу - в `audit.md` §8.
-- Владение/разрушение: при разрушении/захвате одного конца туннель деактивируется (drag 1, скорость падает), после захвата обоих концов одной фракцией (f=1/f=1 -> f=0/f=0) снова активен.
-- Collision/CCD: `hits=0`, `hpLoss=0`, `maxStep` 37.1 м/тик на x10 и 62.0 м/тик на x20 (при 1573.9 м/с это ~52.5 м/тик номинально) - ниже `MaxTranslation=200`; столкновение с препятствием на 874-1574 м/с не проверялось.
+8.6b (после `AlignTick` и `boost.Command.DecelDistance`, `D:\Temp\gw86b_run3.log`): tunnel x10 haywire 87.433 с (max 3007.7 м/с, maxStep 113.9, endLat 187, hits=0), tunnel x10 probe 201.633 с (1313.8 м/с, maxStep 53.2, endLat 21, hits=0), tunnel x20 probe 163.1 с (2144.3 м/с, maxStep 85.8, endLat 86, hits=0).
 
-## 6. Вердикт и риски
+- B+C: tunnel x10 (203.9 с) быстрее boost x7 (292.3 с) на 30%, tunnel x20 (178.6 с) на 39%; монотонность x5 -> x10 -> x20 соблюдена; 0 NaN/исключений, hits=0, hpLoss=0, maxStep <= 65.2 < 200.
+- 8.6b выравнивание убрало боковой снос на x10 (haywire x10 ранее fail lateral на 23 км, теперь прошёл до B с endLat 187 м); подавление торможения подняло скорость малого корабля в коридоре (3007.7 против 1848.4 м/с без патча).
 
-Вердикт 8.6a: **no-go по строгому критерию плана** (`specs/020-stage8/8.6a-tunnels/audit.md` §8) - технически туннель как drag-зона движком поддерживается без блокеров (пересечение 185 км: 1757 с normal -> 585/253/182 с на x5/x10/x20), но критерий «x10 не хуже boost x10» не выполнен (253 с против 125.8 с: boost x10 добавляет тягу 5 `super_engine`). Компромисс и варианты (A: принять как есть; B: поднять масштаб/кап; C: снизить boost x10) вынесены владельцу; 8.6b не начинался до решения владельца.
+## 8. Риски, ограничения и что не проверено
 
-- Автопилот режет скорость по тормозному пути до цели (waypoint +15 км -> потолок ~476-494 м/с); в 8.6b нужны далёкие waypoint-точки или assist.
-- Боковой снос малых кораблей на x10+ (haywire вышел из капсулы R=2 км на 23.4 км пути); нужен радиус/ассист/waypoint-коррекция.
-- Waypoint-маршрутизация: в спайке нет промежуточных waypoint-ов и направления в `MoveCommand`/`MapOrder` (заказ по туннелю ведёт в середину A/B); подавление авто-торможения работает по позиции корабля в коридоре; цикл команд `StrategyRuntime` переписывает `MoveCommand` на одну точку формирования (iceman-02). Маршруты ИИ/pathfinder туннелей не знают. Это объём 8.6b.
-- `MaxTranslation=200`/тик (6000 ед/с) и CCD `22.5*UniformScale`: замер `maxStep` 37.1 м/тик (x10) и 62.0 м/тик (x20, ~52.5 м/тик номинально при 1574 м/с); тонкие тела и столкновения на скорость 874-1574 м/с не проверялись.
-- Flight assist Recovery пишет velocity абсолютно; буст в Charging/Active внутри коридора получает туннельный drag (`max(boostTarget, scale)`), Recovery не ускоряется.
-- Ручной буст без `MoveCommand` авто-отменой не отменяется вне зоны; внутри зоны отмена подавлена до выхода.
-- Перебор `sim.Ships` и станций каждый тик только при `Enabled=true`; в физике - O(1) чтение кэша; перф на 100+ кораблях не замерялся.
-- Демат/гибель: туннельное состояние слабо-ключевое (`ConditionalWeakTable`), не сериализуется, отдельный хук демата не нужен; сброс на `OnGameStarting`/`Dispose`/откат времени.
+- MP: реальный кооп 2 ПК не проверялся (этап 13); в MP туннели выключены fail-closed; подписи конфига `Tunnels` в сетевом пакете пока нет.
+- CCD/столкновения на 1300-3000 м/с: в прогонах путь чист (`hits=0`, `hpLoss=0`), отдельное столкновение с препятствием/станцией на высокой скорости не проверялось; тонкие тела и шаг 100+ м/тик - риск, `MaxTranslation=200` не достигнут.
+- NPC-маршрутизация через туннель проверена юнит-тестами (`FindRoute`/`TryNextWaypoint`) и логикой `StrategyRuntime`; отдельный `.test-run` прогон материализованного NPC-флота по waypoint-маршруту не снят (в 8.6a NPC физически ускорялись в активном туннеле: 446-493 м/с).
+- Абстрактные флоты/конвои `StrategySim` не используют туннель в качестве ускорителя (ускорение только физических кораблей в коридоре); экономия upkeep/кулдаун/лимит - в Core `TunnelSim`, 50 ч `SimHarness` `e5f326ad85d2080a` (`DETERMINISM ok`, `invariants=0`, events +8 `TunnelActivated/Deactivated`).
+- Автопилот: при близкой цели (<5 км внутри коридора) DecelDistance не подавляется (обычное торможение); Recovery буста идёт абсолютной кривой и не ускоряется туннелем; boost внутри коридора использует `max(boostTarget, tunnelScale * superFactor)`.
+- G2 sustained: отдельный перемер осознанно не проводился - новых объектов/эффектов в сценах 7.7 нет (буст/туннели сцены не используют, меняются только дефолты и чистые формулы), но при `Enabled=true` в кадровом пути появился per-tick перебор кораблей и пар (`TunnelManager.Tick`, `AlignTick`); см. `docs/Tech_Perf.md` §7.7.1.
+- План-Goldfish для 8.6b не запускался (реализация по прямому решению владельца и breakdown 8.6b); код-ревью `reviewer` (`reports/reviewer-8.6b.md`) и drift-check (`reports/goldfish-drift.md`) `hy4-flash` - в `specs/020-stage8/8.6b-tunnels/reports/`.

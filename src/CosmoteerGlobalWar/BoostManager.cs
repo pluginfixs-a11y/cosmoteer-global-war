@@ -245,8 +245,8 @@ internal static class BoostManager
             if (!hasState)
             {
                 // 8.6a spike: outside any active tunnel the tunnel factor is 1 (vanilla); inside it is 1/scale^3.
-                return TunnelManager.TryGetTunnelDrag(ship, out double tunnelScale) && tunnelScale > 1.0001
-                    ? TunnelRules.EffectiveDragLoss(1.0, tunnelScale, true)
+                return TunnelManager.TryGetTunnelDrag(ship, out double idleScale, out double idleSuper) && idleScale > 1.0001
+                    ? TunnelRules.EffectiveDragLoss(1.0, idleScale, idleSuper, true)
                     : 1.0;
             }
             if (state!.Timers.Phase == BoostPhase.Recovery)
@@ -257,10 +257,10 @@ internal static class BoostManager
             SimRoot? sim = ship.Sim;
             double now = sim != null ? (double)sim.LogicalTime : 0.0;
             double boostTarget = state.Timers.SpeedFactor(now);
-            if (TunnelManager.TryGetTunnelDrag(ship, out double scale) && scale > 1.0001)
+            if (TunnelManager.TryGetTunnelDrag(ship, out double scale, out double superFactor) && scale > 1.0001)
             {
-                // 8.6a spike: combine only inside an active corridor: cap = max(boostTarget, tunnelScale).
-                return TunnelRules.EffectiveDragLoss(boostTarget, scale, true);
+                // 8.6a decision B: combine only inside an active corridor: cap = max(boostTarget, tunnelScale * superFactor).
+                return TunnelRules.EffectiveDragLoss(boostTarget, scale, superFactor, true);
             }
             return state.Timers.DragLossFactor(now);
         }

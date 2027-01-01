@@ -76,7 +76,11 @@ public enum StrategyEventKind
     /// <summary>8.4: player company convoy robbed or destroyed (replaces ConvoyRaided for company convoys).</summary>
     ConvoyRobbed = 16,
     /// <summary>8.4: player company convoy delivered its cargo and sold it at the destination.</summary>
-    ConvoyArrived = 17
+    ConvoyArrived = 17,
+    /// <summary>8.6b: both tunnel gates alive and paying upkeep (pair became active).</summary>
+    TunnelActivated = 18,
+    /// <summary>8.6b: tunnel pair deactivated (gate lost/destroyed/captured, unpaid upkeep, limit).</summary>
+    TunnelDeactivated = 19
 }
 
 public sealed class ShipRecord
@@ -132,6 +136,20 @@ public sealed class StationRecord
     /// <summary>7.4: a live physical station ship is bound to this record (never serialized; reset on load).</summary>
     [JsonIgnore]
     public bool IsMaterialized { get; set; }
+}
+
+/// <summary>8.6b (schema v6 additive): persistent state of one tunnel pair from WorldModel.TunnelCandidates.</summary>
+public sealed class TunnelRecord
+{
+    public int Id { get; set; }
+    public bool Active { get; set; }
+    /// <summary>Controlling faction while Active; -1 when inactive/contested.</summary>
+    public int OwnerFactionId { get; set; } = -1;
+    /// <summary>Tick of the last paid hourly upkeep (also set on activation).</summary>
+    public long LastUpkeepTick { get; set; }
+    /// <summary>Tick the pair became inactive (0 = never active); reactivation waits the cooldown.</summary>
+    public long InactiveSinceTick { get; set; }
+    public long UpkeepPaidCount { get; set; }
 }
 
 public sealed class FleetRecord
@@ -261,6 +279,10 @@ public sealed class StrategyState
     /// <summary>8.4 (schema v6): player trade company wallet, counters and loss totals.</summary>
     public CompanyState Company { get; set; } = new CompanyState();
 
+    /// <summary>8.6b: tunnel pair runtime state (additive to schema v6; null on pre-8.6b saves until normalized).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public List<TunnelRecord>? Tunnels { get; set; }
+
     /// <summary>8.3: runtime-only de-dup of ConvoyRaided events (one per convoy per tick); never serialized.</summary>
     [JsonIgnore]
     public long RaidEventTick { get; set; }
@@ -357,6 +379,24 @@ public sealed class StrategyState
                     IsPlayerCompany = c.IsPlayerCompany,
                     HasSuperEngine = c.HasSuperEngine,
                     TripStartTick = c.TripStartTick
+                });
+            }
+        }
+        if (Tunnels != null)
+        {
+            clone.Tunnels = new List<TunnelRecord>();
+            for (int i = 0; i < Tunnels.Count; i++)
+            {
+                TunnelRecord t = Tunnels[i];
+                if (t == null) { clone.Tunnels.Add(null!); continue; }
+                clone.Tunnels.Add(new TunnelRecord
+                {
+                    Id = t.Id,
+                    Active = t.Active,
+                    OwnerFactionId = t.OwnerFactionId,
+                    LastUpkeepTick = t.LastUpkeepTick,
+                    InactiveSinceTick = t.InactiveSinceTick,
+                    UpkeepPaidCount = t.UpkeepPaidCount
                 });
             }
         }

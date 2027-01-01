@@ -31,8 +31,10 @@ public class MapOrderTests
 
         TunnelPair tunnel = world.TunnelCandidates[0];
         Assert.True(MapOrder.TryResolveTarget(world, new MapHit(MapHitKind.Tunnel, tunnel.Id, 0, 0, true), new WorldVector2(1f, 2f), out WorldVector2 tunnelTarget));
-        Assert.Equal((tunnel.A.X + tunnel.B.X) * 0.5f, tunnelTarget.X);
-        Assert.Equal((tunnel.A.Y + tunnel.B.Y) * 0.5f, tunnelTarget.Y);
+        // 8.6b: tunnel target is the far gate from the player home side (directed entry/exit).
+        WorldVector2 expectedTunnelTarget = world.HomeSpawn.DistanceTo(tunnel.A) <= world.HomeSpawn.DistanceTo(tunnel.B) ? tunnel.B : tunnel.A;
+        Assert.Equal(expectedTunnelTarget.X, tunnelTarget.X);
+        Assert.Equal(expectedTunnelTarget.Y, tunnelTarget.Y);
 
         var free = new WorldVector2(12_345f, -6_789f);
         Assert.True(MapOrder.TryResolveTarget(world, new MapHit(MapHitKind.None, 0, 0, 0, false), free, out WorldVector2 freeTarget));
@@ -58,6 +60,29 @@ public class MapOrderTests
         Assert.False(MapOrder.TryResolveTarget(world, MapHit.None, new WorldVector2(float.NaN, 0f), out _));
         Assert.False(MapOrder.TryResolveTarget(world, MapHit.None, new WorldVector2(0f, float.PositiveInfinity), out _));
         Assert.Throws<ArgumentNullException>(() => MapOrder.TryResolveTarget(null!, MapHit.None, new WorldVector2(0f, 0f), out _));
+    }
+
+    [Fact]
+    public void TryResolveTarget_TunnelTarget_IsExplicitFarGateFromHomeSpawn()
+    {
+        // Explicit geometry (no generator): HomeSpawn near A -> target B; HomeSpawn near B -> target A.
+        var a = new WorldVector2(100_000f, 0f);
+        var b = new WorldVector2(200_000f, 0f);
+        var tunnel = new TunnelPair { Id = 7, AId = 1, BId = 2, A = a, B = b };
+        WorldModel MakeWorld(WorldVector2 home, float radius = 425_000f) => new WorldModel
+        {
+            RadiusMeters = radius,
+            HomeSpawn = home,
+            TunnelCandidates = new List<TunnelPair> { tunnel }
+        };
+        Assert.True(MapOrder.TryResolveTarget(MakeWorld(new WorldVector2(0f, 0f)), new MapHit(MapHitKind.Tunnel, 7, 0, 0, true), new WorldVector2(1f, 2f), out WorldVector2 fromA));
+        Assert.Equal(b.X, fromA.X);
+        Assert.Equal(b.Y, fromA.Y);
+        Assert.True(MapOrder.TryResolveTarget(MakeWorld(new WorldVector2(400_000f, 0f)), new MapHit(MapHitKind.Tunnel, 7, 0, 0, true), new WorldVector2(1f, 2f), out WorldVector2 fromB));
+        Assert.Equal(a.X, fromB.X);
+        Assert.Equal(a.Y, fromB.Y);
+        // Far gate outside the world radius -> rejected.
+        Assert.False(MapOrder.TryResolveTarget(MakeWorld(new WorldVector2(0f, 0f), 150_000f), new MapHit(MapHitKind.Tunnel, 7, 0, 0, true), new WorldVector2(1f, 2f), out _));
     }
 
     [Fact]

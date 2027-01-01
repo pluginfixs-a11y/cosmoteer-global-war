@@ -33,6 +33,8 @@ public static class StrategyEventText
             StrategyEventKind.RealBattleResolved => "RealBattleResolved",
             StrategyEventKind.ConvoyRobbed => "ConvoyRobbed",
             StrategyEventKind.ConvoyArrived => "ConvoyArrived",
+            StrategyEventKind.TunnelActivated => "TunnelActivated",
+            StrategyEventKind.TunnelDeactivated => "TunnelDeactivated",
             _ => ev.Kind.ToString()
         };
     }

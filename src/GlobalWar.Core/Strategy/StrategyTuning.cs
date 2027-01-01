@@ -115,5 +115,11 @@ public sealed class StrategyTuning
     public float NpcConvoySuperEngineChanceMid { get; set; } = 0.25f;
     public float NpcConvoySuperEngineChanceLate { get; set; } = 0.5f;
 
+    // 8.6b (schema v6 additive): tunnel gate upkeep/cooldown/limit. Upkeep is paid hourly from both
+    // gate stations (half of TunnelUpkeepSuppliesPerHour from each); 0 = free gates.
+    public float TunnelUpkeepSuppliesPerHour { get; set; } = 2f;
+    public int TunnelActivationCooldownTicks { get; set; } = 900;
+    public int TunnelMaxActiveTunnels { get; set; } = 3;
+
     public const float DefaultStationDefense = 1f;
 }

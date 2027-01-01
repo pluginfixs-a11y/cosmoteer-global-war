@@ -139,6 +139,8 @@ GlobalWar
 		EventConvoyRaided = "Конвой разграблен ({0}, тик {1})"
 		EventConvoyRobbed = "Конвой компании ограблен ({0}, тик {1})"
 		EventConvoyArrived = "Конвой компании прибыл ({0}, тик {1})"
+		EventTunnelActivated = "Туннель активирован ({0}, тик {1})"
+		EventTunnelDeactivated = "Туннель отключён ({0}, тик {1})"
 		EventShipLost = "Корабль потерян ({0}, тик {1})"
 		EventStationResupplied = "Станция снабжена ({0}, тик {1})"
 		EventStationDestroyed = "Станция уничтожена ({0}, тик {2})"

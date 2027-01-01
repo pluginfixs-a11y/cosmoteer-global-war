@@ -139,6 +139,8 @@ GlobalWar
 		EventConvoyRaided = "Convoy raided ({0}, tick {1})"
 		EventConvoyRobbed = "Company convoy robbed ({0}, tick {1})"
 		EventConvoyArrived = "Company convoy arrived ({0}, tick {1})"
+		EventTunnelActivated = "Tunnel activated ({0}, tick {1})"
+		EventTunnelDeactivated = "Tunnel deactivated ({0}, tick {1})"
 		EventShipLost = "Ship lost ({0}, tick {1})"
 		EventStationResupplied = "Station resupplied ({0}, tick {1})"
 		EventStationDestroyed = "Station destroyed ({0}, tick {2})"

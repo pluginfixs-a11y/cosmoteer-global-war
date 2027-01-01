@@ -169,6 +169,7 @@ public static class StrategySim
             stations[state.Stations[i].Id] = state.Stations[i];
         }
         TickStations(state, ctx, stations, tick);
+        GlobalWar.Core.Tunnels.TunnelSim.Tick(state, world, tuning, tick);
 
         var fields = new Dictionary<int, AsteroidFieldRecord>();
         for (int i = 0; i < world.AsteroidFields.Count; i++)

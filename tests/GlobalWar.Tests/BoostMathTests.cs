@@ -56,16 +56,17 @@ public class BoostMathTests
         Assert.Equal(0.5, BoostMath.SizeScale(30000, cfg), 6);
         Assert.Equal(0.75, BoostMath.SizeScale(16500, cfg), 6);
 
+        // 8.6a decision B+C (01.01.2027): BonusPerSuperEngine 0.4, cap x7 (5 super engines on a small ship = 7).
         Assert.Equal(5.0, BoostMath.ComputeMultiplier(0, 1000, cfg), 6);
-        Assert.Equal(10.0, BoostMath.ComputeMultiplier(5, 1000, cfg), 6);
-        Assert.Equal(10.0, BoostMath.ComputeMultiplier(5, 3000.0, cfg), 6);
+        Assert.Equal(7.0, BoostMath.ComputeMultiplier(5, 1000, cfg), 6);
+        Assert.Equal(7.0, BoostMath.ComputeMultiplier(5, 3000.0, cfg), 6);
         Assert.Equal(5.0, BoostMath.ComputeMultiplier(0, 3000.0, cfg), 6);
-        Assert.True(BoostMath.ComputeMultiplier(5, 3001.0, cfg) < 10.0);
-        Assert.Equal(10.0, BoostMath.ComputeMultiplier(50, 1000, cfg), 6);
+        Assert.True(BoostMath.ComputeMultiplier(5, 3001.0, cfg) < 7.0);
+        Assert.Equal(7.0, BoostMath.ComputeMultiplier(50, 1000, cfg), 6);
         Assert.Equal(2.5, BoostMath.ComputeMultiplier(0, 30000, cfg), 6);
-        Assert.Equal(7.5, BoostMath.ComputeMultiplier(5, 30000, cfg), 6);
-        Assert.Equal(10.0, BoostMath.ComputeMultiplier(8, 30000, cfg), 6);
-        Assert.Equal(3.5, BoostMath.ComputeMultiplier(1, 30000, cfg), 6);
+        Assert.Equal(4.5, BoostMath.ComputeMultiplier(5, 30000, cfg), 6);
+        Assert.Equal(5.7, BoostMath.ComputeMultiplier(8, 30000, cfg), 6);
+        Assert.Equal(2.9, BoostMath.ComputeMultiplier(1, 30000, cfg), 6);
     }
 
     [Fact]
@@ -357,7 +358,7 @@ public class BoostMathTests
             Assert.Equal("K", cfg.Boost.Hotkey);
             Assert.Equal(10.0, cfg.Boost.ChargeSeconds, 6);
             Assert.True(cfg.Boost.AiBoostEnabled);
-            Assert.Equal(3, cfg.ConfigVersion);
+            Assert.Equal(5, cfg.ConfigVersion);
         }
         finally
         {

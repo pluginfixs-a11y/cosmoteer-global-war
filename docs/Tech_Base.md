@@ -33,8 +33,8 @@
 | `Limits.ForceUnlimitedLinearVelocity` | true |
 | `Boost.ChargeSeconds` | 10 |
 | `Boost.BaseMultiplier` | 5 |
-| `Boost.BonusPerSuperEngine` | 1.0 |
-| `Boost.MaxMultiplier` | 10 |
+| `Boost.BonusPerSuperEngine` | 0.4 (до 01.01.2027 - 1.0) |
+| `Boost.MaxMultiplier` | 7 (до 01.01.2027 - 10; 5 сверх-двигателей на малом корабле = x7) |
 | `Boost.SmallShipMassTonnes` / `HugeShipMassTonnes` | 3000 / 30000 |
 | `Boost.HugeShipSizeScale` | 0.5 |
 | `Boost.ChargeMaxSpeedFactor` | 0.5 |
@@ -56,7 +56,7 @@
 - Файл: `Saved Games/Cosmoteer/<id>/Mods/globalwar/globalwar.json` (создаётся с дефолтами при первом запуске, настройка логируется в `global-war.log`).
 - Правило: после удаления/переименования полей в `BoostConfig`/`LimitsConfig` удалить (или пересоздать) `globalwar.json`, иначе старые значения/поля остаются в профиле. Лишние старые свойства при десериализации игнорируются, но конфиг всё равно пересоздаётся начисто.
 - 25.12.2026 после удаления `AutoBrakeLeadSeconds` профильный `globalwar.json` удалён и создан заново с дефолтами.
-- 8.6a (01.01.2027, итерация 032): конфиг v3 - секция `Tunnels` (`Enabled=false` по умолчанию, `SpeedMultiplier=10` в [1, 20], `CorridorRadiusMeters=2000` в [100, 50000], `TelemetryIntervalSeconds=1`); миграция 2->3 сохраняет значения, `AiBoostEnabled=true` ставится только для версий < 2. `BoostDragSolver` общий с туннельным прототипом (`BoostManager.DragLossFactor` читает `TunnelManager.TryGetTunnelDrag` из O(1)-кэша, при `Enabled=false` фактор 1); `BoostManager.Tick` перевязывает обёртку drag-солвера, если тело пересоздано (`LinearDragSolver is not BoostDragSolver`). Подробности - `docs/Tech_Tunnels.md`.
+- 8.6a/8.6b (01.01.2027, итерации 032/033): конфиг v5 - секция `Tunnels` (`Enabled=true` по умолчанию, `SpeedMultiplier=10` в [1, 20], `CorridorRadiusMeters=2000` в [100, 50000], `TelemetryIntervalSeconds=1`, `GateUpkeepSuppliesPerHour=2` в [0, 1000], `ActivationCooldownSeconds=30` в [0, 3600], `MaxActiveTunnels=3` в [0, 4]); миграция v<5 включает `Enabled` (v4 spike false -> true), v<4 переводит старую пару `Boost (10, 1.0)` -> `(7, 0.4)` при `BaseMultiplier <= 7`; `AiBoostEnabled=true` только для v<2. Boost: `BaseMultiplier=5`, `BonusPerSuperEngine=0.4`, `MaxMultiplier=7` (x7). `BoostDragSolver` читает `TunnelManager.TryGetTunnelDrag(scale, superFactor)` O(1); `EffectiveDragLoss = 1/max(boostTarget, scale * superFactor)^3` в активном коридоре; `AlignTick` выравнивает скорость по оси; `BoostManager.Tick` перевязывает drag-солвер при пересоздании тела. Новые Harmony-патчи 31/32: `boost.Command.DecelDistance` (`Command.CalculateDecelerationDistance`, приоритет 500; 0 внутри активного коридора при цели > 5 км, только для линейного вызова) и `boost.Command.LinearSRA` (`Command.GetDesiredLinearSRA` prefix/postfix, флаг линейного вызова); всего `PATCHES applied=32 failed=0`. Подробности - `docs/Tech_Tunnels.md`.
 
 ## Проверено в игре 25.12.2026 (логи и скриншоты)
 
@@ -79,7 +79,7 @@
 - `LIMIT DIST>100km`: полёт за 100 км от центра, камера (`ClampWorldViewLoc`), pathfinder (`IsPassable`), возврат.
 - Срыв зарядки уроном (`BOOST charge cancelled by damage`): проверен 31.12.2026 (7.8, итерация 026, см. ниже).
 - `super_engine` save/load: сохранение/загрузка корабля и игры с деталью; точный текст/поведение сейва без мода.
-- Потолок x10 (нужно 5 сверх-двигателей при массе <= 3000 т) проверен 31.12.2026 (7.8, `globalwar.boost_probe`, 106.7 т, m=10); поведение на крупных кораблях - только формулы/тесты `BoostMathTests`.
+- Потолок x10 (нужно 5 сверх-двигателей при массе <= 3000 т) проверен 31.12.2026 (7.8, `globalwar.boost_probe`, 106.7 т, m=10) - исторический замер до решения B+C; с 01.01.2027 потолок буста x7 (`MaxMultiplier=7`, `BonusPerSuperEngine=0.4`), поведение на крупных кораблях - только формулы/тесты `BoostMathTests`.
 - Кооп 2-4, реальный кооп 2 ПК (стоп-гейт G1, Этап 2).
 
 ## Чеклист владельцу в игре

@@ -370,6 +370,8 @@ internal sealed class GlobalWarGameModeManager : GameModeManager
             WorldPerfProbe.Tick(Game);
             UpdateWorldVisibility();
             _asteroidLod.Tick(Game, State);
+            // 8.6b: push GateUpkeep/cooldown/limit config into the persisted strategy tuning.
+            TunnelManager.ApplyToStrategy(State?.Strategy);
             _strategy.Update(Game, State);
             // 8.2/8.4: the strategy runtime applies Main trade/expense/company deltas to PlayerState.Money,
             // so the cached save-header money must be refreshed after it (not only before it).

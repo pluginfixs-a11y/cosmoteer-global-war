@@ -244,7 +244,7 @@ public class GlobalWarConfigTests
             Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
 
             // Unknown future config version is rejected.
-            File.WriteAllText(path, "{\"ConfigVersion\":4,\"Limits\":{},\"Boost\":{}}");
+            File.WriteAllText(path, "{\"ConfigVersion\":6,\"Limits\":{},\"Boost\":{}}");
             Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
 
             // Out-of-range / non-finite alpha is still rejected.
@@ -258,13 +258,13 @@ public class GlobalWarConfigTests
             var cfg = new GlobalWarConfig();
             GlobalWarConfigIO.Save(savedPath, cfg);
             Assert.Equal(GlobalWarConfigIO.CurrentConfigVersion, cfg.ConfigVersion);
-            Assert.Contains("\"ConfigVersion\": 3", File.ReadAllText(savedPath));
-            Assert.Equal(3, GlobalWarConfigIO.Load(savedPath).ConfigVersion);
-            Assert.Equal(3, GlobalWarConfigIO.Clone(cfg).ConfigVersion);
+            Assert.Contains("\"ConfigVersion\": 5", File.ReadAllText(savedPath));
+            Assert.Equal(5, GlobalWarConfigIO.Load(savedPath).ConfigVersion);
+            Assert.Equal(5, GlobalWarConfigIO.Clone(cfg).ConfigVersion);
             string createdPath = Path.Combine(dir, "created.json");
             var created = GlobalWarConfigIO.LoadOrCreate(createdPath, _ => { });
             Assert.Equal(GlobalWarConfigIO.CurrentConfigVersion, created.ConfigVersion);
-            Assert.Equal(3, GlobalWarConfigIO.Load(createdPath).ConfigVersion);
+            Assert.Equal(5, GlobalWarConfigIO.Load(createdPath).ConfigVersion);
         }
         finally
         {
@@ -280,17 +280,22 @@ public class GlobalWarConfigTests
         {
             string path = Path.Combine(dir, "globalwar.json");
 
-            // Defaults: v3, AI boost on, tunnels off (8.6a spike).
-            Assert.Equal(3, GlobalWarConfigIO.CurrentConfigVersion);
+            // Defaults: v5, AI boost on, tunnels on (8.6b), boost cap x7 (B+C 01.01.2027).
+            Assert.Equal(5, GlobalWarConfigIO.CurrentConfigVersion);
             var defaults = new GlobalWarConfig();
             Assert.True(defaults.Boost.AiBoostEnabled);
-            Assert.False(defaults.Tunnels.Enabled);
+            Assert.True(defaults.Tunnels.Enabled);
+            Assert.Equal(0.4, defaults.Boost.BonusPerSuperEngine, 6);
+            Assert.Equal(7.0, defaults.Boost.MaxMultiplier, 6);
+            Assert.Equal(2.0f, defaults.Tunnels.GateUpkeepSuppliesPerHour, 3);
+            Assert.Equal(30.0f, defaults.Tunnels.ActivationCooldownSeconds, 3);
+            Assert.Equal(3, defaults.Tunnels.MaxActiveTunnels);
             Assert.Empty(GlobalWarConfigIO.ValidateAll(defaults));
 
-            // Version 1 config without the field: all values kept, AI boost defaults to on, version -> 3.
+            // Version 1 config without the field: all values kept, AI boost defaults to on, version -> 5.
             File.WriteAllText(path, "{\"ConfigVersion\":1,\"Limits\":{\"ForceUnlimitedLinearVelocity\":false},\"Boost\":{\"BaseMultiplier\":6.5,\"Hotkey\":\"J\"},\"Radar\":{\"RwrMinAlpha\":0.75,\"ModeHotkey\":\"P\",\"PassiveHotkey\":\"Shift+P\"}}");
             var migrated = GlobalWarConfigIO.Load(path);
-            Assert.Equal(3, migrated.ConfigVersion);
+            Assert.Equal(5, migrated.ConfigVersion);
             Assert.True(migrated.Boost.AiBoostEnabled);
             Assert.Equal(6.5, migrated.Boost.BaseMultiplier);
             Assert.Equal("J", migrated.Boost.Hotkey);
@@ -298,42 +303,74 @@ public class GlobalWarConfigTests
             Assert.Equal(0.75f, migrated.Radar.RwrMinAlpha, 3);
             Assert.Equal("P", migrated.Radar.ModeHotkey);
             Assert.Equal("Shift+P", migrated.Radar.PassiveHotkey);
-            Assert.False(migrated.Tunnels.Enabled);
+            Assert.True(migrated.Tunnels.Enabled);
             Assert.Equal(10.0, migrated.Tunnels.SpeedMultiplier, 6);
 
             // Legacy v1 with an explicit false still migrates to AI on (old configs had no AI setting).
             File.WriteAllText(path, "{\"ConfigVersion\":1,\"Limits\":{},\"Boost\":{\"AiBoostEnabled\":false}}");
             var migratedFalse = GlobalWarConfigIO.Load(path);
-            Assert.Equal(3, migratedFalse.ConfigVersion);
+            Assert.Equal(5, migratedFalse.ConfigVersion);
             Assert.True(migratedFalse.Boost.AiBoostEnabled);
 
-            // Version 2 explicit false is respected: v2 -> v3 keeps AiBoostEnabled=false (Goldfish major).
+            // Version 2 explicit false is respected: v2 -> v5 keeps AiBoostEnabled=false (Goldfish major).
             File.WriteAllText(path, "{\"ConfigVersion\":2,\"Limits\":{},\"Boost\":{\"AiBoostEnabled\":false}}");
             var v2 = GlobalWarConfigIO.Load(path);
-            Assert.Equal(3, v2.ConfigVersion);
+            Assert.Equal(5, v2.ConfigVersion);
             Assert.False(v2.Boost.AiBoostEnabled);
-            Assert.False(v2.Tunnels.Enabled);
+            Assert.True(v2.Tunnels.Enabled);
 
-            // ValidateAll accepts 0..3 and rejects out-of-range versions.
-            foreach (int version in new[] { 0, 1, 2, 3 })
+            // v4 spike default Enabled=false migrates to production true; v5 explicit false is kept.
+            File.WriteAllText(path, "{\"ConfigVersion\":4,\"Limits\":{},\"Boost\":{},\"Tunnels\":{\"Enabled\":false}}");
+            var v4 = GlobalWarConfigIO.Load(path);
+            Assert.Equal(5, v4.ConfigVersion);
+            Assert.True(v4.Tunnels.Enabled);
+            File.WriteAllText(path, "{\"ConfigVersion\":5,\"Limits\":{},\"Boost\":{},\"Tunnels\":{\"Enabled\":false}}");
+            var v5 = GlobalWarConfigIO.Load(path);
+            Assert.Equal(5, v5.ConfigVersion);
+            Assert.False(v5.Tunnels.Enabled);
+
+            // Old default boost pair (x10, bonus 1.0) from v0..v3 migrates to (x7, bonus 0.4).
+            File.WriteAllText(path, "{\"ConfigVersion\":3,\"Limits\":{},\"Boost\":{\"MaxMultiplier\":10,\"BonusPerSuperEngine\":1.0,\"Hotkey\":\"J\"}}");
+            var rebalanced = GlobalWarConfigIO.Load(path);
+            Assert.Equal(5, rebalanced.ConfigVersion);
+            Assert.Equal(7.0, rebalanced.Boost.MaxMultiplier, 6);
+            Assert.Equal(0.4, rebalanced.Boost.BonusPerSuperEngine, 6);
+            Assert.Equal("J", rebalanced.Boost.Hotkey);
+
+            // Explicitly customized boost values are preserved (tunable config).
+            File.WriteAllText(path, "{\"ConfigVersion\":3,\"Limits\":{},\"Boost\":{\"MaxMultiplier\":9,\"BonusPerSuperEngine\":0.7}}");
+            var custom = GlobalWarConfigIO.Load(path);
+            Assert.Equal(9.0, custom.Boost.MaxMultiplier, 6);
+            Assert.Equal(0.7, custom.Boost.BonusPerSuperEngine, 6);
+
+            // iceman-06 major: old default cap with a custom BaseMultiplier > 7 is NOT lowered below it
+            // (would brick validation); it stays loadable as a customized boost.
+            File.WriteAllText(path, "{\"ConfigVersion\":3,\"Limits\":{},\"Boost\":{\"BaseMultiplier\":8,\"MaxMultiplier\":10,\"BonusPerSuperEngine\":1.0}}");
+            var highBase = GlobalWarConfigIO.Load(path);
+            Assert.Equal(8.0, highBase.Boost.BaseMultiplier, 6);
+            Assert.Equal(10.0, highBase.Boost.MaxMultiplier, 6);
+            Assert.Equal(1.0, highBase.Boost.BonusPerSuperEngine, 6);
+
+            // ValidateAll accepts 0..5 and rejects out-of-range versions.
+            foreach (int version in new[] { 0, 1, 2, 3, 4, 5 })
             {
                 var cfg = new GlobalWarConfig { ConfigVersion = version };
                 Assert.Empty(GlobalWarConfigIO.ValidateAll(cfg));
             }
-            Assert.NotEmpty(GlobalWarConfigIO.ValidateAll(new GlobalWarConfig { ConfigVersion = 4 }));
+            Assert.NotEmpty(GlobalWarConfigIO.ValidateAll(new GlobalWarConfig { ConfigVersion = 6 }));
             Assert.NotEmpty(GlobalWarConfigIO.ValidateAll(new GlobalWarConfig { ConfigVersion = -1 }));
 
             // Wrong JSON type for the bool field is rejected by Load.
             File.WriteAllText(path, "{\"ConfigVersion\":2,\"Limits\":{},\"Boost\":{\"AiBoostEnabled\":\"yes\"}}");
             Assert.Throws<InvalidDataException>(() => GlobalWarConfigIO.Load(path));
 
-            // Save writes v3 and the AI boost flag round-trips.
+            // Save writes v5 and the AI boost flag round-trips.
             string savedPath = Path.Combine(dir, "saved.json");
             var saved = new GlobalWarConfig();
             saved.Boost.AiBoostEnabled = false;
             GlobalWarConfigIO.Save(savedPath, saved);
             var loaded = GlobalWarConfigIO.Load(savedPath);
-            Assert.Equal(3, loaded.ConfigVersion);
+            Assert.Equal(5, loaded.ConfigVersion);
             Assert.False(loaded.Boost.AiBoostEnabled);
         }
         finally

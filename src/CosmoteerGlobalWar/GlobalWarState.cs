@@ -269,6 +269,28 @@ public static class GlobalWarStateRules
                 }
             }
         }
+        if (strategy.Tunnels != null)
+        {
+            var candidateIds = new HashSet<int>();
+            for (int i = 0; i < world.TunnelCandidates.Count; i++)
+            {
+                if (world.TunnelCandidates[i] != null) candidateIds.Add(world.TunnelCandidates[i].Id);
+            }
+            var seenTunnels = new HashSet<int>();
+            for (int i = 0; i < strategy.Tunnels.Count; i++)
+            {
+                TunnelRecord tr = strategy.Tunnels[i];
+                if (tr == null) { errors.Add("strategy.tunnels[" + i + "] is null"); continue; }
+                if (!seenTunnels.Add(tr.Id)) errors.Add("strategy.tunnels duplicate id " + tr.Id);
+                if (i > 0 && strategy.Tunnels[i - 1] != null && strategy.Tunnels[i - 1].Id >= tr.Id) errors.Add("strategy.tunnels not sorted by id at " + tr.Id);
+                if (!candidateIds.Contains(tr.Id)) errors.Add("strategy.tunnels[" + tr.Id + "] unknown tunnel id");
+                if (tr.OwnerFactionId != -1 && !FactionModel.IsKnown(tr.OwnerFactionId)) errors.Add("strategy.tunnels[" + tr.Id + "] unknown ownerFactionId " + tr.OwnerFactionId);
+                if (tr.Active && tr.OwnerFactionId < 0) errors.Add("strategy.tunnels[" + tr.Id + "] active without owner");
+                if (tr.LastUpkeepTick < 0) errors.Add("strategy.tunnels[" + tr.Id + "] negative lastUpkeepTick");
+                if (tr.InactiveSinceTick < 0) errors.Add("strategy.tunnels[" + tr.Id + "] negative inactiveSinceTick");
+                if (tr.UpkeepPaidCount < 0) errors.Add("strategy.tunnels[" + tr.Id + "] negative upkeepPaidCount");
+            }
+        }
         var shipIds = new HashSet<int>();
         var fleetIds = new HashSet<int>();
         int maxFleetId = 0;
@@ -950,6 +972,10 @@ public static class GlobalWarStateRules
         if (!Finite(t.ConvoySuperEngineSupplyMultiplier) || t.ConvoySuperEngineSupplyMultiplier < 1f || t.ConvoySuperEngineSupplyMultiplier > 10f) errors.Add("strategy.tuning.convoySuperEngineSupplyMultiplier invalid");
         if (!Finite(t.NpcConvoySuperEngineChanceMid) || t.NpcConvoySuperEngineChanceMid < 0f || t.NpcConvoySuperEngineChanceMid > 1f) errors.Add("strategy.tuning.npcConvoySuperEngineChanceMid invalid");
         if (!Finite(t.NpcConvoySuperEngineChanceLate) || t.NpcConvoySuperEngineChanceLate < 0f || t.NpcConvoySuperEngineChanceLate > 1f) errors.Add("strategy.tuning.npcConvoySuperEngineChanceLate invalid");
+        // 8.6b tunnel gate economy.
+        if (!Finite(t.TunnelUpkeepSuppliesPerHour) || t.TunnelUpkeepSuppliesPerHour < 0f || t.TunnelUpkeepSuppliesPerHour > 1000f) errors.Add("strategy.tuning.tunnelUpkeepSuppliesPerHour invalid");
+        if (t.TunnelActivationCooldownTicks < 0 || t.TunnelActivationCooldownTicks > 108000) errors.Add("strategy.tuning.tunnelActivationCooldownTicks invalid");
+        if (t.TunnelMaxActiveTunnels < 0 || t.TunnelMaxActiveTunnels > 4) errors.Add("strategy.tuning.tunnelMaxActiveTunnels invalid");
     }
 
     private static void ValidateFactions(FactionState factions, List<string> errors)
@@ -1283,6 +1309,12 @@ public static class GlobalWarStateMigrations
         if (!float.IsFinite(t.ConvoySuperEngineSupplyMultiplier) || t.ConvoySuperEngineSupplyMultiplier < 1f || t.ConvoySuperEngineSupplyMultiplier > 10f) t.ConvoySuperEngineSupplyMultiplier = d.ConvoySuperEngineSupplyMultiplier;
         if (!float.IsFinite(t.NpcConvoySuperEngineChanceMid) || t.NpcConvoySuperEngineChanceMid < 0f || t.NpcConvoySuperEngineChanceMid > 1f) t.NpcConvoySuperEngineChanceMid = d.NpcConvoySuperEngineChanceMid;
         if (!float.IsFinite(t.NpcConvoySuperEngineChanceLate) || t.NpcConvoySuperEngineChanceLate < 0f || t.NpcConvoySuperEngineChanceLate > 1f) t.NpcConvoySuperEngineChanceLate = d.NpcConvoySuperEngineChanceLate;
+        // 8.6b tunnel tuning backfill (legal zeros are kept; only invalid values are replaced).
+        if (!float.IsFinite(t.TunnelUpkeepSuppliesPerHour) || t.TunnelUpkeepSuppliesPerHour < 0f || t.TunnelUpkeepSuppliesPerHour > 1000f) t.TunnelUpkeepSuppliesPerHour = d.TunnelUpkeepSuppliesPerHour;
+        if (t.TunnelActivationCooldownTicks < 0 || t.TunnelActivationCooldownTicks > 108000) t.TunnelActivationCooldownTicks = d.TunnelActivationCooldownTicks;
+        if (t.TunnelMaxActiveTunnels < 0 || t.TunnelMaxActiveTunnels > 4) t.TunnelMaxActiveTunnels = d.TunnelMaxActiveTunnels;
+        GlobalWar.Core.Tunnels.TunnelSim.EnsureRecords(strategy, world);
+        GlobalWar.Core.Tunnels.TunnelSim.InitializeFromStations(strategy, world, t);
         if (strategy.Company == null) strategy.Company = new CompanyState { Money = isMain ? t.CompanyStartMoney : 0 };
         strategy.Economy ??= new EconomyState();
         DepositRules.EnsureDeposits(strategy, world, t);
@@ -1658,6 +1690,15 @@ public static class GlobalWarStateCodec
         if (state.Strategy != null)
         {
             NormalizeEconomyV6(state.Strategy);
+        }
+        // 8.6b (reviewer): a v6 save written before 8.6b has no strategy.tunnels list; backfill it
+        // here (not only on the first StrategySim.Tick) so the corridor never runs without
+        // upkeep/limit/cooldown bookkeeping for a frame.
+        if (state.Strategy != null && state.Strategy.Tunnels == null && state.World != null)
+        {
+            state.Strategy.Tuning ??= new StrategyTuning();
+            GlobalWar.Core.Tunnels.TunnelSim.EnsureRecords(state.Strategy, state.World);
+            GlobalWar.Core.Tunnels.TunnelSim.InitializeFromStations(state.Strategy, state.World, state.Strategy.Tuning);
         }
         var errors = GlobalWarStateRules.ValidateState(state);
         if (errors.Count > 0)
