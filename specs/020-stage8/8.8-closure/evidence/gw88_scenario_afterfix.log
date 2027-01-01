@@ -1,0 +1,1335 @@
+13:07:17.953 === Global War base initializing (pid=62416) ===
+13:07:17.972 CONFIG created defaults at D:\work\cosmoteer-global-war\.test-run\save\Mods\globalwar\globalwar.json
+13:07:17.972 CONFIG loaded: charge=10s base=5 max=7
+13:07:17.973 LIMIT config forceUnlimitedLinearVelocity=True startup=True currentWorldRadius=2000000
+13:07:17.974 BOOST config: charge=10 base=5 perEngine=0,4 max=7 chargeSpeed=0,5 recovery=10 activeTurn=0,25 hotkey=K aiBoost=True
+13:07:17.975 TUNNEL config: enabled=True scale=10 radius=2000 telemetry=1 upkeep=2 cooldown=30 maxActive=3
+13:07:17.978 LIMIT patched SimShipsManager.FixedUpdate replacements=2 -> ldsfld GlobalWarWorld.WorldRadius (current 2000000)
+13:07:17.984 PATCH wall.SimShipsManager.FixedUpdate ok (expected 2 replacements)
+13:07:17.984 LIMIT patched PathfinderState.IsPassable replacements=1 -> ldsfld GlobalWarWorld.WorldRadius (current 2000000)
+13:07:17.985 PATCH wall.PathfinderState.IsPassable ok (expected 1 replacements)
+13:07:17.987 PATCH wall.SimRoot.ClampWorldViewLoc (prefix) ok
+13:07:17.992 PATCH speed.ShipPhysics.ctor ok
+13:07:17.993 PATCH wall.GameModeManager.OnGameStarting (postfix) ok
+13:07:17.995 PATCH boost.SimRoot.FixedUpdate ok
+13:07:17.997 PATCH boost.Thruster.Force ok
+13:07:17.998 PATCH boost.Thruster.MinActivation ok
+13:07:17.999 PATCH boost.Thruster.MaxActivation ok
+13:07:18.003 PATCH boost.Thruster.ApplyForce ok
+13:07:18.006 PATCH boost.Command.DecelDistance ok
+13:07:18.016 PATCH boost.Command.LinearSRA ok
+13:07:18.017 PATCH boost.Weapon.HasPermissionToFire ok
+13:07:18.020 PATCH boost.ArcShield.ValidateShieldHit ok
+13:07:18.022 PATCH boost.Part.OnHealthChanged ok
+13:07:18.024 PATCH boost.GameModeManager.AllowMPInput ok
+13:07:18.048 PATCH strategy.GameModeManager.AllowMPInput ok
+13:07:18.050 PATCH strategy.GameSaveHandler.TrySaveAsAsync ok
+13:07:18.053 PATCH gui.CreateModeSpecificGui ok
+13:07:18.074 PATCH gui.OnToggleMapClicked ok
+13:07:18.087 PATCH combat.sun.ProximityFixedUpdate ok
+13:07:18.091 PATCH combat.sun.ProximityDraw ok
+13:07:18.093 PATCH combat.sun.ProximityMinimap ok
+13:07:18.098 PATCH combat.sun.ProximityRenderCircle ok
+13:07:18.106 PATCH combat.weapon.BulletOrigin ok
+13:07:18.107 PATCH combat.weapon.MultiHitEffectScale ok
+13:07:18.109 PATCH combat.weapon.HitShieldPooled ok
+13:07:18.109 PATCH combat.weapon.MediaIntensity ok
+13:07:18.110 PATCH combat.weapon.ClampRangeToWeaponCoverage ok
+13:07:18.112 PATCH combat.weapon.BeamGetRangeT ok
+13:07:18.115 PATCH combat.weapon.SensorSightRadius ok
+13:07:18.119 PATCH combat.weapon.BulletSpriteDraw ok
+13:07:18.120 PATCHES applied=32 failed=0
+  PATCH wall.SimShipsManager.FixedUpdate ok (expected 2 replacements)
+  PATCH wall.PathfinderState.IsPassable ok (expected 1 replacements)
+  PATCH wall.SimRoot.ClampWorldViewLoc (prefix) ok
+  PATCH speed.ShipPhysics.ctor ok
+  PATCH wall.GameModeManager.OnGameStarting (postfix) ok
+  PATCH boost.SimRoot.FixedUpdate ok
+  PATCH boost.Thruster.Force ok
+  PATCH boost.Thruster.MinActivation ok
+  PATCH boost.Thruster.MaxActivation ok
+  PATCH boost.Thruster.ApplyForce ok
+  PATCH boost.Command.DecelDistance ok
+  PATCH boost.Command.LinearSRA ok
+  PATCH boost.Weapon.HasPermissionToFire ok
+  PATCH boost.ArcShield.ValidateShieldHit ok
+  PATCH boost.Part.OnHealthChanged ok
+  PATCH boost.GameModeManager.AllowMPInput ok
+  PATCH strategy.GameModeManager.AllowMPInput ok
+  PATCH strategy.GameSaveHandler.TrySaveAsAsync ok
+  PATCH gui.CreateModeSpecificGui ok
+  PATCH gui.OnToggleMapClicked ok
+  PATCH combat.sun.ProximityFixedUpdate ok
+  PATCH combat.sun.ProximityDraw ok
+  PATCH combat.sun.ProximityMinimap ok
+  PATCH combat.sun.ProximityRenderCircle ok
+  PATCH combat.weapon.BulletOrigin ok
+  PATCH combat.weapon.MultiHitEffectScale ok
+  PATCH combat.weapon.HitShieldPooled ok
+  PATCH combat.weapon.MediaIntensity ok
+  PATCH combat.weapon.ClampRangeToWeaponCoverage ok
+  PATCH combat.weapon.BeamGetRangeT ok
+  PATCH combat.weapon.SensorSightRadius ok
+  PATCH combat.weapon.BulletSpriteDraw ok
+13:07:18.120 BOOT ok: all required patches applied
+13:07:19.867 GUI hotkey updated to K (0 gui)
+13:07:28.788 LIMIT ShipPhysics.MaxAbsLinearVelocity rules=∞ applied=∞ (Infinity means no native speed clamp in rules)
+13:08:10.219 STATE migrated v5->v6 world=kept strategy=backfill economy=init spawn=true
+13:08:10.219 LIMIT runtime worldRadius=425000 reason=load save
+13:08:10.266 STRAT cache bytes=1897299 ms=45.03
+13:08:10.267 MODE loaded: schemaVersion=6 seed=141296857001809201 difficulty=NormalPlus worldRadius=425000 playMode=Observer init={difficulty=NormalPlus,worldRadius=425000,playMode=Observer} profile=owner=0 money=0 reputation=0 shipSlots=1 fleetSlots=1
+13:08:27.168 WORLD rule pathfinder maxPathfindIterations=4000 was=500 reason=globalwar
+13:08:27.171 GUI installed for GlobalWarGameModeManager
+13:08:27.172 WORLD map button installed (top bar, GlobalWar only)
+13:08:27.174 RADAR gui installed panel=(-184,-366,174,174) overlay=fill
+13:08:27.188 WORLD pathfinder check distance=340 nodes=341 maxIterations=4000 avoidedNebulas=False ok=True
+13:08:27.188 WORLD loaded radius=425000 doodads=65 ships=89 sectors=151
+13:08:27.193 STRAT blueprints ok=44 missing=0
+13:08:27.194 STRAT station blueprints ok=16 missing=0 ai=1/1
+13:08:27.194 STRAT fleet ai ok=Normal
+13:08:27.200 STRAT adopt tagged=83 stale=0
+13:08:27.202 STRAT station adopt tagged=3 stale=0 live=3/16
+13:08:27.229 STRAT cache bytes=1897306 ms=26.37
+13:08:27.231 RADAR reset loaded=true tuning ranges=30/45/55/60 mode=O passive=Shift+O
+13:08:27.231 MODE START loaded=True mode=Observer seed=141296857001809201 schemaVersion=6 profile=owner=0 money=0 reputation=0 shipSlots=1 fleetSlots=1
+13:08:27.726 WORLD asteroids giant rules ok=8 shipRules=globalwar.giant_asteroid
+13:08:27.735 WRECK cleanup count=3 removed=0 core=0 age=0 cap=0 linkedcap=0 activeCore=0
+13:08:27.752 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=3
+13:08:27.752 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=1 partial=1
+13:08:27.792 RADAR no observer (no local player ships)
+13:08:27.795 GW88 dev loaded mode=scenario money=100000
+13:08:27.795 GW88 start tick=43 playMode=Observer stations=216 convoys=74 wrecks=0
+13:08:27.819 GW88 dev force mode=Main money=100000 playerBefore=0 companyMoney=100000
+13:08:27.820 GW88 stations live=216 allowed=104 a=104
+13:08:27.820 GW88 station econ id=20000 faction=0 kind=Hub tradeFrom=20000 tradeTo=20001 market=20000 kill=20003
+13:08:27.821 GW88 dev stock id=20000 ore=40 iron=1020.43 supplies=1020.861 ammo=1010.861 fuel=1010.861
+13:08:30.446 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=8
+13:08:30.447 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=3
+13:08:30.447 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=11
+13:08:30.448 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=16
+13:08:30.448 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=16
+13:08:30.448 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:08:30.448 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=6
+13:08:30.448 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:30.449 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:30.510 WRECK cleanup count=4 removed=0 core=0 age=0 cap=0 linkedcap=0 activeCore=0
+13:08:30.783 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:30.784 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:30.784 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=6
+13:08:30.784 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:30.784 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:30.784 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:30.785 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=12
+13:08:30.785 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:30.785 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:31.080 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:31.081 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:31.081 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:31.081 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:31.081 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=8
+13:08:31.081 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:31.082 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:31.082 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:31.082 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:31.372 STRAT tick t=44 fleets=225 convoys=74 events=38 ms=58.569 msAvg=1.157 msP99=24.702
+13:08:31.456 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:31.456 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=3
+13:08:31.456 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=5
+13:08:31.456 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:31.456 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=1
+13:08:31.457 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:31.457 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:31.457 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:31.457 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:31.515 WRECK cleanup count=5 removed=0 core=0 age=0 cap=0 linkedcap=0 activeCore=0
+13:08:31.797 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:31.797 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=10
+13:08:31.797 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:31.797 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:31.797 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=9
+13:08:31.798 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:31.798 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:31.798 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:31.798 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:32.085 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:32.085 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:32.085 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=3
+13:08:32.085 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:32.086 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:32.086 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:32.086 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:08:32.086 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:32.375 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:32.376 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=9
+13:08:32.376 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=6
+13:08:32.376 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:32.376 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:32.377 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:32.377 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:32.377 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:32.517 STRAT tick t=45 fleets=225 convoys=74 events=38 ms=12.354 msAvg=0.48 msP99=6.914
+13:08:32.569 WRECK cleanup count=3 removed=0 core=0 age=0 cap=0 linkedcap=0 activeCore=0
+13:08:32.665 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:32.665 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:32.665 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:32.665 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=3
+13:08:32.666 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:32.666 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:32.666 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:08:32.666 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:32.666 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:32.951 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:32.952 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:32.952 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:32.952 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:32.952 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:32.952 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:32.953 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:32.953 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:33.222 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:33.222 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:33.222 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=4
+13:08:33.223 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:33.223 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:33.223 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:33.223 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:33.223 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:33.224 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:33.515 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:33.515 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=9
+13:08:33.516 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=4
+13:08:33.516 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:33.516 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:33.516 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:33.517 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:33.517 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:33.517 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:33.588 STRAT tick t=46 fleets=225 convoys=74 events=38 ms=22.929 msAvg=0.693 msP99=12.361
+13:08:33.597 WRECK cleanup count=6 removed=0 core=0 age=0 cap=0 linkedcap=0 activeCore=0
+13:08:33.791 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:33.791 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:33.791 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:33.791 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=3
+13:08:33.792 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:33.792 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:08:33.792 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:33.792 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:34.074 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:34.074 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=10
+13:08:34.074 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:34.074 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:34.074 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:34.075 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:34.075 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:34.075 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:34.075 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:34.378 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:34.378 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:34.378 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:34.379 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:34.379 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:34.379 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:34.379 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:34.379 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:34.691 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:34.691 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:34.691 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:34.691 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:34.691 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:34.692 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:34.692 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=5
+13:08:34.692 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:08:34.692 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:34.692 STRAT tick t=47 fleets=225 convoys=74 events=38 ms=12.602 msAvg=0.421 msP99=6.761
+13:08:34.735 WRECK cleanup count=7 removed=0 core=0 age=0 cap=0 linkedcap=0 activeCore=0
+13:08:34.995 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:34.996 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:34.996 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:34.996 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:34.996 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:34.996 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=5
+13:08:34.997 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:34.997 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:35.281 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:35.282 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:35.282 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:35.282 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:35.283 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=13
+13:08:35.283 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:35.283 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:35.283 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:35.538 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:35.538 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:35.539 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:35.539 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:35.539 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=3
+13:08:35.539 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=4
+13:08:35.539 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:35.540 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:35.540 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:35.786 STRAT tick t=48 fleets=225 convoys=74 events=38 ms=17.907 msAvg=0.626 msP99=10.866
+13:08:35.838 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:35.839 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:35.839 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:35.839 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=8
+13:08:35.839 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:35.839 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:35.840 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:35.840 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:36.122 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:36.122 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:36.122 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:36.122 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:36.122 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:36.123 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:36.123 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:36.123 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:36.123 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:36.179 STRAT shiplost ship=100012 tick=48 reason=junk
+13:08:36.209 WRECK cleanup count=9 removed=0 core=0 age=0 cap=0 linkedcap=0 activeCore=1
+13:08:36.420 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:36.420 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=3
+13:08:36.421 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:36.421 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:36.421 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:36.421 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:36.421 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:36.422 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:36.422 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:36.726 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:36.726 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:36.727 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:36.727 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=3
+13:08:36.727 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=2
+13:08:36.727 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:36.727 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:36.727 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:36.727 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:36.875 STRAT tick t=49 fleets=225 convoys=74 events=39 ms=6.113 msAvg=0.536 msP99=7.985
+13:08:36.875 STRAT event kind=ShipLost tick=48 ship-lost fleet=1 ship=100012 tick=48
+13:08:36.902 GW88 station produced id=20000 ore=39.9 iron=1020.49 supplies=1020.931 ammo=1011.031 fuel=1011.031 stats=ore:p=0,c=0.1,iron:p=13.1,c=21.6,supplies:p=36.7,c=22.1,ammo:p=36.7,c=0,fuel:p=36.7,c=0.4
+13:08:36.902 GW88 station repair id=20000 health=0.550 delta=0.050 suppliesBefore=1020.931 suppliesAfter=1020.881
+13:08:36.902 GW88 dev tuning wreckDelay=4 rebuildTicks=8
+13:08:36.907 GW88 station destroyed id=20003 destroyedAt=49 wreckBefore=1 wrecksNow=2 created=2
+13:08:36.915 GW88 event kind=StationDestroyed tick=49 a=0 b=2 station-destroyed station=20003 owner=0 by=2 tick=49
+13:08:37.037 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:37.037 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:37.037 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:37.037 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=9
+13:08:37.038 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=12
+13:08:37.038 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=11
+13:08:37.038 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:37.038 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:37.267 WRECK cleanup count=9 removed=0 core=0 age=0 cap=0 linkedcap=0 activeCore=2
+13:08:37.301 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:37.301 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:37.301 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=4
+13:08:37.301 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:37.301 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:37.301 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:37.301 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:37.301 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:37.301 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:37.561 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:37.562 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:37.562 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:37.562 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:37.562 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:37.562 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:37.562 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:37.562 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:37.562 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:37.838 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:37.839 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:37.839 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=4
+13:08:37.839 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:37.839 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:37.839 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=11
+13:08:37.839 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:08:37.839 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:37.839 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:37.898 STRAT tick t=50 fleets=225 convoys=74 events=41 ms=7.276 msAvg=0.284 msP99=3.502
+13:08:37.898 STRAT event kind=StationDestroyed tick=49 station-destroyed station=20003 owner=0 by=2 tick=49
+13:08:37.899 STRAT event kind=BattleResolved tick=50 battle tick=50 winner=1 lostA=3 lostB=2 powerA=4.3 powerB=5.8
+13:08:38.096 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:38.096 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:38.096 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:38.096 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:38.096 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:38.096 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:38.096 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=12
+13:08:38.096 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:38.097 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:38.365 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:38.366 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:38.366 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:38.366 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=9
+13:08:38.366 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:38.366 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=4
+13:08:38.366 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:38.366 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:38.628 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:38.628 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:38.628 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:38.628 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:38.628 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=2
+13:08:38.628 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:38.629 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:38.629 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:38.629 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:38.902 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:38.902 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:38.902 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:38.902 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:38.902 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:38.902 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=11
+13:08:38.902 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:38.902 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:38.902 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:38.902 STRAT tick t=51 fleets=225 convoys=74 events=42 ms=3.806 msAvg=0.206 msP99=2.252
+13:08:38.903 STRAT event kind=BattleResolved tick=51 battle tick=51 winner=1 lostA=1 lostB=5 powerA=23.6 powerB=11.1
+13:08:39.199 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:39.200 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:39.200 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:39.200 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:39.200 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:39.200 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:39.200 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:39.200 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:39.453 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:39.453 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:39.453 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:39.453 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:39.453 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=1
+13:08:39.453 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=11
+13:08:39.454 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:39.454 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:39.454 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:39.726 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:39.726 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:39.726 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:39.726 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:39.726 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:39.726 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:39.726 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:39.726 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:39.928 STRAT tick t=52 fleets=225 convoys=74 events=42 ms=3.973 msAvg=0.206 msP99=2.23
+13:08:40.005 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:40.005 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:40.005 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:40.005 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=3
+13:08:40.005 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:40.005 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=3
+13:08:40.006 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:40.006 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:40.006 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:40.283 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:40.283 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:40.283 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:40.283 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:40.283 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:40.284 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:40.284 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:40.284 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:40.284 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:40.530 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=9
+13:08:40.530 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:40.530 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:40.530 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:40.530 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=11
+13:08:40.530 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:40.530 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:40.530 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:40.810 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:40.811 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:40.811 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:40.811 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:40.811 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:40.811 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:40.811 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:40.811 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:40.811 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:40.951 STRAT tick t=53 fleets=225 convoys=74 events=42 ms=2.624 msAvg=0.204 msP99=1.893
+13:08:41.033 WORLD perf label=startup radius=425000 fpsAvg=53.9 fpsMin=5.9 fpsP5=26.5 frameMsAvg=18.57 frameMsP95=37.69 frameMsMax=170.12 frames=600 elapsedSec=11.1 ships=94 doodads=65 end=auto clockScale=1 suspends=0 pausedFrames=155 slowFrames=60 slowAt=1.4,1.5,1.5,1.6,1.6,1.7,1.8,1.9,2.3,2.4,2.4,2.5
+13:08:41.096 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:41.096 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:41.096 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:41.096 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:41.097 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:41.097 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:41.097 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:41.097 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:41.097 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:41.378 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:41.378 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:41.378 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:41.379 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:41.379 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:41.379 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:41.379 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:41.379 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:41.650 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:41.650 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:41.650 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=4
+13:08:41.650 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:41.650 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:41.650 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:41.650 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:41.650 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:41.651 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:41.902 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:41.902 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:41.902 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:41.902 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:41.902 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=3
+13:08:41.902 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:41.902 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:41.902 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:41.902 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:42.172 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=10
+13:08:42.172 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:42.173 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:42.173 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:42.173 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:42.173 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=11
+13:08:42.173 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:42.173 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:42.439 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:42.439 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:42.439 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=3
+13:08:42.439 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=9
+13:08:42.440 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:42.440 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:42.440 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:42.440 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:42.711 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:42.711 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:42.712 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:42.712 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:42.712 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:42.712 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:42.712 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:42.712 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:42.712 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:42.977 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:42.977 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=9
+13:08:42.977 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=4
+13:08:42.977 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:42.978 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:42.978 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:42.978 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:42.978 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:42.978 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:43.255 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:43.255 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:43.256 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:43.256 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:43.256 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:43.256 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:43.256 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:43.515 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=2
+13:08:43.515 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:43.515 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:43.515 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:43.515 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:43.515 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=11
+13:08:43.515 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:43.515 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:43.515 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:43.790 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:43.790 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:43.790 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:43.790 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:43.791 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:43.791 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:43.791 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:43.791 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:43.791 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:44.049 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:44.049 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:44.049 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:44.049 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=3
+13:08:44.049 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:44.049 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:44.050 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:44.050 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:44.318 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:44.318 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:44.318 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:44.318 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:44.318 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=9
+13:08:44.318 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:44.318 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:44.318 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:44.319 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:44.583 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=10
+13:08:44.583 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=1
+13:08:44.583 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:44.584 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:44.584 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:44.584 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=5
+13:08:44.584 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:44.584 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:44.847 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:44.848 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=3
+13:08:44.848 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:44.848 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:44.848 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:44.848 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:44.848 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=11
+13:08:44.848 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:44.848 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:44.994 STRAT event kind=StationBuilt tick=57 station-built station=20003 faction=0 defense=1.5 tick=57
+13:08:45.007 GW88 event kind=StationBuilt tick=57 a=0 b=-1 station-built station=20003 faction=0 defense=1.5 tick=57
+13:08:45.007 GW88 station rebuilt id=20003 rebuilt=true health=1.00 defense=1.50 wrecksCreated=13 salvaged=13 built=1 activeWrecks=0
+13:08:45.021 COMPANY op=assemble ok=true err= convoy=10076 amount=0 money=95734
+13:08:45.021 GW88 convoy assemble ok=true err= convoy=10076 resource=ore qty=10 from=20000 to=20001 money=95734
+13:08:45.021 GW88 dev market station=20000 faction=0 midTick=1 reputation=25
+13:08:45.024 COMPANY op=market ok=true err= convoy=0 amount=0 money=95734
+13:08:45.024 COMPANY market phase=Middle super_engine=25000 available=true reason=ok goods=10
+13:08:45.024 GW88 market describe ok=true err=
+13:08:45.024 COMPANY op=buy-engine ok=true err= convoy=0 amount=25000 money=70734
+13:08:45.025 GW88 market buy-engine ok=true err= owned=1
+13:08:45.032 COMPANY op=assemble ok=true err= convoy=10077 amount=0 money=66468
+13:08:45.032 GW88 market assemble-super ok=true err= convoy=10077 superSent=1 owned=0
+13:08:45.032 COMPANY op=buy-engine ok=true err= convoy=0 amount=25000 money=41468
+13:08:45.033 COMPANY op=sell-engine ok=true err= convoy=0 amount=12500 money=53968
+13:08:45.033 GW88 market sell-engine buy2=true sell=true err= sold=1 owned=0 money=53968
+13:08:45.033 GW88 dev raid chance=1 shipLoss=0 cargoLoss=0.5
+13:08:45.042 GW88 convoy state=Loading tick=57 id=10076 money=53968 robbed=0 arrived=0 income=12500
+13:08:45.277 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:45.277 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:45.277 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=2
+13:08:45.277 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:45.277 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:45.277 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:45.278 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:45.278 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:45.537 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:45.538 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=9
+13:08:45.538 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:45.538 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=1
+13:08:45.538 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:45.538 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:45.538 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:08:45.538 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:45.538 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:45.816 STRAT cmd record=F1 mode=patrol cmd=Move target=-96849,308150 targetId=- ships=1
+13:08:45.816 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:45.816 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:45.816 STRAT cmd record=F82 mode=move cmd=Move target=120448,30737 targetId=- ships=3
+13:08:45.816 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=8
+13:08:45.816 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:45.816 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:45.816 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:45.817 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:46.080 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:46.080 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=4
+13:08:46.081 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:46.081 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:46.081 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:46.081 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:46.081 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:46.187 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10001 cause=transit cargo=40
+13:08:46.187 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10002 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10003 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10004 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10005 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10006 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10007 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10008 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10009 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10011 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10012 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10013 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10014 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10015 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10016 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10017 cause=transit cargo=40
+13:08:46.188 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10018 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10019 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10020 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10021 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10022 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10023 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10024 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10025 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10026 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10027 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10028 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10029 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10030 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10031 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10034 cause=transit cargo=40
+13:08:46.189 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10035 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10036 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10037 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10038 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10039 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10040 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10041 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10042 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10043 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10044 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10045 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10046 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10047 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10048 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10049 cause=transit cargo=40
+13:08:46.190 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10050 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10051 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10052 cause=transit cargo=30
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10053 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10054 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10055 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10056 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10057 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10058 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10059 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10060 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10061 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10062 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10063 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10064 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10065 cause=transit cargo=40
+13:08:46.191 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10068 cause=transit cargo=40
+13:08:46.192 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10069 cause=transit cargo=40
+13:08:46.192 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10070 cause=transit cargo=40
+13:08:46.192 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10071 cause=transit cargo=40
+13:08:46.192 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10072 cause=transit cargo=40
+13:08:46.192 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10073 cause=transit cargo=40
+13:08:46.192 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10074 cause=transit cargo=40
+13:08:46.192 STRAT event kind=ConvoyRaided tick=58 raided convoy=C10075 cause=transit cargo=40
+13:08:46.193 GW88 dev convoy 10076 stateTicks=1 -> 29
+13:08:46.375 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:46.375 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:46.375 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:46.375 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=3
+13:08:46.375 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=10
+13:08:46.375 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:46.376 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:46.376 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:46.376 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:46.620 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:46.620 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:46.620 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=3
+13:08:46.620 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=3
+13:08:46.620 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=1
+13:08:46.620 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:46.620 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:46.620 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:46.621 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:46.886 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:46.887 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:46.887 STRAT cmd record=F13 mode=patrol cmd=Move target=91485,41045 targetId=- ships=2
+13:08:46.887 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:46.887 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=8
+13:08:46.887 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=11
+13:08:46.887 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:46.887 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:46.887 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:47.158 STRAT cmd record=F7 mode=move cmd=Move target=143216,129251 targetId=- ships=16
+13:08:47.158 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=8
+13:08:47.158 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:47.159 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=3
+13:08:47.159 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:47.159 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=11
+13:08:47.159 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:47.159 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:47.159 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10001 cause=transit cargo=20
+13:08:47.159 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10002 cause=transit cargo=20
+13:08:47.159 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10003 cause=transit cargo=20
+13:08:47.159 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10004 cause=transit cargo=20
+13:08:47.159 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10005 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10006 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10007 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10008 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10009 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10011 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10012 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10013 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10014 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10015 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10016 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10017 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10018 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10019 cause=transit cargo=20
+13:08:47.160 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10020 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10021 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10022 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10023 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10024 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10025 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10026 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10027 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10028 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10029 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10030 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10031 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10034 cause=transit cargo=20
+13:08:47.161 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10035 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10036 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10037 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10038 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10039 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10040 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10041 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10042 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10043 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10044 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10045 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10046 cause=transit cargo=20
+13:08:47.162 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10047 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10048 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10049 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10050 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10051 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10052 cause=transit cargo=15
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10053 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10055 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10056 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10057 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10058 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10059 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10060 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10061 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10062 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10063 cause=transit cargo=20
+13:08:47.163 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10064 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10065 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10068 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10069 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10070 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10071 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10072 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10073 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10074 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRaided tick=59 raided convoy=C10075 cause=transit cargo=20
+13:08:47.164 STRAT event kind=ConvoyRobbed tick=59 robbed convoy=C10076 cause=transit cargo=5
+13:08:47.177 GW88 event kind=ConvoyRobbed tick=59 a=0 b=-1 robbed convoy=C10076 cause=transit cargo=5
+13:08:47.177 GW88 convoy state=EnRoute tick=59 id=10076 money=53968 robbed=1 arrived=0 income=12500
+13:08:47.178 GW88 convoy robbed id=10076 robbed=1 cargoLostUnits=5 cargoLostValue=20 cargo=ore
+13:08:47.178 GW88 dev convoy 10076 nudge to=20001 from=(76174,38662)
+13:08:47.447 STRAT cmd record=F7 mode=move cmd=Move target=143216,129251 targetId=- ships=9
+13:08:47.448 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=2
+13:08:47.448 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:47.448 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=8
+13:08:47.448 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:47.448 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=5
+13:08:47.448 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:47.716 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:47.716 STRAT cmd record=F7 mode=move cmd=Move target=143216,129251 targetId=- ships=9
+13:08:47.717 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=6
+13:08:47.717 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:47.717 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:47.717 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:47.717 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:47.717 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:47.717 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:47.986 STRAT cmd record=F7 mode=move cmd=Move target=143216,129251 targetId=- ships=6
+13:08:47.986 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=2
+13:08:47.986 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:47.986 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:47.986 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:47.986 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:47.986 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:47.986 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:48.180 GW88 convoy state=Unloading tick=60 id=10076 money=53968 robbed=1 arrived=0 income=12500
+13:08:48.246 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:48.246 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=16
+13:08:48.246 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:08:48.246 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:48.246 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:48.246 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:48.246 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:48.246 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:48.247 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:48.514 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:48.514 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:48.514 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:48.514 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:48.514 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:48.515 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:48.515 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:48.515 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:48.779 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:48.779 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=2
+13:08:48.779 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=8
+13:08:48.779 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:48.779 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:48.779 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:48.779 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:48.779 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:48.779 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:49.046 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:49.046 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:49.046 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:08:49.046 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:49.046 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:49.046 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:49.047 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:49.047 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:49.172 STRAT event kind=BattleResolved tick=61 battle tick=61 winner=0 lostA=3 lostB=1 powerA=4.1 powerB=6.2
+13:08:49.185 GW88 dev convoy 10076 stateTicks=1 -> 29
+13:08:49.312 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:49.312 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=1
+13:08:49.312 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:49.312 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:49.313 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:49.313 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:49.313 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:49.313 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:49.583 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:49.583 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=3
+13:08:49.583 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=6
+13:08:49.583 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:49.583 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:49.583 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:49.583 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:49.583 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:49.583 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:49.918 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:49.919 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:08:49.919 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:49.919 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:49.919 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=12
+13:08:49.919 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:08:49.919 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:49.919 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:50.161 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:50.162 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:50.162 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:50.162 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:50.162 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:50.162 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=5
+13:08:50.162 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:50.162 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:50.162 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:50.227 STRAT event kind=ConvoyArrived tick=62 arrived convoy=C10076 station=20001 income=23
+13:08:50.228 GW88 event kind=ConvoyArrived tick=62 a=0 b=-1 arrived convoy=C10076 station=20001 income=23
+13:08:50.228 GW88 convoy state=Returning tick=62 id=10076 money=47030 robbed=1 arrived=1 income=12523
+13:08:50.228 GW88 dev convoy 10076 nudge from=20000
+13:08:50.432 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:50.432 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:50.432 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:50.432 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:50.432 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:50.432 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:50.432 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:50.432 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:50.433 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:50.697 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:50.697 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:50.697 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:50.697 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:50.697 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:50.697 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:50.697 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:50.697 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:50.967 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:50.967 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:50.967 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:50.968 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=3
+13:08:50.968 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:50.968 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:50.968 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:50.968 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:08:50.968 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:51.237 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:51.237 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=3
+13:08:51.237 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:51.237 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:51.237 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:51.237 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:51.237 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:51.237 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:51.250 GW88 convoy state=Loading tick=63 id=10076 money=47030 robbed=1 arrived=1 income=12523
+13:08:51.250 GW88 convoy done id=10076 arrived=1 robbed=1 income=12523 expenses=8532 cargoLostValue=20
+13:08:51.258 GW88 tunnel config enabled=true scale=10 radius=2000
+13:08:51.258 GW88 tunnel pair id=1 active=0 a=2033 b=2073 A=(-185041,267426) B=(-5238,148110)
+13:08:51.258 GW88 tunnel pair id=2 active=1 a=2068 b=2065 A=(-190462,15457) B=(-84157,-135581)
+13:08:51.258 GW88 tunnel pair id=3 active=0 a=2016 b=2074 A=(159489,155349) B=(-58946,-286518)
+13:08:51.269 GW88 tunnel probe spawned ship=4749C413 tunnel=2 len=184697 restored=0
+13:08:51.282 TUNNEL enter ship=4749C413 tunnel=2 dir=A>B speed=97.8 tick=1897 pos=(-137304,-60066)
+13:08:51.290 GW88 tunnel tele simSec=0.03 along=92355 speed=97.8 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:51.497 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:51.497 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:51.497 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:08:51.497 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=3
+13:08:51.497 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:51.497 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:51.498 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:51.498 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:51.498 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:51.768 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:51.769 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:51.769 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=7
+13:08:51.769 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:51.769 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:51.769 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:51.769 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=11
+13:08:51.769 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:08:51.769 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:51.770 GW88 tunnel tele simSec=0.53 along=92404 speed=98.7 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:52.033 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:52.034 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=2
+13:08:52.034 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:52.034 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:52.034 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:52.034 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:52.034 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:52.244 STRAT event kind=StationDestroyed tick=64 station-destroyed station=20201 owner=1 by=2 tick=64
+13:08:52.245 GW88 event kind=StationDestroyed tick=64 a=1 b=2 station-destroyed station=20201 owner=1 by=2 tick=64
+13:08:52.266 TUNNEL tele ship=4749C413 tunnel=2 along=92455 lat=2 speed=103.5 vAlong=103.5 factor=0.000497 boost=none tick=1927
+13:08:52.274 GW88 tunnel tele simSec=1.03 along=92455 speed=103.5 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:52.303 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:52.303 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:52.303 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=6
+13:08:52.303 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:52.303 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=8
+13:08:52.303 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:52.303 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:52.303 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:52.304 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:52.561 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:52.561 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:52.561 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=2
+13:08:52.562 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:52.562 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:52.562 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:52.562 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=5
+13:08:52.562 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:52.562 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:52.774 GW88 tunnel tele simSec=1.53 along=92508 speed=111.1 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:52.834 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:52.834 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:52.835 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:08:52.835 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:52.835 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:52.835 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:52.835 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:52.835 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:08:52.835 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:53.108 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:53.108 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=9
+13:08:53.108 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:53.109 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:53.109 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:53.109 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:53.109 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=5
+13:08:53.109 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:53.288 TUNNEL tele ship=4749C413 tunnel=2 along=92566 lat=2 speed=119.2 vAlong=119.2 factor=0.000497 boost=none tick=1957
+13:08:53.309 GW88 tunnel tele simSec=2.03 along=92566 speed=119.2 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:53.408 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:53.409 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:53.409 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:53.409 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:53.409 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=8
+13:08:53.409 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:53.409 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:53.409 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:08:53.409 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:53.670 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:53.670 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:08:53.670 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:53.671 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:53.671 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:53.671 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=12
+13:08:53.671 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:53.800 GW88 tunnel tele simSec=2.53 along=92628 speed=126.9 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:53.943 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:53.944 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:53.944 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=2
+13:08:53.944 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:53.944 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:53.944 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:53.944 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:53.944 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:08:53.944 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:54.201 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:54.202 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:54.202 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:08:54.202 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:54.202 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=4
+13:08:54.202 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:54.202 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:54.202 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:54.275 STRAT event kind=BattleResolved tick=66 battle tick=66 winner=1 lostA=4 lostB=1 powerA=3.9 powerB=128.2
+13:08:54.275 STRAT event kind=FleetDestroyed tick=66 fleet-destroyed faction=0 id=61
+13:08:54.301 TUNNEL tele ship=4749C413 tunnel=2 along=92693 lat=2 speed=134.1 vAlong=134.1 factor=0.000497 boost=none tick=1987
+13:08:54.309 GW88 tunnel tele simSec=3.03 along=92693 speed=134.1 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:54.473 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:54.474 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:54.474 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:54.474 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:54.474 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:54.474 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:54.474 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:54.474 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:54.474 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:54.742 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:54.742 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:54.742 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:54.742 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:54.742 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:54.742 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=4
+13:08:54.742 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:08:54.743 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:54.743 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:54.795 GW88 tunnel tele simSec=3.53 along=92762 speed=141.1 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:55.004 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=9
+13:08:55.005 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:08:55.005 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:55.005 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:55.005 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:55.005 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:55.005 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:55.005 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:55.298 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:55.298 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:55.298 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:08:55.298 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:55.298 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:55.298 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:55.298 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=5
+13:08:55.298 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:55.299 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:55.334 TUNNEL tele ship=4749C413 tunnel=2 along=92834 lat=2 speed=148 vAlong=148 factor=0.000497 boost=none tick=2017
+13:08:55.342 GW88 tunnel tele simSec=4.03 along=92834 speed=148.0 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:55.577 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:55.577 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:55.577 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:55.577 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:55.577 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:55.577 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:55.577 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:55.577 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:55.577 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:55.859 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:55.859 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:55.859 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=7
+13:08:55.859 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:55.859 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:55.859 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:55.859 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:55.860 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:55.860 GW88 tunnel tele simSec=4.53 along=92910 speed=155.0 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:56.111 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:56.111 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:56.111 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=1
+13:08:56.111 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=3
+13:08:56.111 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:56.111 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:08:56.112 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:56.112 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:56.112 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:56.329 STRAT event kind=BattleResolved tick=68 battle tick=68 winner=0 lostA=0 lostB=4 powerA=24.0 powerB=3.6
+13:08:56.329 STRAT event kind=FleetDestroyed tick=68 fleet-destroyed faction=1 id=178
+13:08:56.347 TUNNEL tele ship=4749C413 tunnel=2 along=92990 lat=2 speed=162 vAlong=162 factor=0.000497 boost=none tick=2047
+13:08:56.365 GW88 tunnel tele simSec=5.03 along=92990 speed=162.0 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:56.390 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:56.390 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=11
+13:08:56.390 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=7
+13:08:56.390 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:56.391 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:56.391 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:56.391 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:56.391 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:56.391 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:08:56.653 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:56.653 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=3
+13:08:56.653 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:56.653 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:56.654 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:56.654 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:56.654 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:56.654 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:56.843 GW88 tunnel tele simSec=5.53 along=93073 speed=169.0 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:56.918 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:56.918 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:56.918 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:08:56.918 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=3
+13:08:56.919 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=2
+13:08:56.919 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=4
+13:08:56.919 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:56.919 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:56.919 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:57.188 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:57.188 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:08:57.188 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=8
+13:08:57.188 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=12
+13:08:57.188 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:57.188 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:57.189 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:57.345 TUNNEL tele ship=4749C413 tunnel=2 along=93159 lat=2 speed=176 vAlong=176 factor=0.000497 boost=none tick=2077
+13:08:57.354 GW88 tunnel tele simSec=6.03 along=93159 speed=176.0 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:57.452 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:57.452 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:08:57.452 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:57.452 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:57.452 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:57.453 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:08:57.453 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:57.453 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:57.712 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:57.712 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:08:57.713 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:08:57.713 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:57.713 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:57.713 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:08:57.713 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:08:57.713 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:57.713 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:08:57.851 GW88 tunnel tele simSec=6.53 along=93249 speed=182.9 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:57.970 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=8
+13:08:57.970 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:57.970 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:57.970 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:57.971 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=11
+13:08:57.971 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=11
+13:08:57.971 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:57.971 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:58.251 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:58.252 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:08:58.252 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:58.252 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:58.252 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:08:58.252 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=4
+13:08:58.252 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=4
+13:08:58.252 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:58.252 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:58.346 TUNNEL tele ship=4749C413 tunnel=2 along=93342 lat=2 speed=189.9 vAlong=189.9 factor=0.000497 boost=none tick=2107
+13:08:58.354 GW88 tunnel tele simSec=7.03 along=93342 speed=189.9 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:58.524 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:58.524 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:58.524 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:08:58.525 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:58.525 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=9
+13:08:58.525 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=11
+13:08:58.525 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=14
+13:08:58.525 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:58.525 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:08:58.781 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:58.781 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:08:58.781 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:08:58.781 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:58.781 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=3
+13:08:58.781 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=5
+13:08:58.781 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:58.781 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:08:58.781 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:58.850 GW88 tunnel tele simSec=7.53 along=93439 speed=196.9 drag=1 scale=10 super=1.26 tid=2 dir=1
+13:08:59.045 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:59.045 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:08:59.045 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:08:59.045 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:59.046 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:59.046 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:08:59.046 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=8
+13:08:59.046 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:59.046 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:59.315 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:59.315 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=9
+13:08:59.315 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=6
+13:08:59.315 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:59.315 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:08:59.315 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:08:59.315 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:08:59.315 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:59.315 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:08:59.315 STRAT event kind=BattleResolved tick=71 battle tick=71 winner=1 lostA=3 lostB=2 powerA=4.2 powerB=4.8
+13:08:59.328 GW88 tunnel result simSec=8.00 maxSpeed=203.4 sawDrag=true maxScale=10 maxSuper=1.26 tid=2 dir=1
+13:08:59.330 GW88 scenario done tick=71 money=47030 income=12523 expenses=8532 sent=2 arrived=1 robbed=1 lost=0 enginesOwned=0 enginesBought=2 enginesSold=1 wrecksCreated=32 wreckedSalvaged=23
+13:08:59.583 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=3
+13:08:59.583 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=1
+13:08:59.583 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:08:59.583 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:59.583 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:08:59.583 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=12
+13:08:59.583 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:08:59.583 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=4
+13:08:59.848 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:08:59.848 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=10
+13:08:59.848 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=6
+13:08:59.848 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=3
+13:08:59.848 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:08:59.848 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=5
+13:08:59.848 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:08:59.848 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:08:59.848 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:09:00.112 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:09:00.113 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:09:00.113 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:09:00.113 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:09:00.113 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:09:00.113 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:09:00.113 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:09:00.324 STRAT event kind=StationBuilt tick=72 station-built station=20201 faction=1 defense=1.5 tick=72
+13:09:00.381 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:09:00.381 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=6
+13:09:00.381 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:09:00.381 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:09:00.381 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=6
+13:09:00.381 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:09:00.391 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1 partial=1
+13:09:00.654 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=6
+13:09:00.654 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:09:00.654 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=5
+13:09:00.654 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=2
+13:09:00.654 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:09:00.654 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:09:00.654 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:09:00.655 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=10
+13:09:00.655 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:09:00.924 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:09:00.924 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:09:00.924 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:09:00.924 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:09:00.924 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:09:00.925 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=4
+13:09:00.925 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=4
+13:09:00.925 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:09:01.184 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:09:01.184 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=4
+13:09:01.184 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:09:01.184 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:09:01.184 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:09:01.184 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:09:01.185 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=13
+13:09:01.185 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=1
+13:09:01.185 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=2
+13:09:01.325 STRAT tick t=73 fleets=223 convoys=76 events=192 ms=2.545 msAvg=0.233 msP99=2.981
+13:09:01.464 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:09:01.464 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=4
+13:09:01.465 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:09:01.465 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=5
+13:09:01.465 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=9
+13:09:01.465 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:09:01.465 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:09:01.465 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:09:01.737 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=7
+13:09:01.737 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:09:01.737 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=1
+13:09:01.737 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=7
+13:09:01.737 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=7
+13:09:01.737 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=6
+13:09:01.737 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:09:01.737 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=5
+13:09:02.034 STRAT cmd record=F1 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:09:02.035 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:09:02.035 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=3
+13:09:02.035 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:09:02.035 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:09:02.035 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=8
+13:09:02.035 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=9
+13:09:02.035 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=2
+13:09:02.035 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=3
+13:09:02.301 STRAT cmd record=F7 mode=patrol cmd=Move target=109822,13869 targetId=- ships=6
+13:09:02.301 STRAT cmd record=F13 mode=move cmd=Move target=-39394,80695 targetId=- ships=5
+13:09:02.302 STRAT cmd record=F82 mode=move cmd=Move target=143119,129303 targetId=- ships=2
+13:09:02.302 STRAT cmd record=F109 mode=move cmd=Move target=66748,72453 targetId=- ships=6
+13:09:02.302 STRAT cmd record=F116 mode=move cmd=Move target=109822,13869 targetId=- ships=10
+13:09:02.302 STRAT cmd record=F119 mode=move cmd=Move target=118048,30737 targetId=- ships=7
+13:09:02.302 STRAT cmd record=F164 mode=attack cmd=Move target=110859,24065 targetId=- ships=3
+13:09:02.302 STRAT cmd record=C10000 mode=trade-to cmd=Move target=59957,26858 targetId=- ships=1
+13:09:02.372 STRAT event kind=BattleResolved tick=74 battle tick=74 winner=1 lostA=6 lostB=3 powerA=20.8 powerB=23.2

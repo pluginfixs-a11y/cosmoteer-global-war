@@ -53,7 +53,8 @@ public static class CompanyCycle
         {
             if (convoy.Ships[i] != null && convoy.Ships[i].Role == ShipRole.Transport) transports++;
         }
-        return Math.Max(1, transports);
+        // iceman-04 minor: no transports means no hold capacity (fail-closed), not a phantom 1.
+        return transports;
     }
 
     /// <summary>

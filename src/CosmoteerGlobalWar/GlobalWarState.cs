@@ -432,6 +432,17 @@ public static class GlobalWarStateRules
             if (!seenPairs.Contains(pair)) errors.Add("strategy.pendingGrace[" + i + "] unknown pair " + pair);
             if (grace.Ticks <= 0 || grace.Ticks >= StrategyConstants.PendingBreakGraceTicks) errors.Add("strategy.pendingGrace[" + i + "] invalid ticks " + grace.Ticks);
         }
+        // iceman-03 minor: one hash set of grace pairs instead of an O(B*G) nested scan.
+        HashSet<string>? gracePairs = null;
+        if (strategy.PendingGrace.Count > 0)
+        {
+            gracePairs = new HashSet<string>(StringComparer.Ordinal);
+            for (int g = 0; g < strategy.PendingGrace.Count; g++)
+            {
+                PendingGraceEntry? grace = strategy.PendingGrace[g];
+                if (grace != null) gracePairs.Add(grace.Pair ?? "");
+            }
+        }
         string? prevBreak = null;
         for (int i = 0; i < strategy.PendingBreaks.Count; i++)
         {
@@ -440,16 +451,9 @@ public static class GlobalWarStateRules
             if (prevBreak != null && string.CompareOrdinal(prevBreak, pair) >= 0) errors.Add("strategy.pendingBreaks not sorted or duplicate at " + pair);
             prevBreak = pair;
             if (!seenPairs.Contains(pair)) errors.Add("strategy.pendingBreaks[" + i + "] unknown pair " + pair);
-            if (strategy.PendingGrace.Count > 0)
+            if (gracePairs != null && gracePairs.Contains(pair))
             {
-                for (int g = 0; g < strategy.PendingGrace.Count; g++)
-                {
-                    if (strategy.PendingGrace[g] != null && string.Equals(strategy.PendingGrace[g].Pair, pair, StringComparison.Ordinal))
-                    {
-                        errors.Add("strategy.pendingBreaks[" + i + "] also in pendingGrace " + pair);
-                        break;
-                    }
-                }
+                errors.Add("strategy.pendingBreaks[" + i + "] also in pendingGrace " + pair);
             }
         }
         // Bugfix (iceman-04 + Goldfish): negative LastEventId is corrupt even with an empty events list
@@ -804,6 +808,16 @@ public static class GlobalWarStateRules
     {
         if (strategy == null) return;
         strategy.Wrecks ??= new List<WreckRecord>();
+        // beam-03 + Goldfish major: drop corrupt null records, but compensate the conservation counter
+        // (every created wreck is active/salvaged/expired/discarded) so ValidateWrecks stays consistent.
+        int removedNulls = strategy.Wrecks.RemoveAll(w => w == null);
+        if (removedNulls > 0 && strategy.Economy != null)
+        {
+            long discarded = strategy.Economy.WrecksDiscarded;
+            if (discarded < 0) discarded = 0;
+            discarded = discarded > long.MaxValue - removedNulls ? long.MaxValue : discarded + removedNulls;
+            strategy.Economy.WrecksDiscarded = discarded;
+        }
         int maxId = 0;
         for (int i = 0; i < strategy.Wrecks.Count; i++)
         {
@@ -1782,7 +1796,8 @@ public static class GlobalWarStateCodec
         // 8.6b (reviewer): a v6 save written before 8.6b has no strategy.tunnels list; backfill it
         // here (not only on the first StrategySim.Tick) so the corridor never runs without
         // upkeep/limit/cooldown bookkeeping for a frame.
-        if (state.Strategy != null && state.Strategy.Tunnels == null && state.World != null)
+        // beam-03: an empty list (Count == 0) is as uninitialized as null for a v6 save.
+        if (state.Strategy != null && (state.Strategy.Tunnels == null || state.Strategy.Tunnels.Count == 0) && state.World != null)
         {
             state.Strategy.Tuning ??= new StrategyTuning();
             GlobalWar.Core.Tunnels.TunnelSim.EnsureRecords(state.Strategy, state.World);

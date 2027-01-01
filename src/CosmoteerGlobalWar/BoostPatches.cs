@@ -188,11 +188,12 @@ internal static class BoostPatches
         // Never return Force = 0 for a thruster: ThrusterManager divides by the squared thruster
         // SRF, and a zero force produces a zero vector -> 0/0 NaN -> crash in UncomittedActivationLevel.
         // An inactive super engine is instead disabled by clamping its activation range to zero.
-        bool isSuper = BoostManager.IsSuperEngine(part);
         if (!BoostManager.TryGetState(ship, out ShipBoostState state))
         {
             return;
         }
+        // iceman-01 major: only pay the part-ID compare for ships that actually have boost state.
+        bool isSuper = BoostManager.IsSuperEngine(part);
         if (isSuper && !state.Timers.SuperEnginesActive)
         {
             return;

@@ -77,7 +77,8 @@ public static class EconomyRules
                 ConvoyOrderRecord? o = economy.ConvoyOrders[i];
                 if (o != null && o.Id > max) max = o.Id;
             }
-            economy.NextConvoyOrderId = max + 1;
+            // iceman-04 major: clamp like ship orders so max == int.MaxValue never overflows to int.MinValue.
+            economy.NextConvoyOrderId = max >= int.MaxValue ? int.MaxValue : max + 1;
         }
     }
 

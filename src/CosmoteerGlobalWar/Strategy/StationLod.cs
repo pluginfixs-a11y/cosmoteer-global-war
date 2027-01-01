@@ -29,6 +29,9 @@ internal sealed class StationLodRuntime
     // this sim backoff so a station rebuilt by Core in the same session can materialize again.
     private const double PermanentRetrySimSeconds = 300.0;
     private const double HealthSyncEpsilon = 0.01f;
+    // iceman-03 major: save/bind flush must not freeze the main thread for 10 s on a stuck blueprint
+    // load. The existing abandon + transient retry (5 sim-s) path handles a slower load.
+    private const int SaveFlushWaitMs = 250;
 
     private sealed class LiveStationBinding
     {
@@ -69,6 +72,8 @@ internal sealed class StationLodRuntime
     private readonly List<Task<Ship>> _abandonedLoads = new List<Task<Ship>>();
     // iceman-06 perf: reusable key buffer for SyncLive (no per-frame List<int> allocation).
     private readonly List<int> _syncIds = new List<int>();
+    private readonly List<int> _runPassBusyIds = new List<int>(2);
+    private readonly List<int> _runPassBreakingIds = new List<int>();
 
     /// <summary>7.5 (iceman-05): invoked when a live sync actually mutates a station record (Health/Position).</summary>
     public Action? OnRecordMutated;
@@ -484,11 +489,14 @@ internal sealed class StationLodRuntime
                 return;
             }
             float maxR = state.World.RadiusMeters * StrategyInitializer.MaxPositionFraction;
-            var busyIds = new List<int>(2);
+            // iceman-01 minor: reuse per-pass scratch lists instead of allocating on every 0.25 s pass.
+            List<int> busyIds = _runPassBusyIds;
+            List<int> breakingIds = _runPassBreakingIds;
+            busyIds.Clear();
+            breakingIds.Clear();
             if (_matJob != null) busyIds.Add(_matJob.Id);
             if (_dematJob != null) busyIds.Add(_dematJob.Id);
             // 7.6: stations of a zone-broken pending pair are force-dematerialized (bypass pending protection).
-            var breakingIds = new List<int>();
             for (int i = 0; i < strategy.Stations.Count; i++)
             {
                 StationRecord candidate = strategy.Stations[i];
@@ -742,7 +750,7 @@ internal sealed class StationLodRuntime
             if (!task.IsCompleted)
             {
                 if (!blockWait) return; // keep loading off-thread; main thread does nothing this frame
-                try { task.Wait(10000); } catch { /* fault observed via GetAwaiter below */ }
+                try { task.Wait(SaveFlushWaitMs); } catch { /* fault observed via GetAwaiter below */ }
                 if (!task.IsCompleted)
                 {
                     _matJob = null;

@@ -300,6 +300,8 @@ public static class StrategySim
                 {
                     station.DestroyedAtTick = 0;
                     station.Health = 1f;
+                    // beam-03: a rebuilt station is a fresh one; never inherit capture immunity from its past life.
+                    station.CaptureImmuneUntilTick = 0;
                     station.Defense = MathF.Min(tuning.MaxStationDefense, station.Defense + tuning.StationRebuildDefenseBonus);
                     station.Inventory = StrategyInitializer.NewStationInventory();
                     // 8.2: return the contractual share of the insured stock on rebuild (recycled metric).
@@ -628,7 +630,8 @@ public static class StrategySim
                     if (convoy.IsPlayerCompany)
                     {
                         // 8.4: buy cargo first (money/stock); fuel/supplies are charged only when the convoy departs.
-                        Dictionary<int, SortedDictionary<string, float>> companyPrices = PriceTable.Build(state, ctx.World, tuning);
+                        // iceman-02 major: use the 600-tick Q75 price cache instead of a full rebuild per load.
+                        Dictionary<int, SortedDictionary<string, float>> companyPrices = EconomyCycle.Prices(state, ctx, tick, tuning);
                         if (!CompanyCycle.LoadCompanyCargo(state, ctx, convoy, from!, tick, tuning, companyPrices))
                         {
                             // No money/stock: stay Loading and retry after another LoadTicks window
@@ -730,7 +733,8 @@ public static class StrategySim
                     {
                         if (convoy.IsPlayerCompany)
                         {
-                            Dictionary<int, SortedDictionary<string, float>> companyPrices = PriceTable.Build(state, ctx.World, tuning);
+                            // iceman-02 major: same shared 600-tick price cache as the load path.
+                            Dictionary<int, SortedDictionary<string, float>> companyPrices = EconomyCycle.Prices(state, ctx, tick, tuning);
                             CompanyCycle.UnloadCompanyCargo(state, ctx, convoy, to, tick, tuning, companyPrices);
                         }
                         else

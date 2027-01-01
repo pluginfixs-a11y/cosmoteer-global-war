@@ -171,6 +171,10 @@ internal sealed class StrategyRuntime
         _moneyBaselineRevenue = float.IsFinite(rev) ? rev : 0f;
         _moneyBaselineCost = float.IsFinite(cost) ? cost : 0f;
         _moneyBaselineSpend = float.IsFinite(spend) ? spend : 0f;
+        // iceman-05 minor: company settlement baseline belongs to the same bind/load reset so a
+        // stale baseline from a previous save can never leak into the first settlement.
+        CompanyState? company = state?.Strategy?.Company;
+        _companyMoneyBaseline = company != null ? Math.Max(0, company.Money) : 0;
     }
 
     /// <summary>
@@ -183,7 +187,11 @@ internal sealed class StrategyRuntime
         // 8.3 (old-seam bughunt): clamp PlayerState.Money BEFORE the early returns below, so a negative
         // vanilla balance is repaired even when there are no pending NPC deltas this frame.
         PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
-        if (ps.Money < 0) ps.Money = 0;
+        if (ps.Money < 0)
+        {
+            ps.Money = 0;
+            _liveRevision++;
+        }
         state.Profile.Money = ps.Money;
         EconomyState? economy = state.Strategy?.Economy;
         if (economy == null) return;
@@ -237,7 +245,14 @@ internal sealed class StrategyRuntime
             if (next < money) _moneyBaselineSpend += money - next;
             money = next;
         }
-        if (money != ps.Money) ps.Money = Math.Max(0, money);
+        int appliedMoney = Math.Max(0, money);
+        if (appliedMoney != ps.Money)
+        {
+            ps.Money = appliedMoney;
+            // iceman-05 major: economy trade flows mutated the wallet outside the company bridge;
+            // bump the live revision so the integrity-hash cache and save header see it.
+            _liveRevision++;
+        }
         state.Profile.Money = ps.Money;
     }
 

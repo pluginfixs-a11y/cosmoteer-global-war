@@ -81,6 +81,7 @@ internal static class TunnelManager
             ClearFactors();
             // Live disable: never fake an exit with exitTick=0/simSec=0; just drop the state silently.
             ResetStates(logExit: false, reason: "disabled", now: 0.0, tick: 0);
+            _hasAnyState = false;
         }
         ModEntry.Log("TUNNEL config: enabled=" + Enabled + " scale=" + SpeedMultiplier.ToString("0.##", CultureInfo.InvariantCulture)
             + " radius=" + CorridorRadiusMeters.ToString("0.#", CultureInfo.InvariantCulture)
@@ -314,12 +315,14 @@ internal static class TunnelManager
         {
             ClearFactors();
             ResetStates(logExit: false, reason: "multiplayer", now: now, tick: tick);
+            _hasAnyState = false;
             return;
         }
         if (game.Mode is not GlobalWarGameModeManager gm)
         {
             ClearFactors();
             ResetStates(logExit: true, reason: "inactive", now: now, tick: tick);
+            _hasAnyState = false;
             return;
         }
         WorldModel? world = gm.State?.World;
@@ -328,6 +331,7 @@ internal static class TunnelManager
         {
             ClearFactors();
             ResetStates(logExit: true, reason: "inactive", now: now, tick: tick);
+            _hasAnyState = false;
             return;
         }
         List<TunnelPair>? active = null;
@@ -352,11 +356,17 @@ internal static class TunnelManager
         if (scale <= 1.0001)
         {
             // SpeedMultiplier 1.0 is a no-op tunnel: do not enter/suppress auto-cancel for zero speed gain.
-            active = null;
+            // beam-01 + Goldfish major: also drop existing corridor state (Inside/boost suppression) and
+            // the scan latch so a re-enabled corridor never skips LogExit/entry or keeps suppressing.
+            ClearFactors();
+            ResetStates(logExit: true, reason: "inactive", now: now, tick: tick);
+            _hasAnyState = false;
+            return;
         }
         if (active == null && !_hasAnyState)
         {
-            // iceman-06 perf: no active corridor and no corridor state was ever created - nothing to do.
+            // iceman-06 perf: no active corridor and no corridor state is inside - nothing to do.
+            _anyInside = false;
             return;
         }
         bool anyInside = false;
@@ -550,7 +560,9 @@ internal static class TunnelManager
                 ModEntry.LogOnce("TUNNEL ship tick error ship=" + ship.UniqueID + ": " + ex.GetType().Name + ": " + ex.Message);
             }
         }
+        // beam-01 minor: the scan latch follows the actual inside set instead of latching forever.
         _anyInside = anyInside;
+        _hasAnyState = anyInside;
     }
 
     private static void LogExit(Ship ship, ShipTunnelState state, double now, long tick, double speed, string reason)

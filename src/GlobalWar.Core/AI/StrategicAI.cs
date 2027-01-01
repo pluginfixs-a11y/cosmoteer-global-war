@@ -42,13 +42,19 @@ public static class StrategicAI
         {
             return;
         }
+        // beam-03 quickwin: a state without a factions container is corrupt/partial - no decisions
+        // instead of allocating a throwaway FactionState (fail-closed, keeps state unmutated).
+        if (state.Factions == null)
+        {
+            return;
+        }
         // 018 (F05): hostility to the player is evaluated every decision tick, not only when a new hunt
         // is dispatched: after capitulation (O-8) or a restored reputation existing hunters stand down.
         WarState war = state.War ??= new WarState();
         war.Stats ??= new WarStats();
         bool hostileToPlayer = WarSystem.IsHostile(state, factionId, ctx.World.PlayerFactionId)
             || (ctx.World.PlayerFactionId == factionId
-                && FactionModel.GetReputation(state.Factions ?? new FactionState(), factionId) <= FactionModel.HostileThreshold);
+                && FactionModel.GetReputation(state.Factions, factionId) <= FactionModel.HostileThreshold);
         if (!hostileToPlayer)
         {
             for (int i = 0; i < state.Fleets.Count; i++)
@@ -222,6 +228,12 @@ public static class StrategicAI
         {
             FleetRecord fleet = state.Fleets[i];
             if (fleet.Ships.Count == 0 || fleet.FactionId == factionId || fleet.State == FleetState.Retreat)
+            {
+                continue;
+            }
+            // beam-03: a fleet locked in a real pending battle cannot intercept anything, so it must
+            // not pull a defender away from the station.
+            if (InPendingPair(state, fleet))
             {
                 continue;
             }

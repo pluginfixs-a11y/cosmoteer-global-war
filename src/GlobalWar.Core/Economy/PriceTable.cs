@@ -31,12 +31,55 @@ public static class PriceTable
         float deficitMod = float.IsFinite(tuning.PriceDeficitModifier) ? tuning.PriceDeficitModifier : 0f;
         float surplusMod = float.IsFinite(tuning.PriceSurplusModifier) ? tuning.PriceSurplusModifier : 0f;
 
+        // iceman-02 major: one pass over events and pirate fleets/convoys builds the position lists,
+        // then each station checks distances against those lists (was O(stations*(events+fleets+convoys))).
+        // Semantics of the modifiers are unchanged: war events are filtered by kind/tick/window here,
+        // pirate positions by faction here, radii are applied per station.
+        var battlePositions = new List<WorldVector2>();
+        if (state.Events != null)
+        {
+            for (int i = 0; i < state.Events.Count; i++)
+            {
+                StrategyEvent ev = state.Events[i];
+                if (ev == null) continue;
+                if (ev.Kind != StrategyEventKind.BattleResolved && ev.Kind != StrategyEventKind.BattlePendingReal && ev.Kind != StrategyEventKind.RealBattleResolved) continue;
+                if (ev.Tick > tick) continue;
+                if (tick - ev.Tick > window) continue;
+                battlePositions.Add(ev.Position);
+            }
+        }
+        var piratePositions = new List<WorldVector2>();
+        if (state.Fleets != null)
+        {
+            for (int i = 0; i < state.Fleets.Count; i++)
+            {
+                FleetRecord fleet = state.Fleets[i];
+                if (fleet != null && fleet.FactionId == StrategyFactions.Pirates) piratePositions.Add(fleet.Position);
+            }
+        }
+        if (state.Convoys != null)
+        {
+            for (int i = 0; i < state.Convoys.Count; i++)
+            {
+                ConvoyRecord convoy = state.Convoys[i];
+                if (convoy != null && convoy.FactionId == StrategyFactions.Pirates) piratePositions.Add(convoy.Position);
+            }
+        }
+
         for (int s = 0; s < state.Stations.Count; s++)
         {
             StationRecord station = state.Stations[s];
             if (station == null) continue;
-            bool war = HasRecentBattle(state, station.Position, tick, window, warRadius);
-            bool pirate = HasNearbyPirate(state, station.Position, pirateRadius);
+            bool war = false;
+            for (int i = 0; i < battlePositions.Count; i++)
+            {
+                if (battlePositions[i].DistanceTo(station.Position) <= warRadius) { war = true; break; }
+            }
+            bool pirate = false;
+            for (int i = 0; i < piratePositions.Count; i++)
+            {
+                if (piratePositions[i].DistanceTo(station.Position) <= pirateRadius) { pirate = true; break; }
+            }
             var prices = new SortedDictionary<string, float>(StringComparer.Ordinal);
             for (int r = 0; r < ResourceCatalog.All.Count; r++)
             {
@@ -76,39 +119,4 @@ public static class PriceTable
         return result;
     }
 
-    private static bool HasRecentBattle(StrategyState state, WorldVector2 position, long tick, int window, float radius)
-    {
-        if (state.Events == null) return false;
-        for (int i = 0; i < state.Events.Count; i++)
-        {
-            StrategyEvent ev = state.Events[i];
-            if (ev == null) continue;
-            if (ev.Kind != StrategyEventKind.BattleResolved && ev.Kind != StrategyEventKind.BattlePendingReal && ev.Kind != StrategyEventKind.RealBattleResolved) continue;
-            if (ev.Tick > tick) continue;
-            if (tick - ev.Tick > window) continue;
-            if (ev.Position.DistanceTo(position) <= radius) return true;
-        }
-        return false;
-    }
-
-    private static bool HasNearbyPirate(StrategyState state, WorldVector2 position, float radius)
-    {
-        if (state.Fleets != null)
-        {
-            for (int i = 0; i < state.Fleets.Count; i++)
-            {
-                FleetRecord fleet = state.Fleets[i];
-                if (fleet != null && fleet.FactionId == StrategyFactions.Pirates && fleet.Position.DistanceTo(position) <= radius) return true;
-            }
-        }
-        if (state.Convoys != null)
-        {
-            for (int i = 0; i < state.Convoys.Count; i++)
-            {
-                ConvoyRecord convoy = state.Convoys[i];
-                if (convoy != null && convoy.FactionId == StrategyFactions.Pirates && convoy.Position.DistanceTo(position) <= radius) return true;
-            }
-        }
-        return false;
-    }
 }

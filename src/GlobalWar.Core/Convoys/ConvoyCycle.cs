@@ -31,6 +31,8 @@ public static class ConvoyCycle
         EconomyState? economy = state.Economy;
         if (economy == null) return;
         EconomyRules.EnsureEconomy(economy);
+        // iceman-04 major: exhausted id space must not overflow NextConvoyOrderId (mirrors ship orders).
+        if (economy.NextConvoyOrderId <= 0 || economy.NextConvoyOrderId == int.MaxValue) return;
         int minPerFaction = Math.Max(0, tuning.ConvoyMinPerFaction);
         int maxOrders = Math.Max(1, tuning.ConvoyMaxOrdersPerFaction);
         int minMining = Math.Max(0, tuning.ConvoyMinMiningPerFaction);
@@ -38,6 +40,8 @@ public static class ConvoyCycle
         int orderTicks = Math.Max(1, tuning.ConvoyOrderTicks);
         for (int fi = 0; fi < 2; fi++)
         {
+            // reviewer-fixes: the first faction may advance the counter to int.MaxValue; the second must not overflow it.
+            if (economy.NextConvoyOrderId >= int.MaxValue) break;
             int faction = fi == 0 ? StrategyFactions.CoalitionA : StrategyFactions.CoalitionB;
             if (WarSystem.IsCapitulated(state, faction)) continue;
             int live = 0;
@@ -99,7 +103,8 @@ public static class ConvoyCycle
                 {
                     float taken = EconomyRules.TakeStock(station, kv.Key, kv.Value);
                     if (taken > 0f) EconomyRules.RecordConsumed(economy, kv.Key, taken);
-                    value += kv.Value * EconomyCycle.PriceAt(prices, station.Id, kv.Key);
+                    // iceman-04 minor: spend reflects the stock actually taken, not the requested amount.
+                    value += taken * EconomyCycle.PriceAt(prices, station.Id, kv.Key);
                 }
                 EconomyCycle.AddShipyardSpend(economy, faction, EconomyRules.Round2(value));
                 var order = new ConvoyOrderRecord
