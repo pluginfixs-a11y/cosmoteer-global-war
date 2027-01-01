@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.War;
@@ -150,6 +151,8 @@ public sealed class FleetRecord
     public bool HuntPlayer { get; set; }
     /// <summary>Stage 6: tick of the last StrategicAI order assignment.</summary>
     public long LastOrderTick { get; set; }
+    /// <summary>8.3: fleet is responding to a convoy distress alert until this tick (0 = free).</summary>
+    public long ConvoyResponseUntilTick { get; set; }
 }
 
 public sealed class ConvoyRecord
@@ -166,6 +169,14 @@ public sealed class ConvoyRecord
     public List<ShipRecord> Ships { get; set; } = new List<ShipRecord>();
     public int StateTicks { get; set; }
     public long NextBattleTick { get; set; }
+    // 8.3 (schema v6): route tail [hubs..., ToStationId] (empty = direct) + Q81 state + abort refund.
+    public List<int> Route { get; set; } = new List<int>();
+    public int RouteIndex { get; set; }
+    public bool Aborted { get; set; }
+    public long NextRouteCheckTick { get; set; }
+    public int LastAbortedToStationId { get; set; }
+    public long AbortedToUntilTick { get; set; }
+    public float TripCost { get; set; }
 }
 
 public sealed class SectorState
@@ -234,6 +245,12 @@ public sealed class StrategyState
     /// <summary>8.1 (schema v6): Core economy state - ore deposits, shipyard orders.</summary>
     public EconomyState Economy { get; set; } = new EconomyState();
 
+    /// <summary>8.3: runtime-only de-dup of ConvoyRaided events (one per convoy per tick); never serialized.</summary>
+    [JsonIgnore]
+    public long RaidEventTick { get; set; }
+    [JsonIgnore]
+    public List<int> RaidEventConvoyIds { get; set; } = new List<int>();
+
     /// <summary>
     /// H4-M4: deep copy of the strategy state (no JSON) taken on the main thread before a
     /// background save serializes it. Isolated from the live state; produces the same StrategyHash.
@@ -287,7 +304,8 @@ public sealed class StrategyState
                     LastResupplyEventTick = f.LastResupplyEventTick,
                     TargetStationId = f.TargetStationId,
                     HuntPlayer = f.HuntPlayer,
-                    LastOrderTick = f.LastOrderTick
+                    LastOrderTick = f.LastOrderTick,
+                    ConvoyResponseUntilTick = f.ConvoyResponseUntilTick
                 });
             }
         }
@@ -310,7 +328,14 @@ public sealed class StrategyState
                     Cargo = c.Cargo == null ? new SortedDictionary<string, float>(System.StringComparer.Ordinal) : new SortedDictionary<string, float>(c.Cargo, System.StringComparer.Ordinal),
                     Ships = CloneShips(c.Ships),
                     StateTicks = c.StateTicks,
-                    NextBattleTick = c.NextBattleTick
+                    NextBattleTick = c.NextBattleTick,
+                    Route = c.Route == null ? new List<int>() : new List<int>(c.Route),
+                    RouteIndex = c.RouteIndex,
+                    Aborted = c.Aborted,
+                    NextRouteCheckTick = c.NextRouteCheckTick,
+                    LastAbortedToStationId = c.LastAbortedToStationId,
+                    AbortedToUntilTick = c.AbortedToUntilTick,
+                    TripCost = c.TripCost
                 });
             }
         }
@@ -475,6 +500,32 @@ public sealed class StrategyState
                 });
             }
         }
+        clone.ConvoysRobbed = economy.ConvoysRobbed;
+        clone.ConvoyCargoLost = economy.ConvoyCargoLost;
+        clone.ConvoysBuilt = economy.ConvoysBuilt;
+        clone.ConvoyResponses = economy.ConvoyResponses;
+        clone.ConvoysRerouted = economy.ConvoysRerouted;
+        clone.ConvoysAborted = economy.ConvoysAborted;
+        clone.NextConvoyOrderId = economy.NextConvoyOrderId;
+        if (economy.ConvoyOrders != null)
+        {
+            for (int i = 0; i < economy.ConvoyOrders.Count; i++)
+            {
+                ConvoyOrderRecord o = economy.ConvoyOrders[i];
+                if (o == null) { clone.ConvoyOrders.Add(null!); continue; }
+                clone.ConvoyOrders.Add(new ConvoyOrderRecord
+                {
+                    Id = o.Id,
+                    StationId = o.StationId,
+                    FactionId = o.FactionId,
+                    Kind = o.Kind,
+                    Transports = o.Transports,
+                    Escorts = o.Escorts,
+                    StartTick = o.StartTick,
+                    ReadyTick = o.ReadyTick
+                });
+            }
+        }
         return clone;
     }
 
@@ -523,7 +574,32 @@ public sealed class StrategyState
             ShipyardOrderIntervalTicks = t.ShipyardOrderIntervalTicks,
             FactoryRateFactor = t.FactoryRateFactor,
             FactoryPeriodTicks = t.FactoryPeriodTicks,
-            PricePeriodTicks = t.PricePeriodTicks
+            PricePeriodTicks = t.PricePeriodTicks,
+            ConvoyMinPerFaction = t.ConvoyMinPerFaction,
+            ConvoyMinMiningPerFaction = t.ConvoyMinMiningPerFaction,
+            ConvoyMaxOrdersPerFaction = t.ConvoyMaxOrdersPerFaction,
+            ConvoyOrderIntervalTicks = t.ConvoyOrderIntervalTicks,
+            ConvoyOrderTicks = t.ConvoyOrderTicks,
+            ConvoyMinTransports = t.ConvoyMinTransports,
+            ConvoyMaxTransports = t.ConvoyMaxTransports,
+            ConvoyMinEscorts = t.ConvoyMinEscorts,
+            ConvoyMaxEscorts = t.ConvoyMaxEscorts,
+            ConvoyMaxRouteHops = t.ConvoyMaxRouteHops,
+            RouteThreatRadiusMeters = t.RouteThreatRadiusMeters,
+            RouteThreatMemoryTicks = t.RouteThreatMemoryTicks,
+            RouteCheckIntervalTicks = t.RouteCheckIntervalTicks,
+            PirateRegionRadiusMeters = t.PirateRegionRadiusMeters,
+            PirateRaidChanceInPirateRegion = t.PirateRaidChanceInPirateRegion,
+            PirateRaidChanceElsewhere = t.PirateRaidChanceElsewhere,
+            PirateRaidCargoLossFraction = t.PirateRaidCargoLossFraction,
+            PirateBattleRobberyChanceWin = t.PirateBattleRobberyChanceWin,
+            PirateBattleRobberyChanceLose = t.PirateBattleRobberyChanceLose,
+            ConvoyRaidShipLossChance = t.ConvoyRaidShipLossChance,
+            ConvoyDistressRadiusMeters = t.ConvoyDistressRadiusMeters,
+            ConvoyRespondersMax = t.ConvoyRespondersMax,
+            ConvoyResponseHoldTicks = t.ConvoyResponseHoldTicks,
+            ConvoyFuelPerShipPerTrip = t.ConvoyFuelPerShipPerTrip,
+            ConvoySuppliesPerShipPerTrip = t.ConvoySuppliesPerShipPerTrip
         };
     }
 

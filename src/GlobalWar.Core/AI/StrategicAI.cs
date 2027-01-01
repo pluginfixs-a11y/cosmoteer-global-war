@@ -115,7 +115,7 @@ public static class StrategicAI
             {
                 continue;
             }
-            FleetRecord? defender = FindNearestFleet(state, factionId, station.Position, assigned, allowHuntingPlayer: false);
+            FleetRecord? defender = FindNearestFleet(state, factionId, station.Position, assigned, allowHuntingPlayer: false, tick: tick);
             if (defender == null)
             {
                 continue;
@@ -138,6 +138,11 @@ public static class StrategicAI
                 continue;
             }
             if (assigned.Contains(fleet.Id) || fleet.State == FleetState.Retreat || fleet.HuntPlayer)
+            {
+                continue;
+            }
+            // 8.3 (Q71/Q80): a fleet responding to a convoy distress alert keeps its intercept order.
+            if (tick < fleet.ConvoyResponseUntilTick)
             {
                 continue;
             }
@@ -190,7 +195,7 @@ public static class StrategicAI
             if (totalPower >= tuning.PlayerThreatThresholdPower && hostileToPlayer && cooldownReady)
             {
                 WorldVector2 targetPos = ctx.PlayerAssets[strongestIndex].Position;
-                FleetRecord? hunter = FindNearestFleet(state, factionId, targetPos, assigned, allowHuntingPlayer: true);
+                FleetRecord? hunter = FindNearestFleet(state, factionId, targetPos, assigned, allowHuntingPlayer: true, tick: tick);
                 if (hunter != null)
                 {
                     hunter.State = FleetState.Attack;
@@ -240,7 +245,7 @@ public static class StrategicAI
         return attacker != null;
     }
 
-    private static FleetRecord? FindNearestFleet(StrategyState state, int factionId, WorldVector2 pos, HashSet<int> assigned, bool allowHuntingPlayer)
+    private static FleetRecord? FindNearestFleet(StrategyState state, int factionId, WorldVector2 pos, HashSet<int> assigned, bool allowHuntingPlayer, long tick = 0)
     {
         FleetRecord? best = null;
         float bestDist = float.MaxValue;
@@ -250,6 +255,10 @@ public static class StrategicAI
         {
             FleetRecord fleet = state.Fleets[i];
             if (fleet.FactionId != factionId || fleet.Ships.Count == 0 || InPendingPair(state, fleet))
+            {
+                continue;
+            }
+            if (tick < fleet.ConvoyResponseUntilTick)
             {
                 continue;
             }

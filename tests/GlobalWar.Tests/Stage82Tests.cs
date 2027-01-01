@@ -222,7 +222,14 @@ public class Stage82Tests
         StrategyState war = NewState();
         ConvoyRecord wconvoy = war.Convoys.First(c => c.Kind == ConvoyKind.Trade && c.FactionId == StrategyFactions.CoalitionA);
         StationRecord wfrom = war.Stations.Single(s => s.Id == wconvoy.FromStationId);
-        StationRecord wto = war.Stations.Single(s => s.Id == wconvoy.ToStationId);
+        // 8.3: an event at the source marks stations within the Q81 threat radius as unsafe, so keep the
+        // destination far enough from the source that PlanTrip keeps it when loading.
+        StationRecord wto = war.Stations
+            .Where(s => s.FactionId == StrategyFactions.CoalitionA && s.DestroyedAtTick == 0 && s.Id != wfrom.Id
+                && s.Position.DistanceTo(wfrom.Position) > 40_000f)
+            .OrderBy(s => s.Id)
+            .First();
+        wconvoy.ToStationId = wto.Id;
         foreach (string key in StrategyInitializer.TradeGoods) { wfrom.Inventory[key] = 5000f; wto.Inventory[key] = 5000f; }
         StrategySim.AddEvent(war, StrategyEventKind.BattleResolved, 0, 1, wfrom.Position, "test-war-source");
         wconvoy.State = ConvoyState.Loading;

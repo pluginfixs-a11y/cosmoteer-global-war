@@ -330,7 +330,7 @@ internal static class StrategyAdapter
         }
     }
 
-    public static void CaptureSummary(Ship ship, ShipRecord record)
+    public static void CaptureSummary(Ship ship, ShipRecord record, bool captureCargo = true)
     {
         try
         {
@@ -366,13 +366,18 @@ internal static class StrategyAdapter
             record.Fuel = Math.Clamp(fuel, 0f, 100f);
             record.Energy = Math.Clamp(energy, 0f, 100f);
             record.Supplies = Math.Clamp((record.Ammo + record.Fuel + record.Energy) / 3f, 0f, 100f);
-            record.Cargo.Clear();
-            for (int i = 0; i < CargoMap.Length; i++)
+            // 8.3: convoy ships keep ConvoyRecord.Cargo as the single economic cargo source; the native
+            // ship cargo summary is only captured for fleets (ShipRecord.Cargo stays untouched for convoys).
+            if (captureCargo)
             {
-                float amount = ResourceTotal(ship, CargoMap[i].ResourceId);
-                if (amount > 0f)
+                record.Cargo.Clear();
+                for (int i = 0; i < CargoMap.Length; i++)
                 {
-                    record.Cargo[CargoMap[i].CargoKey] = amount;
+                    float amount = ResourceTotal(ship, CargoMap[i].ResourceId);
+                    if (amount > 0f)
+                    {
+                        record.Cargo[CargoMap[i].CargoKey] = amount;
+                    }
                 }
             }
         }

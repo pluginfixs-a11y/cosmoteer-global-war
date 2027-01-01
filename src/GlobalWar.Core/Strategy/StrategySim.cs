@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using GlobalWar.Core.AI;
+using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.Territory;
@@ -36,6 +37,12 @@ public sealed class StrategyTickContext
     /// <summary>7.6: zone-broken pending pairs that left PendingPairs on this tick (runtime closes their real battles silently).</summary>
     public List<string> BrokenPendingScratch { get; } = new List<string>();
     public List<(FleetRecord, ShipRecord)> FleetShipIndexScratch { get; } = new List<(FleetRecord, ShipRecord)>();
+    /// <summary>8.3: runtime-only convoy robbery alerts collected this tick for Q71/Q80 reaction.</summary>
+    public List<ConvoyAlert> ConvoyAlertsScratch { get; } = new List<ConvoyAlert>();
+    /// <summary>8.3: per-tick threat cache (threat centers + threatened station ids), not serialized.</summary>
+    public long ThreatCacheTick { get; set; } = long.MinValue;
+    public List<WorldVector2> ThreatCentersScratch { get; } = new List<WorldVector2>();
+    public HashSet<int> ThreatenedStationsScratch { get; } = new HashSet<int>();
     public void ResetScratch()
     {
         OrderedStationsScratch.Clear();
@@ -55,6 +62,10 @@ public sealed class StrategyTickContext
         NearPairsScratch.Clear();
         BrokenPendingScratch.Clear();
         FleetShipIndexScratch.Clear();
+        ConvoyAlertsScratch.Clear();
+        ThreatCacheTick = long.MinValue;
+        ThreatCentersScratch.Clear();
+        ThreatenedStationsScratch.Clear();
     }
 }
 
@@ -89,6 +100,8 @@ public static class StrategyConstants
     public const float MediumSpeed = 90f;
     public const float SmallSpeed = 120f;
     public const float ConvoySpeed = 80f;
+    /// <summary>8.3: cargo hold per transport (was hardcoded 40f in LoadCargo/LoadGood).</summary>
+    public const float ConvoyHoldPerTransport = 40f;
     public const float MiningSpeed = 100f;
     public const float PirateSpeed = 110f;
     public const float StationProductionPerTick = 0.02f;
@@ -166,6 +179,7 @@ public static class StrategySim
         TickConvoys(state, ctx, stations, fields, deposits, maxR, tick, tuning);
 
         TickContacts(state, ctx, stations, tick, maxR);
+        ConvoyCycle.TickAlerts(state, ctx.ConvoyAlertsScratch, tick, tuning);
         TickStationSieges(state, ctx, stations, tick);
         PirateRespawnRules.Tick(state, world, tick);
         TerritoryState.Tick(state, world, tick);
@@ -174,12 +188,14 @@ public static class StrategySim
         // 8.2: shipyard cycle runs at the very end of the tick, after contacts and sieges, so new
         // fleets never fight in the tick they were built (they join next tick's passes).
         EconomyCycle.CompleteOrders(state, stations, tick, tuning);
+        ConvoyCycle.CompleteConvoyOrders(state, stations, world.AsteroidFields, tick, tuning);
         int orderInterval = tuning.ShipyardOrderIntervalTicks > 0 ? tuning.ShipyardOrderIntervalTicks : 1;
         if (tick % orderInterval == 0)
         {
             Dictionary<int, SortedDictionary<string, float>> prices = EconomyCycle.Prices(state, ctx, tick, tuning);
             EconomyCycle.TryOrderShips(state, ctx.OrderedStationsScratch, prices, tick, tuning);
         }
+        ConvoyCycle.TryOrderConvoys(state, ctx, stations, tick, tuning);
 
         // Drop any fleet/convoy whose ships were all lost (order independent: sort by id first).
         var destroyedFleets = new List<FleetRecord>();
@@ -211,7 +227,8 @@ public static class StrategySim
         for (int i = 0; i < destroyedConvoys.Count; i++)
         {
             ConvoyRecord convoy = destroyedConvoys[i];
-            AddEvent(state, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
+            ConvoyRaidRules.OnConvoyDestroyed(state, convoy);
+            ConvoyRaidRules.EmitRaidEventOnce(state, convoy.Id, convoy.FactionId, state.Tick, convoy.Position,
                 "convoy-lost faction=" + convoy.FactionId.ToString(CultureInfo.InvariantCulture) + " id=" + convoy.Id.ToString(CultureInfo.InvariantCulture));
             state.Convoys.Remove(convoy);
             RemovePendingForUnit(state, "C" + convoy.Id.ToString(CultureInfo.InvariantCulture));
@@ -314,6 +331,7 @@ public static class StrategySim
         fleet.TargetPosition = null;
         fleet.TargetStationId = 0;
         fleet.HuntPlayer = false;
+        fleet.ConvoyResponseUntilTick = 0;
     }
 
 
@@ -356,6 +374,7 @@ public static class StrategySim
                     fleet.State = FleetState.Patrol;
                     fleet.PatrolCenter = homePos;
                     fleet.TargetPosition = null;
+                    fleet.ConvoyResponseUntilTick = 0;
                 }
             }
             else if (fleet.State == FleetState.Attack && fleet.TargetStationId != 0)
@@ -389,6 +408,7 @@ public static class StrategySim
                     fleet.State = FleetState.Patrol;
                     fleet.TargetPosition = null;
                     fleet.LastOrderTick = 0;
+                    fleet.ConvoyResponseUntilTick = 0;
                 }
             }
             else
@@ -414,11 +434,13 @@ public static class StrategySim
                     {
                         fleet.State = FleetState.Patrol;
                         fleet.TargetPosition = null;
+                        fleet.ConvoyResponseUntilTick = 0;
                     }
                 }
                 else
                 {
                     fleet.State = FleetState.Patrol;
+                    fleet.ConvoyResponseUntilTick = 0;
                 }
             }
 
@@ -443,6 +465,7 @@ public static class StrategySim
                     // Stay docked until fully supplied (an active attack/hunt order is kept until its target changes).
                     fleet.State = FleetState.Patrol;
                     fleet.TargetPosition = null;
+                    fleet.ConvoyResponseUntilTick = 0;
                     continue;
                 }
             }
@@ -458,6 +481,7 @@ public static class StrategySim
                 fleet.TargetPosition = homePos;
                 fleet.TargetStationId = 0;
                 fleet.HuntPlayer = false;
+                fleet.ConvoyResponseUntilTick = 0;
             }
         }
     }
@@ -476,33 +500,104 @@ public static class StrategySim
                 continue;
             }
             bool pinned = IsPinned(convoy.Ships);
+            bool removed = false;
             if (convoy.Kind == ConvoyKind.Trade)
             {
-                TickTradeConvoy(state, ctx, convoy, pinned, stations, maxR, tick, tuning);
+                removed = TickTradeConvoy(state, ctx, convoy, pinned, stations, maxR, tick, tuning);
             }
             else
             {
                 TickMiningConvoy(state, convoy, pinned, stations, fields, deposits, maxR, tick, tuning);
             }
+            if (removed) continue;
+            // 8.3: single post-case point for Q81 reroute and Q74 in-transit robbery.
+            // Pinned (O-8) convoys keep their run: no reroute/abort decision on materialized convoys.
+            if (convoy.Kind == ConvoyKind.Trade && !pinned)
+            {
+                ConvoyRoutes.RerouteOnDanger(state, ctx, stations, convoy, tick, tuning);
+            }
+            ConvoyRaidRules.TryRobInTransit(state, convoy, tick, tuning, ctx.ConvoyAlertsScratch);
             convoy.Position = StrategyInitializer.ClampToDisk(convoy.Position, maxR);
         }
     }
 
-    private static void TickTradeConvoy(StrategyState state, StrategyTickContext ctx, ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, float maxR, long tick, StrategyTuning tuning)
+    /// <summary>8.3: returns true when the convoy was removed (no endpoints) so TickConvoys skips post-case hooks.</summary>
+    private static bool TickTradeConvoy(StrategyState state, StrategyTickContext ctx, ConvoyRecord convoy, bool pinned, Dictionary<int, StationRecord> stations, float maxR, long tick, StrategyTuning tuning)
     {
-        if (!stations.TryGetValue(convoy.FromStationId, out StationRecord? from) || !stations.TryGetValue(convoy.ToStationId, out StationRecord? to))
+        bool fromOk = stations.TryGetValue(convoy.FromStationId, out StationRecord? from) && from != null;
+        bool toOk = stations.TryGetValue(convoy.ToStationId, out StationRecord? to) && to != null;
+        if (pinned)
         {
-            return;
+            // h2 (O-8): a pinned convoy of a capitulated coalition keeps its faction while its stations
+            // became pirates; it may finish its run (no retargeting/removal for pinned records).
+            if (!fromOk || !toOk) return false;
+            if (from!.DestroyedAtTick > 0 || to!.DestroyedAtTick > 0) return false;
+            if (convoy.FactionId != FactionModel.Traders && (from.FactionId != convoy.FactionId || to.FactionId != convoy.FactionId)) return false;
         }
-        if (from.DestroyedAtTick > 0 || to.DestroyedAtTick > 0)
+        else
         {
-            return;
-        }
-        // h2: a pinned convoy of a capitulated coalition keeps its faction (O-8) while its stations
-        // became pirates; allow it to finish its run instead of looping in Returning forever.
-        if (!pinned && convoy.FactionId != FactionModel.Traders && (from.FactionId != convoy.FactionId || to.FactionId != convoy.FactionId))
-        {
-            return;
+            bool fromLive = fromOk && ConvoyRoutes.IsLiveStation(from) && ConvoyRoutes.IsFactionStation(convoy.FactionId, from!.FactionId);
+            if (!fromLive)
+            {
+                from = NearestLivingStationFor(stations, convoy.FactionId, convoy.Position, convoy.ToStationId);
+                if (from == null)
+                {
+                    // No living station of the faction: drop the convoy instead of freezing it in live counts.
+                    ConvoyRaidRules.OnConvoyDestroyed(state, convoy);
+                    ConvoyRaidRules.EmitRaidEventOnce(state, convoy.Id, convoy.FactionId, tick, convoy.Position,
+                        "convoy-lost faction=" + convoy.FactionId.ToString(CultureInfo.InvariantCulture) + " id=" + convoy.Id.ToString(CultureInfo.InvariantCulture) + " cause=no-endpoints");
+                    state.Convoys.Remove(convoy);
+                    RemovePendingForUnit(state, "C" + convoy.Id.ToString(CultureInfo.InvariantCulture));
+                    return true;
+                }
+                convoy.FromStationId = from.Id;
+                if (convoy.State == ConvoyState.Loading)
+                {
+                    // The home died while loading: never load remotely at the new station; travel there first.
+                    convoy.State = ConvoyState.Returning;
+                    convoy.StateTicks = 0;
+                    convoy.Route.Clear();
+                    convoy.RouteIndex = 0;
+                }
+            }
+            bool toLive = toOk && ConvoyRoutes.IsLiveStation(to) && ConvoyRoutes.IsFactionStation(convoy.FactionId, to!.FactionId);
+            if (!toLive && !convoy.Aborted && convoy.State != ConvoyState.Returning)
+            {
+                if (convoy.State == ConvoyState.Loading)
+                {
+                    // Keep the old endpoint id (the station record still exists; validation requires a known
+                    // station id). PlanTrip picks a fresh living destination on the next LoadTicks.
+                    to = null;
+                }
+                else if (convoy.State == ConvoyState.Unloading)
+                {
+                    // Destination died/captured while unloading: never unload remotely; abort the trip and
+                    // bring the cargo back home.
+                    AbortTradeTrip(state, convoy, tuning, tick);
+                    to = null;
+                }
+                else
+                {
+                    // Only a destroyed station of the convoy's own faction is retargeted; a foreign/dead-pirate
+                    // endpoint (e.g. before O-8 capitulation conversion) aborts the trip and keeps the record
+                    // for ConvertToPirates/RetargetStationReferences to handle.
+                    bool ownStation = toOk && to != null && ConvoyRoutes.IsFactionStation(convoy.FactionId, to.FactionId);
+                    StationRecord? alt = ownStation ? NearestLivingStationFor(stations, convoy.FactionId, convoy.Position, from.Id) : null;
+                    if (alt != null)
+                    {
+                        convoy.ToStationId = alt.Id;
+                        to = alt;
+                        convoy.Route.Clear();
+                        convoy.RouteIndex = 0;
+                        convoy.NextRouteCheckTick = 0;
+                    }
+                    else
+                    {
+                        AbortTradeTrip(state, convoy, tuning, tick);
+                        to = null;
+                    }
+                }
+            }
         }
         switch (convoy.State)
         {
@@ -510,41 +605,187 @@ public static class StrategySim
                 convoy.StateTicks++;
                 if (convoy.StateTicks >= StrategyConstants.LoadTicks)
                 {
-                    LoadCargo(state, ctx, convoy, from, tick, tuning);
+                    if (!ConvoyRoutes.PlanTrip(state, stations, convoy, ctx, tick, tuning))
+                    {
+                        // No destination: stay in Loading, do not charge fuel/supplies.
+                        break;
+                    }
+                    if (stations.TryGetValue(convoy.ToStationId, out StationRecord? plannedTo) && plannedTo != null) to = plannedTo;
+                    ConsumeTripSupplies(state, from!, convoy, tuning);
+                    LoadCargo(state, ctx, convoy, from!, tick, tuning);
                     convoy.State = ConvoyState.EnRoute;
                     convoy.StateTicks = 0;
                 }
                 break;
             case ConvoyState.EnRoute:
-                bool tradeArrived = MoveTowardPinned(pinned, convoy.Position, to.Position, StrategyConstants.ConvoySpeed, out WorldVector2 tradeNext);
+                StationRecord? legTarget = null;
+                if (convoy.Route != null && convoy.Route.Count > 0 && convoy.RouteIndex >= 0 && convoy.RouteIndex < convoy.Route.Count)
+                {
+                    stations.TryGetValue(convoy.Route[convoy.RouteIndex], out legTarget);
+                }
+                else
+                {
+                    stations.TryGetValue(convoy.ToStationId, out legTarget);
+                }
+                bool legOk = legTarget != null && ConvoyRoutes.IsLiveStation(legTarget)
+                    && (pinned || ConvoyRoutes.IsFactionStation(convoy.FactionId, legTarget.FactionId));
+                if (!legOk)
+                {
+                    if (pinned)
+                    {
+                        // O-8: a pinned convoy keeps its run; a dead/foreign hub record still gives a waypoint.
+                        if (legTarget == null) break;
+                    }
+                    else
+                    {
+                        // Dead/captured hub: try an immediate safe reroute before aborting the trip.
+                        convoy.NextRouteCheckTick = 0;
+                        ConvoyRoutes.RerouteOnDanger(state, ctx, stations, convoy, tick, tuning);
+                        if (convoy.State != ConvoyState.EnRoute) break;
+                        legTarget = null;
+                        if (convoy.Route != null && convoy.Route.Count > 0 && convoy.RouteIndex >= 0 && convoy.RouteIndex < convoy.Route.Count)
+                        {
+                            stations.TryGetValue(convoy.Route[convoy.RouteIndex], out legTarget);
+                        }
+                        else
+                        {
+                            stations.TryGetValue(convoy.ToStationId, out legTarget);
+                        }
+                        if (legTarget == null || !ConvoyRoutes.IsLiveStation(legTarget) || !ConvoyRoutes.IsFactionStation(convoy.FactionId, legTarget.FactionId))
+                        {
+                            AbortTradeTrip(state, convoy, tuning, tick);
+                            break;
+                        }
+                    }
+                }
+                bool tradeArrived = MoveTowardPinned(pinned, convoy.Position, legTarget!.Position, StrategyConstants.ConvoySpeed, out WorldVector2 tradeNext);
                 convoy.Position = tradeNext;
                 if (tradeArrived)
                 {
-                    convoy.State = ConvoyState.Unloading;
-                    convoy.StateTicks = 0;
+                    if (convoy.Route != null && convoy.Route.Count > 0 && convoy.RouteIndex < convoy.Route.Count - 1)
+                    {
+                        convoy.RouteIndex++;
+                    }
+                    else
+                    {
+                        convoy.State = ConvoyState.Unloading;
+                        convoy.StateTicks = 0;
+                    }
                 }
                 break;
             case ConvoyState.Unloading:
                 convoy.StateTicks++;
                 if (convoy.StateTicks >= StrategyConstants.UnloadTicks)
                 {
-                    UnloadCargo(state, ctx, convoy, to, tick, tuning);
+                    if (to != null && ConvoyRoutes.IsLiveStation(to))
+                    {
+                        UnloadCargo(state, ctx, convoy, to, tick, tuning);
+                    }
+                    convoy.TripCost = 0f;
+                    convoy.Aborted = false;
                     convoy.State = ConvoyState.Returning;
                     convoy.StateTicks = 0;
+                    convoy.Route.Clear();
+                    convoy.RouteIndex = 0;
                 }
                 break;
             case ConvoyState.Returning:
-                bool returnedArrived = MoveTowardPinned(pinned, convoy.Position, from.Position, StrategyConstants.ConvoySpeed, out WorldVector2 returnedNext);
+                bool returnedArrived = MoveTowardPinned(pinned, convoy.Position, from!.Position, StrategyConstants.ConvoySpeed, out WorldVector2 returnedNext);
                 convoy.Position = returnedNext;
                 if (returnedArrived)
                 {
+                    if (convoy.Aborted)
+                    {
+                        ReturnAbortedCargo(state, ctx, convoy, from, tick, tuning);
+                        convoy.Aborted = false;
+                    }
                     convoy.State = ConvoyState.Loading;
                     convoy.StateTicks = 0;
+                    convoy.Route.Clear();
+                    convoy.RouteIndex = 0;
                 }
                 break;
             default:
                 convoy.State = ConvoyState.Returning;
                 break;
+        }
+        return false;
+    }
+
+    private static StationRecord? NearestLivingStationFor(Dictionary<int, StationRecord> stations, int factionId, WorldVector2 pos, int excludeId)
+    {
+        StationRecord? best = null;
+        float bestSq = float.MaxValue;
+        foreach (KeyValuePair<int, StationRecord> kv in stations)
+        {
+            StationRecord s = kv.Value;
+            if (s == null || s.Id == excludeId || !ConvoyRoutes.IsLiveStation(s)) continue;
+            if (!ConvoyRoutes.IsFactionStation(factionId, s.FactionId)) continue;
+            float dSq = s.Position.DistanceSquaredTo(pos);
+            if (best == null || dSq < bestSq - 1e-3f || (MathF.Abs(dSq - bestSq) <= 1e-3f && s.Id < best.Id))
+            {
+                best = s;
+                bestSq = dSq;
+            }
+        }
+        return best;
+    }
+
+    private static void AbortTradeTrip(StrategyState state, ConvoyRecord convoy, StrategyTuning tuning, long tick)
+    {
+        convoy.Aborted = true;
+        convoy.State = ConvoyState.Returning;
+        convoy.StateTicks = 0;
+        convoy.Route.Clear();
+        convoy.RouteIndex = 0;
+        convoy.LastAbortedToStationId = convoy.ToStationId;
+        int memory = tuning != null ? Math.Max(0, tuning.RouteThreatMemoryTicks) : 900;
+        convoy.AbortedToUntilTick = tick + memory;
+        if (state.Economy != null) state.Economy.ConvoysAborted++;
+    }
+
+    private static void ConsumeTripSupplies(StrategyState state, StationRecord station, ConvoyRecord convoy, StrategyTuning tuning)
+    {
+        int ships = convoy.Ships.Count;
+        if (ships <= 0 || station == null || station.Inventory == null) return;
+        float fuelPer = tuning != null && float.IsFinite(tuning.ConvoyFuelPerShipPerTrip) && tuning.ConvoyFuelPerShipPerTrip > 0f ? tuning.ConvoyFuelPerShipPerTrip : 0f;
+        float suppliesPer = tuning != null && float.IsFinite(tuning.ConvoySuppliesPerShipPerTrip) && tuning.ConvoySuppliesPerShipPerTrip > 0f ? tuning.ConvoySuppliesPerShipPerTrip : 0f;
+        if (fuelPer > 0f)
+        {
+            float taken = EconomyRules.TakeStock(station, ResourceKind.Fuel, EconomyRules.Round3(fuelPer * ships));
+            if (taken > 0f) EconomyRules.RecordConsumed(state.Economy, ResourceKind.Fuel, taken);
+        }
+        if (suppliesPer > 0f)
+        {
+            float taken = EconomyRules.TakeStock(station, ResourceKind.Supplies, EconomyRules.Round3(suppliesPer * ships));
+            if (taken > 0f) EconomyRules.RecordConsumed(state.Economy, ResourceKind.Supplies, taken);
+        }
+    }
+
+    /// <summary>8.3 Q81: abort arrival - cargo back into From (overflow lost), booked TripCost refunded from TradeCost.</summary>
+    private static void ReturnAbortedCargo(StrategyState state, StrategyTickContext ctx, ConvoyRecord convoy, StationRecord from, long tick, StrategyTuning tuning)
+    {
+        float refund = float.IsFinite(convoy.TripCost) && convoy.TripCost > 0f ? convoy.TripCost : 0f;
+        if (refund > 0f && state.Economy != null)
+        {
+            state.Economy.TradeCost ??= new SortedDictionary<int, float>();
+            state.Economy.TradeCost.TryGetValue(convoy.FactionId, out float cur);
+            if (!float.IsFinite(cur) || cur < 0f) cur = 0f;
+            state.Economy.TradeCost[convoy.FactionId] = EconomyRules.Round2(MathF.Max(0f, cur - refund));
+        }
+        convoy.TripCost = 0f;
+        if (convoy.Cargo != null && convoy.Cargo.Count > 0)
+        {
+            var keys = new List<string>(convoy.Cargo.Keys);
+            for (int i = 0; i < keys.Count; i++)
+            {
+                string key = keys[i];
+                if (!convoy.Cargo.TryGetValue(key, out float value) || !float.IsFinite(value) || value <= 0f) continue;
+                float added = EconomyRules.AddStock(from, key, value, EconomyRules.OverflowCap);
+                float lost = EconomyRules.Round3(value - added);
+                if (lost > 0f) EconomyRules.RecordLost(state.Economy, key, lost);
+            }
+            convoy.Cargo.Clear();
         }
     }
 
@@ -575,6 +816,13 @@ public static class StrategySim
         switch (convoy.State)
         {
             case ConvoyState.EnRoute:
+                if (convoy.StateTicks == 0)
+                {
+                    // 8.3: leaving home for the field consumes trip fuel/supplies (deficit does not block);
+                    // charged once per departure, including the first trip after spawn.
+                    ConsumeTripSupplies(state, home, convoy, tuning);
+                    convoy.StateTicks = 1;
+                }
                 bool toFieldArrived = MoveTowardPinned(pinned, convoy.Position, field.Position, StrategyConstants.MiningSpeed, out WorldVector2 toFieldNext);
                 convoy.Position = toFieldNext;
                 if (toFieldArrived)
@@ -630,6 +878,7 @@ public static class StrategySim
                         if (lostOre > 0f) EconomyRules.RecordLost(state.Economy, ResourceKind.Ore, lostOre);
                     }
                     convoy.Cargo.Clear();
+                    // 8.3: supplies are charged once on departure in EnRoute (StateTicks == 0).
                     convoy.State = ConvoyState.EnRoute;
                     convoy.StateTicks = 0;
                 }
@@ -650,12 +899,13 @@ public static class StrategySim
                 transports++;
             }
         }
-        float capacity = 40f * Math.Max(1, transports);
+        float capacity = StrategyConstants.ConvoyHoldPerTransport * Math.Max(1, transports);
+        float perGoodCap = MathF.Max(StrategyConstants.ConvoyHoldPerTransport, capacity * 0.5f);
         Dictionary<int, SortedDictionary<string, float>> prices = EconomyCycle.Prices(state, ctx, tick, tuning);
         string[] goods = StrategyInitializer.TradeGoods;
         string goodA = goods[(int)((uint)convoy.Id % (uint)goods.Length)];
         string goodB = goods[(int)(((uint)convoy.Id + 3u) % (uint)goods.Length)];
-        LoadGood(state, convoy, from, goodA, capacity, prices);
+        float booked = LoadGood(state, convoy, from, goodA, capacity, prices, perGoodCap);
         if (goodB != goodA)
         {
             // 8.1: the total hold is capacity (40 * transports), not 40*N + 20*N.
@@ -663,9 +913,10 @@ public static class StrategySim
             float remaining = capacity - used;
             if (remaining > 0f)
             {
-                LoadGood(state, convoy, from, goodB, MathF.Min(capacity * 0.5f, remaining), prices);
+                booked += LoadGood(state, convoy, from, goodB, MathF.Min(capacity * 0.5f, remaining), prices, perGoodCap);
             }
         }
+        convoy.TripCost = EconomyRules.Round2(booked);
     }
 
     private static float CargoTotal(SortedDictionary<string, float> cargo)
@@ -678,29 +929,32 @@ public static class StrategySim
         return total;
     }
 
-    private static void LoadGood(StrategyState state, ConvoyRecord convoy, StationRecord from, string good, float capacity, Dictionary<int, SortedDictionary<string, float>> prices)
+    private static float LoadGood(StrategyState state, ConvoyRecord convoy, StationRecord from, string good, float capacity, Dictionary<int, SortedDictionary<string, float>> prices, float perGoodCap)
     {
-        if (capacity <= 0f || !float.IsFinite(capacity)) return;
+        if (capacity <= 0f || !float.IsFinite(capacity)) return 0f;
         from.Inventory.TryGetValue(good, out float available);
         if (!float.IsFinite(available) || available <= 0f)
         {
-            return;
+            return 0f;
         }
         float current = convoy.Cargo.TryGetValue(good, out float c) && float.IsFinite(c) && c > 0f ? c : 0f;
-        float take = MathF.Min(MathF.Min(available, capacity - current), 40f);
+        float take = MathF.Min(MathF.Min(available, capacity - current), perGoodCap);
         if (!float.IsFinite(take) || take <= 0f)
         {
-            return;
+            return 0f;
         }
         float taken = EconomyRules.TakeStock(from, good, take);
-        if (taken <= 0f) return;
+        if (taken <= 0f) return 0f;
         convoy.Cargo[good] = EconomyRules.Round3(current + taken);
         EconomyRules.RecordTransported(state.Economy, good, taken);
         // 8.2: the source station sells the cargo at its Q75 price.
+        float booked = 0f;
         if (state.Economy != null)
         {
-            EconomyCycle.AddTradeCost(state.Economy, convoy.FactionId, EconomyRules.Round2(taken * EconomyCycle.PriceAt(prices, from.Id, good)));
+            booked = EconomyRules.Round2(taken * EconomyCycle.PriceAt(prices, from.Id, good));
+            EconomyCycle.AddTradeCost(state.Economy, convoy.FactionId, booked);
         }
+        return booked;
     }
 
     private static void UnloadCargo(StrategyState state, StrategyTickContext ctx, ConvoyRecord convoy, StationRecord to, long tick, StrategyTuning tuning)
@@ -1068,6 +1322,15 @@ public static class StrategySim
             AutoBattleResult result = AutoBattle.Resolve(shipsA, a.Faction, shipsB, b.Faction, state.Seed, tick, a.Id, b.Id);
             // 8.2: abstract battle losses are salvaged/lost without adding new ShipLost events.
             EconomyCycle.RecordBattleLosses(state, result.LostShips, state.Tuning ?? new StrategyTuning());
+            // 8.3 Q74: pirate vs convoy robbery uses the same rule as real battles.
+            if (a.Convoy != null && !b.IsStation && b.Faction == StrategyFactions.Pirates)
+            {
+                ConvoyRaidRules.RollBattleRobbery(state, a.Convoy, b.Id, result.Winner == StrategyFactions.Pirates, tick, state.Tuning ?? new StrategyTuning(), ctx.ConvoyAlertsScratch);
+            }
+            else if (b.Convoy != null && !a.IsStation && a.Faction == StrategyFactions.Pirates)
+            {
+                ConvoyRaidRules.RollBattleRobbery(state, b.Convoy, a.Id, result.Winner == StrategyFactions.Pirates, tick, state.Tuning ?? new StrategyTuning(), ctx.ConvoyAlertsScratch);
+            }
             if (a.IsFleet) a.Fleet!.NextBattleTick = nextBattle; else a.Convoy!.NextBattleTick = nextBattle;
             if (b.IsFleet) b.Fleet!.NextBattleTick = nextBattle; else b.Convoy!.NextBattleTick = nextBattle;
             AddEvent(state, StrategyEventKind.BattleResolved, a.Faction, b.Faction, mid, result.Summary);
@@ -1572,6 +1835,11 @@ public static class StrategySim
         station.CaptureImmuneUntilTick = tick + StationCaptureImmunityTicks;
         station.DestroyedAtTick = 0;
         station.LastProductionTick = tick;
+        // 8.3: a captured yard cannot finish its pending convoy orders (resources stay consumed, no refund).
+        if (state.Economy?.ConvoyOrders != null && state.Economy.ConvoyOrders.Count > 0)
+        {
+            state.Economy.ConvoyOrders.RemoveAll(o => o != null && o.StationId == station.Id);
+        }
         string summary = "station-captured station=" + station.Id + " from=" + oldOwner + " to=" + fleet.FactionId + " tick=" + tick;
         AddEventAt(state, tick, StrategyEventKind.StationCaptured, fleet.FactionId, oldOwner, station.Position, summary);
         WarSystem.AddNewsAt(state, tick, WarNewsKind.StationCaptured, fleet.FactionId, oldOwner, station.Position, summary);
@@ -1601,52 +1869,82 @@ public static class StrategySim
                 living.Add(s);
             }
         }
-        if (living.Count == 0)
-        {
-            return;
-        }
         living.Sort((a, b) => a.Id.CompareTo(b.Id));
-        for (int i = 0; i < state.Fleets.Count; i++)
+        if (living.Count > 0)
         {
-            FleetRecord fleet = state.Fleets[i];
-            if (fleet.HomeStationId == station.Id && fleet.FactionId == ownerFaction)
+            for (int i = 0; i < state.Fleets.Count; i++)
             {
-                StationRecord? nextHome = NearestLiving(living, fleet.Position, excludeId: 0);
-                if (nextHome != null)
+                FleetRecord fleet = state.Fleets[i];
+                if (fleet.HomeStationId == station.Id && fleet.FactionId == ownerFaction)
                 {
-                    fleet.HomeStationId = nextHome.Id;
-                    fleet.PatrolCenter = nextHome.Position;
-                    if (fleet.State == FleetState.Retreat)
+                    StationRecord? nextHome = NearestLiving(living, fleet.Position, excludeId: 0);
+                    if (nextHome != null)
                     {
-                        fleet.TargetPosition = nextHome.Position;
+                        fleet.HomeStationId = nextHome.Id;
+                        fleet.PatrolCenter = nextHome.Position;
+                        if (fleet.State == FleetState.Retreat)
+                        {
+                            fleet.TargetPosition = nextHome.Position;
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i < state.Convoys.Count; i++)
+            {
+                ConvoyRecord convoy = state.Convoys[i];
+                // Any convoy (including traders) whose endpoint was the lost station is retargeted
+                // to a living station of the station's owner.
+                if (convoy.FromStationId == station.Id)
+                {
+                    // Symmetric to the To retarget: never move From onto the current To endpoint.
+                    StationRecord? nextFrom = NearestLiving(living, convoy.Position, excludeId: convoy.ToStationId);
+                    if (nextFrom != null)
+                    {
+                        convoy.FromStationId = nextFrom.Id;
+                    }
+                }
+                if (convoy.ToStationId == station.Id)
+                {
+                    // Never collapse an endpoint onto the other endpoint (From == To loops forever when
+                    // it was the owner's only other station): keep the destroyed/foreign reference so
+                    // the convoy pauses until another station of that faction exists.
+                    StationRecord? nextTo = NearestLiving(living, convoy.Position, excludeId: convoy.FromStationId);
+                    if (nextTo != null)
+                    {
+                        convoy.ToStationId = nextTo.Id;
+                        // 8.3: the route tail ends at To; a retargeted destination invalidates it.
+                        if (convoy.Route != null) convoy.Route.Clear();
+                        convoy.RouteIndex = 0;
                     }
                 }
             }
         }
+        // 8.3: strip the lost/captured station from every convoy route (intermediate hubs included);
+        // a route that no longer ends at the convoy destination becomes a direct leg.
         for (int i = 0; i < state.Convoys.Count; i++)
         {
             ConvoyRecord convoy = state.Convoys[i];
-            // Any convoy (including traders) whose endpoint was the lost station is retargeted
-            // to a living station of the station's owner.
-            if (convoy.FromStationId == station.Id)
+            if (convoy == null) continue;
+            if (convoy.Route == null)
             {
-                // Symmetric to the To retarget: never move From onto the current To endpoint.
-                StationRecord? nextFrom = NearestLiving(living, convoy.Position, excludeId: convoy.ToStationId);
-                if (nextFrom != null)
-                {
-                    convoy.FromStationId = nextFrom.Id;
-                }
+                convoy.Route = new List<int>();
+                convoy.RouteIndex = 0;
+                continue;
             }
-            if (convoy.ToStationId == station.Id)
+            int removedAt = convoy.Route.IndexOf(station.Id);
+            if (removedAt >= 0)
             {
-                // Never collapse an endpoint onto the other endpoint (From == To loops forever when
-                // it was the owner's only other station): keep the destroyed/foreign reference so
-                // the convoy pauses until another station of that faction exists.
-                StationRecord? nextTo = NearestLiving(living, convoy.Position, excludeId: convoy.FromStationId);
-                if (nextTo != null)
-                {
-                    convoy.ToStationId = nextTo.Id;
-                }
+                convoy.Route.RemoveAt(removedAt);
+                if (removedAt < convoy.RouteIndex) convoy.RouteIndex--;
+            }
+            if (convoy.Route.Count == 0)
+            {
+                convoy.RouteIndex = 0;
+            }
+            else if (convoy.Route[convoy.Route.Count - 1] != convoy.ToStationId || convoy.RouteIndex < 0 || convoy.RouteIndex >= convoy.Route.Count)
+            {
+                convoy.Route.Clear();
+                convoy.RouteIndex = 0;
             }
         }
     }
@@ -1709,6 +2007,10 @@ public static class StrategySim
         if (state.Economy?.ShipOrders != null && state.Economy.ShipOrders.Count > 0)
         {
             state.Economy.ShipOrders.RemoveAll(o => o != null && o.StationId == station.Id);
+        }
+        if (state.Economy?.ConvoyOrders != null && state.Economy.ConvoyOrders.Count > 0)
+        {
+            state.Economy.ConvoyOrders.RemoveAll(o => o != null && o.StationId == station.Id);
         }
         // 7.5.1: clear S<id> pairs before events/territory so a throwing bookkeeping step cannot
         // leave an orphan pending pair for a dead station.
@@ -1946,9 +2248,10 @@ public static class StrategySim
         int winnerFaction,
         long tick,
         int lostA,
-        int lostB)
+        int lostB,
+        List<ConvoyAlert>? alerts = null)
     {
-        return ResolveRealBattle(state, world, kindA, idA, kindB, idB, winnerFaction, tick, lostA, lostB, factionA: -1, factionB: -1);
+        return ResolveRealBattle(state, world, kindA, idA, kindB, idB, winnerFaction, tick, lostA, lostB, factionA: -1, factionB: -1, alerts: alerts);
     }
 
     /// <summary>
@@ -1968,7 +2271,8 @@ public static class StrategySim
         int lostA,
         int lostB,
         int factionA,
-        int factionB)
+        int factionB,
+        List<ConvoyAlert>? alerts = null)
     {
         if (state == null || world == null)
         {
@@ -2025,6 +2329,15 @@ public static class StrategySim
         string summary = string.Format(CultureInfo.InvariantCulture,
             "real-battle tick={0} winner={1} lostA={2} lostB={3}", tick, winnerFaction, lostA, lostB);
         AddEventAt(state, tick, StrategyEventKind.RealBattleResolved, sideA, sideB, mid, summary);
+        // 8.3 Q74: real battle between a convoy and pirates applies the same robbery rule (before ship removal).
+        if (a.Convoy != null && sideB == StrategyFactions.Pirates)
+        {
+            ConvoyRaidRules.RollBattleRobbery(state, a.Convoy, b.Id, winnerFaction == StrategyFactions.Pirates, tick, state.Tuning ?? new StrategyTuning(), alerts);
+        }
+        else if (b.Convoy != null && sideA == StrategyFactions.Pirates)
+        {
+            ConvoyRaidRules.RollBattleRobbery(state, b.Convoy, a.Id, winnerFaction == StrategyFactions.Pirates, tick, state.Tuning ?? new StrategyTuning(), alerts);
+        }
         TerritoryState.OnBattle(state, world, mid, tick, winnerFaction, loserFaction);
         WarSystem.RecordBattle(state, tick, winnerFaction, loserFaction, mid, summary);
         var stations = new Dictionary<int, StationRecord>();
@@ -2176,9 +2489,10 @@ public static class StrategySim
                     string.Format(CultureInfo.InvariantCulture, "ship-lost convoy={0} ship={1} tick={2}", convoy.Id, loss.ShipId, eventTick));
                 if (convoy.Ships.Count == 0)
                 {
+                    ConvoyRaidRules.OnConvoyDestroyed(state, convoy);
                     state.Convoys.Remove(convoy);
                     RemovePendingForUnit(state, "C" + convoy.Id.ToString(CultureInfo.InvariantCulture));
-                    AddEventAt(state, eventTick, StrategyEventKind.ConvoyRaided, convoy.FactionId, -1, convoy.Position,
+                    ConvoyRaidRules.EmitRaidEventOnce(state, convoy.Id, convoy.FactionId, eventTick, convoy.Position,
                         string.Format(CultureInfo.InvariantCulture, "convoy-lost faction={0} id={1}", convoy.FactionId, convoy.Id));
                 }
             }

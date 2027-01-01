@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Strategy;
 
 namespace GlobalWar.Core.Economy;
@@ -40,6 +41,15 @@ public sealed class EconomyState
     public SortedDictionary<int, float> TradeRevenue { get; set; } = new SortedDictionary<int, float>();
     public SortedDictionary<int, float> TradeCost { get; set; } = new SortedDictionary<int, float>();
     public SortedDictionary<int, float> ShipyardSpend { get; set; } = new SortedDictionary<int, float>();
+    // 8.3 (schema v6): convoy robbery/replenishment counters and orders.
+    public int ConvoysRobbed { get; set; }
+    public float ConvoyCargoLost { get; set; }
+    public int ConvoysBuilt { get; set; }
+    public int ConvoyResponses { get; set; }
+    public int ConvoysRerouted { get; set; }
+    public int ConvoysAborted { get; set; }
+    public List<ConvoyOrderRecord> ConvoyOrders { get; set; } = new List<ConvoyOrderRecord>();
+    public int NextConvoyOrderId { get; set; } = 1;
 }
 
 /// <summary>

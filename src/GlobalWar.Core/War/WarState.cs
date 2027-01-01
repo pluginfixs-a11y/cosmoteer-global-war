@@ -358,6 +358,12 @@ public static class WarSystem
                 station.FactionId = FactionModel.Pirates;
             }
         }
+        // 8.3: the capitulated faction no longer orders convoys; cancel its pending convoy orders
+        // (their yards became pirate stations, resources stay consumed, no refund).
+        if (state.Economy?.ConvoyOrders != null && state.Economy.ConvoyOrders.Count > 0)
+        {
+            state.Economy.ConvoyOrders.RemoveAll(o => o != null && o.FactionId == loserFaction);
+        }
         // 7.5 (prewave iceman-01/02): non-pinned loser fleets/convoys converted to pirates must not keep
         // home/endpoint references to a pinnedHome station that stayed with the loser faction: those
         // references would freeze convoys and break fleet resupply. Retarget to the nearest living
@@ -450,6 +456,7 @@ public static class WarSystem
                     && fromStation.FactionId == convoy.FactionId && fromStation.DestroyedAtTick == 0 && fromStation.Health > 0f;
                 bool toValid = stationById.TryGetValue(convoy.ToStationId, out StationRecord? toStation)
                     && toStation.FactionId == convoy.FactionId && toStation.DestroyedAtTick == 0 && toStation.Health > 0f;
+                bool endpointsChanged = false;
                 if (!fromValid)
                 {
                     StationRecord? nextFrom = NearestLivingStation(pirateStations, convoy.Position, excludeId: toValid ? convoy.ToStationId : 0);
@@ -457,6 +464,7 @@ public static class WarSystem
                     {
                         convoy.FromStationId = nextFrom.Id;
                         fromValid = true;
+                        endpointsChanged = true;
                     }
                 }
                 if (!toValid)
@@ -465,7 +473,14 @@ public static class WarSystem
                     if (nextTo != null)
                     {
                         convoy.ToStationId = nextTo.Id;
+                        endpointsChanged = true;
                     }
+                }
+                // 8.3: a retargeted destination invalidates the route tail [hubs..., To].
+                if (endpointsChanged)
+                {
+                    if (convoy.Route != null) convoy.Route.Clear();
+                    convoy.RouteIndex = 0;
                 }
             }
             for (int s = 0; s < convoy.Ships.Count; s++)

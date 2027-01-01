@@ -68,5 +68,33 @@ public sealed class StrategyTuning
     public int FactoryPeriodTicks { get; set; } = 5;
     public int PricePeriodTicks { get; set; } = 600;
 
+    // 8.3 (schema v6): convoys 30+ per side, routes/Q81, pirates Q74, patrol reaction, replenishment.
+    /// <summary>8.3 replenishment target per living coalition; DoD threshold is 30 (buffer keeps min >= 30).</summary>
+    public int ConvoyMinPerFaction { get; set; } = 36;
+    public int ConvoyMinMiningPerFaction { get; set; } = 2;
+    public int ConvoyMaxOrdersPerFaction { get; set; } = 4;
+    public int ConvoyOrderIntervalTicks { get; set; } = 120;
+    public int ConvoyOrderTicks { get; set; } = 600;
+    public int ConvoyMinTransports { get; set; } = 2;
+    public int ConvoyMaxTransports { get; set; } = 4;
+    public int ConvoyMinEscorts { get; set; } = 2;
+    public int ConvoyMaxEscorts { get; set; } = 4;
+    public int ConvoyMaxRouteHops { get; set; } = 2;
+    public float RouteThreatRadiusMeters { get; set; } = 25000f;
+    public int RouteThreatMemoryTicks { get; set; } = 900;
+    public int RouteCheckIntervalTicks { get; set; } = 60;
+    public float PirateRegionRadiusMeters { get; set; } = 60000f;
+    public float PirateRaidChanceInPirateRegion { get; set; } = 2e-5f;
+    public float PirateRaidChanceElsewhere { get; set; } = 1e-6f;
+    public float PirateRaidCargoLossFraction { get; set; } = 0.5f;
+    public float PirateBattleRobberyChanceWin { get; set; } = 0.6f;
+    public float PirateBattleRobberyChanceLose { get; set; } = 0.2f;
+    public float ConvoyRaidShipLossChance { get; set; } = 0.25f;
+    public float ConvoyDistressRadiusMeters { get; set; } = 60000f;
+    public int ConvoyRespondersMax { get; set; } = 2;
+    public int ConvoyResponseHoldTicks { get; set; } = 600;
+    public float ConvoyFuelPerShipPerTrip { get; set; } = 0.1f;
+    public float ConvoySuppliesPerShipPerTrip { get; set; } = 0.1f;
+
     public const float DefaultStationDefense = 1f;
 }

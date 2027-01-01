@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
@@ -166,6 +167,11 @@ internal static class Program
         long lastEventId = 0;
         int fleetsAtStart = state.Fleets.Count;
         int convoysAtStart = state.Convoys.Count;
+        // 8.3: 30+ convoys per side while the side is alive (O-8 converts a capitulated side to pirates).
+        int convoysStartA = CountFactionConvoys(state, FactionModel.CoalitionA);
+        int convoysStartB = CountFactionConvoys(state, FactionModel.CoalitionB);
+        int convoysMinA = convoysStartA, convoysMinB = convoysStartB;
+        long convoysMinTicksA = 0, convoysMinTicksB = 0;
         float maxR = radius * StrategyInitializer.MaxPositionFraction + 1f;
         var worldSectorKeys = new HashSet<long>();
         for (int i = 0; i < world.Sectors.Count; i++)
@@ -186,6 +192,19 @@ internal static class Program
             StrategySim.Tick(state, ctx);
             sw.Stop();
             tickTimesUs[t] = sw.Elapsed.TotalMicroseconds;
+            // 8.3: per-tick minimum convoy count per side, tracked only while the side is not capitulated.
+            if (!WarSystem.IsCapitulated(state, FactionModel.CoalitionA))
+            {
+                int ca = CountFactionConvoys(state, FactionModel.CoalitionA);
+                if (ca < convoysMinA) convoysMinA = ca;
+                convoysMinTicksA++;
+            }
+            if (!WarSystem.IsCapitulated(state, FactionModel.CoalitionB))
+            {
+                int cb = CountFactionConvoys(state, FactionModel.CoalitionB);
+                if (cb < convoysMinB) convoysMinB = cb;
+                convoysMinTicksB++;
+            }
 
             // Event accounting outside the timed section.
             if (state.Events.Count > 0)
@@ -295,6 +314,18 @@ internal static class Program
                 "ECON producedTotal={0:0.###} consumedTotal={1:0.###} transportedTotal={2:0.###} lostTotal={3:0.###} recycledTotal={4:0.###} shipsBuilt={5} stationsBuilt={6} stationsDestroyed={7}",
                 pTot, cTot, tTot, lTot, rTot, state.Economy.ShipsBuilt, stationsBuilt, stationsDestroyed));
         }
+        // 8.3: convoy summary (console; SIM/ECON lines keep their format).
+        {
+            int endA = CountFactionConvoys(state, FactionModel.CoalitionA);
+            int endB = CountFactionConvoys(state, FactionModel.CoalitionB);
+            EconomyState? ce = state.Economy;
+            Console.WriteLine(string.Format(
+                CultureInfo.InvariantCulture,
+                "CONVOY convoysA={0} convoysB={1} minA={2} minB={3} robbed={4} cargoLost={5} built={6} responses={7} rerouted={8} aborted={9}",
+                endA, endB, convoysMinA, convoysMinB,
+                ce?.ConvoysRobbed ?? 0, ce?.ConvoyCargoLost ?? 0f, ce?.ConvoysBuilt ?? 0,
+                ce?.ConvoyResponses ?? 0, ce?.ConvoysRerouted ?? 0, ce?.ConvoysAborted ?? 0));
+        }
         if (determinism)
         {
             // Second independent run with the same seed/world: state hash and counts must match.
@@ -373,6 +404,22 @@ internal static class Program
                 ["economyShipOrders"] = state.Economy?.ShipOrders?.Count ?? 0,
                 ["resourceFlows"] = ResourceFlows(state),
                 ["shipsBuilt"] = state.Economy?.ShipsBuilt ?? 0,
+                ["convoysRobbed"] = state.Economy?.ConvoysRobbed ?? 0,
+                ["cargoLost"] = state.Economy?.ConvoyCargoLost ?? 0f,
+                ["convoysBuilt"] = state.Economy?.ConvoysBuilt ?? 0,
+                ["convoyResponses"] = state.Economy?.ConvoyResponses ?? 0,
+                ["convoysRerouted"] = state.Economy?.ConvoysRerouted ?? 0,
+                ["convoysAborted"] = state.Economy?.ConvoysAborted ?? 0,
+                ["convoysStartA"] = convoysStartA,
+                ["convoysStartB"] = convoysStartB,
+                ["convoysMinA"] = convoysMinA,
+                ["convoysMinB"] = convoysMinB,
+                ["convoysMinTicksA"] = convoysMinTicksA,
+                ["convoysMinTicksB"] = convoysMinTicksB,
+                ["convoysEndA"] = CountFactionConvoys(state, FactionModel.CoalitionA),
+                ["convoysEndB"] = CountFactionConvoys(state, FactionModel.CoalitionB),
+                ["convoyOrders"] = state.Economy?.ConvoyOrders?.Count ?? 0,
+                ["cargoTransportedByResource"] = CargoTransportedByResource(state),
                 ["stationsDestroyed"] = state.War?.Stats?.StationsDestroyed ?? 0,
                 ["stationsRebuilt"] = state.War?.Stats?.StationsBuilt ?? 0,
                 ["bucketMinutes"] = bucketMinutes,
@@ -483,6 +530,9 @@ internal static class Program
     {
         WorldModel world = WorldGenerator.Generate(seed, radius);
         StrategyState state = StrategyInitializer.Create(seed, radius, world);
+        // 8.3: the observer zone smoke isolates the two synthetic fleets; unrelated convoy auto-battles
+        // must not satisfy the "synthetic pair resolved" snapshot check early.
+        state.Convoys.Clear();
         FleetRecord? fleetA = state.Fleets.FirstOrDefault(f => f.FactionId == FactionModel.CoalitionA && f.Ships.Count > 0);
         FleetRecord? fleetB = state.Fleets.FirstOrDefault(f => f.FactionId == FactionModel.CoalitionB && f.Ships.Count > 0);
         if (fleetA == null || fleetB == null)
@@ -554,10 +604,11 @@ internal static class Program
             bool breakingNow = state.PendingBreaks.Count > 0;
             if (breakingNow && !wasBreaking) result.Breaks++;
             wasBreaking = breakingNow;
-
             // After the abstract auto-battle both sides' stale StateBytes (emulated capture marker)
             // must be dropped so a later rematerialization falls back to blueprint + summary.
-            if (result.Autobattles > 0 && !stateBytesChecked)
+            // 8.3: unrelated convoys may auto-battle earlier; only the synthetic pair's battle (stage 2)
+            // clears the two fleets' snapshots.
+            if (result.Autobattles > 0 && stage >= 2 && state.PendingPairs.Count == 0 && !stateBytesChecked)
             {
                 stateBytesChecked = true;
                 foreach (FleetRecord f in new[] { fleetA, fleetB })
@@ -961,6 +1012,37 @@ internal static class Program
         return null;
     }
 
+    private static int CountFactionConvoys(StrategyState state, int faction)
+    {
+        int n = 0;
+        for (int i = 0; i < state.Convoys.Count; i++)
+        {
+            ConvoyRecord c = state.Convoys[i];
+            if (c != null && c.FactionId == faction) n++;
+        }
+        return n;
+    }
+
+    private static SortedDictionary<string, float> CargoTransportedByResource(StrategyState state)
+    {
+        var result = new SortedDictionary<string, float>(StringComparer.Ordinal);
+        foreach (string id in ResourceCatalog.Ids)
+        {
+            float transported = 0f;
+            if (state.Economy?.Stats != null && state.Economy.Stats.TryGetValue(id, out ResourceFlow? flow) && flow != null && float.IsFinite(flow.Transported))
+            {
+                transported = flow.Transported;
+            }
+            result[id] = transported;
+        }
+        return result;
+    }
+
+    private static bool IsUnitProb(float v)
+    {
+        return float.IsFinite(v) && v >= 0f && v <= 1f;
+    }
+
     private static double Percentile(double[] sorted, double p)
     {
         if (sorted.Length == 0) return 0;
@@ -1082,7 +1164,7 @@ internal static class Program
             prevFleetId = fleet.Id;
             if (fleet.Id > maxFleetId) maxFleetId = fleet.Id;
             fleetIds?.Add(fleet.Id);
-            if (fleet.TargetStationId < 0 || fleet.LastOrderTick < 0 || fleet.StateTicks < 0 || fleet.RetreatTicks < 0 || fleet.LastResupplyEventTick < 0) invariants = true;
+            if (fleet.TargetStationId < 0 || fleet.LastOrderTick < 0 || fleet.StateTicks < 0 || fleet.RetreatTicks < 0 || fleet.LastResupplyEventTick < 0 || fleet.ConvoyResponseUntilTick < 0) invariants = true;
             if (fleet.TargetStationId > 0 && !stationRefs.Contains(fleet.TargetStationId)) invariants = true;
             if (!stationRefs.Contains(fleet.HomeStationId)) invariants = true;
             if (!Enum.IsDefined(typeof(FleetKind), fleet.Kind) || !Enum.IsDefined(typeof(FleetState), fleet.State)) invariants = true;
@@ -1125,7 +1207,33 @@ internal static class Program
             if (convoy.Kind == ConvoyKind.Mining && !fieldIds.Contains(convoy.FieldId)) invariants = true;
             if (!FactionModel.IsKnown(convoy.FactionId)) invariants = true;
             if (float.IsNaN(convoy.Position.X) || float.IsNaN(convoy.Position.Y) || convoy.Position.Length > maxR) outside = true;
+            foreach (string key in convoy.Cargo.Keys) if (!ResourceCatalog.IsKnown(key)) invariants = true;
             foreach (float v in convoy.Cargo.Values) CheckValue(v, ref negative, ref nan);
+            // 8.3 convoy route/Q81 validation (mirror of GlobalWarStateRules.ValidateStrategy).
+            if (convoy.Route == null) invariants = true;
+            else
+            {
+                int maxHops = state.Tuning != null ? Math.Max(1, state.Tuning.ConvoyMaxRouteHops) : 2;
+                if (convoy.Route.Count > maxHops) invariants = true;
+                if (convoy.Route.Count == 0)
+                {
+                    if (convoy.RouteIndex != 0) invariants = true;
+                }
+                else
+                {
+                    if (convoy.RouteIndex < 0 || convoy.RouteIndex >= convoy.Route.Count) invariants = true;
+                    if (convoy.Route[convoy.Route.Count - 1] != convoy.ToStationId) invariants = true;
+                    var seenRoute = new HashSet<int>();
+                    foreach (int rid in convoy.Route)
+                    {
+                        if (!stationRefs.Contains(rid) || !seenRoute.Add(rid)) invariants = true;
+                    }
+                }
+            }
+            if (convoy.NextRouteCheckTick < 0 || convoy.AbortedToUntilTick < 0) invariants = true;
+            if (convoy.LastAbortedToStationId != 0 && !stationRefs.Contains(convoy.LastAbortedToStationId)) invariants = true;
+            if (float.IsNaN(convoy.TripCost) || float.IsInfinity(convoy.TripCost) || convoy.TripCost < 0f) invariants = true;
+            if (convoy.Aborted && convoy.State != ConvoyState.Returning) invariants = true;
             int prevShipId = int.MinValue;
             foreach (ShipRecord ship in convoy.Ships)
             {
@@ -1181,6 +1289,13 @@ internal static class Program
         else
         {
             StrategyTuning tuning = state.Tuning;
+            // 8.3 convoy tuning mirror (ranges only; defaults come from STJ/NormalizeStage8).
+            if (tuning.ConvoyMinPerFaction < 0 || tuning.ConvoyMinMiningPerFaction < 0 || tuning.ConvoyMaxOrdersPerFaction < 1 || tuning.ConvoyOrderIntervalTicks <= 0 || tuning.ConvoyOrderTicks <= 0) invariants = true;
+            if (tuning.ConvoyMinTransports < 1 || tuning.ConvoyMaxTransports < tuning.ConvoyMinTransports || tuning.ConvoyMaxTransports > 8 || tuning.ConvoyMinEscorts < 1 || tuning.ConvoyMaxEscorts < tuning.ConvoyMinEscorts || tuning.ConvoyMaxEscorts > 8) invariants = true;
+            if (tuning.ConvoyMaxRouteHops < 1 || tuning.ConvoyMaxRouteHops > 4 || tuning.RouteThreatMemoryTicks < 0 || tuning.RouteCheckIntervalTicks <= 0 || tuning.RouteThreatRadiusMeters <= 0f || !float.IsFinite(tuning.RouteThreatRadiusMeters)) invariants = true;
+            if (tuning.PirateRegionRadiusMeters <= 0f || !float.IsFinite(tuning.PirateRegionRadiusMeters) || tuning.ConvoyDistressRadiusMeters <= 0f || !float.IsFinite(tuning.ConvoyDistressRadiusMeters)) invariants = true;
+            if (!IsUnitProb(tuning.PirateRaidChanceInPirateRegion) || !IsUnitProb(tuning.PirateRaidChanceElsewhere) || !IsUnitProb(tuning.PirateRaidCargoLossFraction) || !IsUnitProb(tuning.PirateBattleRobberyChanceWin) || !IsUnitProb(tuning.PirateBattleRobberyChanceLose) || !IsUnitProb(tuning.ConvoyRaidShipLossChance)) invariants = true;
+            if (tuning.ConvoyRespondersMax < 0 || tuning.ConvoyResponseHoldTicks < 0 || tuning.ConvoyFuelPerShipPerTrip < 0f || !float.IsFinite(tuning.ConvoyFuelPerShipPerTrip) || tuning.ConvoySuppliesPerShipPerTrip < 0f || !float.IsFinite(tuning.ConvoySuppliesPerShipPerTrip)) invariants = true;
             if (state.War.Stats.MaxFullControlTicks > tuning.FullControlResettleTicks) invariants = true;
             if (state.War.WinnerFactionId != -1 && state.War.WinnerFactionId != 0 && state.War.WinnerFactionId != 1) invariants = true;
             if (state.War.CapitulatedTick < 0 || state.War.LastBattleTick < 0 || state.War.LastNewsId < 0) invariants = true;
@@ -1325,6 +1440,38 @@ internal static class Program
             if (order.StartTick < 0 || order.ReadyTick < order.StartTick) invariants = true;
         }
         if (economy.NextOrderId <= maxOrderId || economy.NextOrderId <= 0) invariants = true;
+        // 8.3 convoy counters and orders.
+        if (economy.ConvoysRobbed < 0 || economy.ConvoysBuilt < 0 || economy.ConvoyResponses < 0 || economy.ConvoysRerouted < 0 || economy.ConvoysAborted < 0) invariants = true;
+        if (float.IsNaN(economy.ConvoyCargoLost) || float.IsInfinity(economy.ConvoyCargoLost) || economy.ConvoyCargoLost < 0f) invariants = true;
+        if (economy.ConvoyOrders == null) invariants = true;
+        else
+        {
+            StrategyTuning? ct = state.Tuning;
+            int minT = ct != null ? Math.Max(1, ct.ConvoyMinTransports) : 2;
+            int maxT = ct != null ? Math.Max(minT, ct.ConvoyMaxTransports) : 4;
+            int minE = ct != null ? Math.Max(1, ct.ConvoyMinEscorts) : 2;
+            int maxE = ct != null ? Math.Max(minE, ct.ConvoyMaxEscorts) : 4;
+            int prevConvoyOrderId = int.MinValue;
+            int maxConvoyOrderId = 0;
+            foreach (ConvoyOrderRecord order in economy.ConvoyOrders)
+            {
+                if (order == null) { invariants = true; continue; }
+                if (order.Id <= 0 || order.Id <= prevConvoyOrderId) invariants = true;
+                prevConvoyOrderId = order.Id;
+                if (order.Id > maxConvoyOrderId) maxConvoyOrderId = order.Id;
+                StationRecord? orderStation = null;
+                for (int si = 0; si < state.Stations.Count; si++)
+                {
+                    if (state.Stations[si]?.Id == order.StationId) { orderStation = state.Stations[si]; break; }
+                }
+                if (orderStation == null || orderStation.Kind != StrategicPointKind.Shipyard || orderStation.FactionId != order.FactionId) invariants = true;
+                if (order.FactionId != FactionModel.CoalitionA && order.FactionId != FactionModel.CoalitionB) invariants = true;
+                if (!Enum.IsDefined(typeof(ConvoyKind), order.Kind)) invariants = true;
+                if (order.Transports < minT || order.Transports > maxT || order.Escorts < minE || order.Escorts > maxE) invariants = true;
+                if (order.StartTick < 0 || order.ReadyTick < order.StartTick) invariants = true;
+            }
+            if (economy.NextConvoyOrderId <= maxConvoyOrderId || economy.NextConvoyOrderId <= 0) invariants = true;
+        }
         if (economy.Stats == null || economy.Stats.Count != ResourceCatalog.Ids.Count) invariants = true;
         else
         {

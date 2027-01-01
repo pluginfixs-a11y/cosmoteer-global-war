@@ -495,7 +495,9 @@ public class EconomyTests
             Class = ShipClass.Civilian,
             HealthFraction = 1f
         };
-        convoy2.Ships.RemoveAll(s => s.Role != ShipRole.Transport);
+        // Exactly two transports: the original transport + the extra one (capacity 80).
+        convoy2.Ships.Clear();
+        convoy2.Ships.Add(transport);
         convoy2.Ships.Add(extra);
         convoy2.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
         StationRecord from2 = state2.Stations.Single(s => s.Id == convoy2.FromStationId);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Strategy;
 
 namespace GlobalWar.Core.Economy;
@@ -66,6 +67,18 @@ public static class EconomyRules
         economy.TradeRevenue ??= new SortedDictionary<int, float>();
         economy.TradeCost ??= new SortedDictionary<int, float>();
         economy.ShipyardSpend ??= new SortedDictionary<int, float>();
+        // 8.3 (schema v6, defaults keep old v6 saves readable): convoy orders container/id counter.
+        economy.ConvoyOrders ??= new List<ConvoyOrderRecord>();
+        if (economy.NextConvoyOrderId <= 0)
+        {
+            int max = 0;
+            for (int i = 0; i < economy.ConvoyOrders.Count; i++)
+            {
+                ConvoyOrderRecord? o = economy.ConvoyOrders[i];
+                if (o != null && o.Id > max) max = o.Id;
+            }
+            economy.NextConvoyOrderId = max + 1;
+        }
     }
 
     public static void RecordProduced(EconomyState? economy, string resource, float amount)

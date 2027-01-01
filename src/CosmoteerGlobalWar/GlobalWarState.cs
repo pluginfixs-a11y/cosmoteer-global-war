@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Factions;
 using GlobalWar.Core.Strategy;
@@ -273,6 +274,7 @@ public static class GlobalWarStateRules
             if (fleet.TargetStationId < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative targetStationId");
             else if (fleet.TargetStationId > 0 && !stationIds.Contains(fleet.TargetStationId)) errors.Add("strategy.fleets[" + fleet.Id + "] unknown targetStationId " + fleet.TargetStationId);
             if (fleet.LastOrderTick < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative lastOrderTick");
+            if (fleet.ConvoyResponseUntilTick < 0) errors.Add("strategy.fleets[" + fleet.Id + "] negative convoyResponseUntilTick");
             ValidateShips(fleet.Ships, "fleet " + fleet.Id, shipIds, errors, maxR);
         }
         var convoyIds = new HashSet<int>();
@@ -297,6 +299,38 @@ public static class GlobalWarStateRules
             if (convoy.NextBattleTick < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative nextBattleTick");
             if (!FactionModel.IsKnown(convoy.FactionId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown factionId " + convoy.FactionId);
             if (convoy.Cargo == null || !ValidCargo(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has negative/NaN");
+            else if (!ValidCargoKeys(convoy.Cargo)) errors.Add("strategy.convoys[" + convoy.Id + "].cargo has unknown resource");
+            // 8.3: route tail [hubs..., To] (empty = direct), Q81 state, abort refund.
+            if (convoy.Route == null)
+            {
+                errors.Add("strategy.convoys[" + convoy.Id + "].route is null");
+            }
+            else
+            {
+                int maxHops = Math.Max(1, tuning.ConvoyMaxRouteHops);
+                if (convoy.Route.Count > maxHops) errors.Add("strategy.convoys[" + convoy.Id + "] route too long " + convoy.Route.Count);
+                if (convoy.Route.Count == 0)
+                {
+                    if (convoy.RouteIndex != 0) errors.Add("strategy.convoys[" + convoy.Id + "] routeIndex must be 0 for direct route");
+                }
+                else
+                {
+                    if (convoy.RouteIndex < 0 || convoy.RouteIndex >= convoy.Route.Count) errors.Add("strategy.convoys[" + convoy.Id + "] routeIndex out of range " + convoy.RouteIndex);
+                    if (convoy.Route[convoy.Route.Count - 1] != convoy.ToStationId) errors.Add("strategy.convoys[" + convoy.Id + "] route must end at toStationId");
+                    var seenRoute = new HashSet<int>();
+                    for (int r = 0; r < convoy.Route.Count; r++)
+                    {
+                        int rid = convoy.Route[r];
+                        if (!stationIds.Contains(rid)) errors.Add("strategy.convoys[" + convoy.Id + "] route unknown station " + rid);
+                        if (!seenRoute.Add(rid)) errors.Add("strategy.convoys[" + convoy.Id + "] route duplicate station " + rid);
+                    }
+                }
+            }
+            if (convoy.NextRouteCheckTick < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative nextRouteCheckTick");
+            if (convoy.AbortedToUntilTick < 0) errors.Add("strategy.convoys[" + convoy.Id + "] negative abortedToUntilTick");
+            if (convoy.LastAbortedToStationId != 0 && !stationIds.Contains(convoy.LastAbortedToStationId)) errors.Add("strategy.convoys[" + convoy.Id + "] unknown lastAbortedToStationId " + convoy.LastAbortedToStationId);
+            if (!FiniteNonNegative(convoy.TripCost)) errors.Add("strategy.convoys[" + convoy.Id + "] invalid tripCost");
+            if (convoy.Aborted && convoy.State != ConvoyState.Returning) errors.Add("strategy.convoys[" + convoy.Id + "] aborted set outside Returning");
             ValidateShips(convoy.Ships, "convoy " + convoy.Id, shipIds, errors, maxR);
         }
         var seenPairs = new HashSet<string>(StringComparer.Ordinal);
@@ -543,6 +577,69 @@ public static class GlobalWarStateRules
             if (economy.NextOrderId <= maxOrderId) errors.Add("strategy.economy.nextOrderId " + economy.NextOrderId + " <= max order id " + maxOrderId);
             if (economy.NextOrderId <= 0) errors.Add("strategy.economy.nextOrderId must be positive");
         }
+        // 8.3 convoy counters/orders.
+        if (economy.ConvoysRobbed < 0) errors.Add("strategy.economy.convoysRobbed must be >= 0");
+        if (economy.ConvoysBuilt < 0) errors.Add("strategy.economy.convoysBuilt must be >= 0");
+        if (economy.ConvoyResponses < 0) errors.Add("strategy.economy.convoyResponses must be >= 0");
+        if (economy.ConvoysRerouted < 0) errors.Add("strategy.economy.convoysRerouted must be >= 0");
+        if (economy.ConvoysAborted < 0) errors.Add("strategy.economy.convoysAborted must be >= 0");
+        if (!FiniteNonNegative(economy.ConvoyCargoLost)) errors.Add("strategy.economy.convoyCargoLost negative/not finite");
+        if (economy.ConvoyOrders == null)
+        {
+            errors.Add("strategy.economy.convoyOrders is null");
+        }
+        else
+        {
+            StrategyTuning t = strategy.Tuning ?? new StrategyTuning();
+            int minT = Math.Max(1, t.ConvoyMinTransports);
+            int maxT = Math.Max(minT, t.ConvoyMaxTransports);
+            int minE = Math.Max(1, t.ConvoyMinEscorts);
+            int maxE = Math.Max(minE, t.ConvoyMaxEscorts);
+            int prevId = int.MinValue;
+            int maxOrderId = 0;
+            for (int i = 0; i < economy.ConvoyOrders.Count; i++)
+            {
+                ConvoyOrderRecord? order = economy.ConvoyOrders[i];
+                if (order == null)
+                {
+                    errors.Add("strategy.economy.convoyOrders[" + i + "] is null");
+                    continue;
+                }
+                if (order.Id <= 0) errors.Add("strategy.economy.convoyOrders[" + i + "] id must be > 0");
+                if (order.Id <= prevId) errors.Add("strategy.economy.convoyOrders not strictly sorted at " + order.Id);
+                prevId = order.Id;
+                if (order.Id > maxOrderId) maxOrderId = order.Id;
+                StationRecord? orderStation = null;
+                for (int si = 0; si < strategy.Stations.Count; si++)
+                {
+                    StationRecord? st = strategy.Stations[si];
+                    if (st != null && st.Id == order.StationId) { orderStation = st; break; }
+                }
+                if (orderStation == null)
+                {
+                    errors.Add("strategy.economy.convoyOrders[" + order.Id + "] unknown stationId " + order.StationId);
+                }
+                else if (orderStation.Kind != StrategicPointKind.Shipyard)
+                {
+                    errors.Add("strategy.economy.convoyOrders[" + order.Id + "] station is not a shipyard");
+                }
+                else if (orderStation.FactionId != order.FactionId)
+                {
+                    errors.Add("strategy.economy.convoyOrders[" + order.Id + "] station faction " + orderStation.FactionId + " != order faction " + order.FactionId);
+                }
+                if (order.FactionId != StrategyFactions.CoalitionA && order.FactionId != StrategyFactions.CoalitionB)
+                {
+                    errors.Add("strategy.economy.convoyOrders[" + order.Id + "] invalid factionId " + order.FactionId);
+                }
+                if (!Enum.IsDefined(typeof(ConvoyKind), order.Kind)) errors.Add("strategy.economy.convoyOrders[" + order.Id + "] invalid kind " + (int)order.Kind);
+                if (order.Transports < minT || order.Transports > maxT) errors.Add("strategy.economy.convoyOrders[" + order.Id + "] transports out of range " + order.Transports);
+                if (order.Escorts < minE || order.Escorts > maxE) errors.Add("strategy.economy.convoyOrders[" + order.Id + "] escorts out of range " + order.Escorts);
+                if (order.StartTick < 0) errors.Add("strategy.economy.convoyOrders[" + order.Id + "] negative startTick");
+                if (order.ReadyTick < order.StartTick) errors.Add("strategy.economy.convoyOrders[" + order.Id + "] readyTick before startTick");
+            }
+            if (economy.NextConvoyOrderId <= maxOrderId) errors.Add("strategy.economy.nextConvoyOrderId " + economy.NextConvoyOrderId + " <= max convoy order id " + maxOrderId);
+            if (economy.NextConvoyOrderId <= 0) errors.Add("strategy.economy.nextConvoyOrderId must be positive");
+        }
     }
 
     private static void ValidateShips(List<ShipRecord> ships, string owner, HashSet<int> shipIds, List<string> errors, float maxR)
@@ -734,6 +831,30 @@ public static class GlobalWarStateRules
         if (!Finite(t.FactoryRateFactor) || t.FactoryRateFactor <= 0f) errors.Add("strategy.tuning.factoryRateFactor invalid");
         if (t.FactoryPeriodTicks <= 0) errors.Add("strategy.tuning.factoryPeriodTicks must be > 0");
         if (t.PricePeriodTicks <= 0) errors.Add("strategy.tuning.pricePeriodTicks must be > 0");
+        // 8.3 convoy fields (mirror NormalizeStage8 defaults).
+        if (t.ConvoyMinPerFaction < 0) errors.Add("strategy.tuning.convoyMinPerFaction must be >= 0");
+        if (t.ConvoyMinMiningPerFaction < 0) errors.Add("strategy.tuning.convoyMinMiningPerFaction must be >= 0");
+        if (t.ConvoyMaxOrdersPerFaction < 1) errors.Add("strategy.tuning.convoyMaxOrdersPerFaction must be >= 1");
+        if (t.ConvoyOrderIntervalTicks <= 0) errors.Add("strategy.tuning.convoyOrderIntervalTicks must be > 0");
+        if (t.ConvoyOrderTicks <= 0) errors.Add("strategy.tuning.convoyOrderTicks must be > 0");
+        if (t.ConvoyMinTransports < 1 || t.ConvoyMaxTransports < t.ConvoyMinTransports || t.ConvoyMaxTransports > 8) errors.Add("strategy.tuning.convoy transports range invalid");
+        if (t.ConvoyMinEscorts < 1 || t.ConvoyMaxEscorts < t.ConvoyMinEscorts || t.ConvoyMaxEscorts > 8) errors.Add("strategy.tuning.convoy escorts range invalid");
+        if (t.ConvoyMaxRouteHops < 1 || t.ConvoyMaxRouteHops > 4) errors.Add("strategy.tuning.convoyMaxRouteHops invalid");
+        if (!Finite(t.RouteThreatRadiusMeters) || t.RouteThreatRadiusMeters <= 0f) errors.Add("strategy.tuning.routeThreatRadiusMeters invalid");
+        if (t.RouteThreatMemoryTicks < 0) errors.Add("strategy.tuning.routeThreatMemoryTicks must be >= 0");
+        if (t.RouteCheckIntervalTicks <= 0) errors.Add("strategy.tuning.routeCheckIntervalTicks must be > 0");
+        if (!Finite(t.PirateRegionRadiusMeters) || t.PirateRegionRadiusMeters <= 0f) errors.Add("strategy.tuning.pirateRegionRadiusMeters invalid");
+        if (!Finite(t.PirateRaidChanceInPirateRegion) || t.PirateRaidChanceInPirateRegion < 0f || t.PirateRaidChanceInPirateRegion > 1f) errors.Add("strategy.tuning.pirateRaidChanceInPirateRegion invalid");
+        if (!Finite(t.PirateRaidChanceElsewhere) || t.PirateRaidChanceElsewhere < 0f || t.PirateRaidChanceElsewhere > 1f) errors.Add("strategy.tuning.pirateRaidChanceElsewhere invalid");
+        if (!Finite(t.PirateRaidCargoLossFraction) || t.PirateRaidCargoLossFraction < 0f || t.PirateRaidCargoLossFraction > 1f) errors.Add("strategy.tuning.pirateRaidCargoLossFraction invalid");
+        if (!Finite(t.PirateBattleRobberyChanceWin) || t.PirateBattleRobberyChanceWin < 0f || t.PirateBattleRobberyChanceWin > 1f) errors.Add("strategy.tuning.pirateBattleRobberyChanceWin invalid");
+        if (!Finite(t.PirateBattleRobberyChanceLose) || t.PirateBattleRobberyChanceLose < 0f || t.PirateBattleRobberyChanceLose > 1f) errors.Add("strategy.tuning.pirateBattleRobberyChanceLose invalid");
+        if (!Finite(t.ConvoyRaidShipLossChance) || t.ConvoyRaidShipLossChance < 0f || t.ConvoyRaidShipLossChance > 1f) errors.Add("strategy.tuning.convoyRaidShipLossChance invalid");
+        if (!Finite(t.ConvoyDistressRadiusMeters) || t.ConvoyDistressRadiusMeters <= 0f) errors.Add("strategy.tuning.convoyDistressRadiusMeters invalid");
+        if (t.ConvoyRespondersMax < 0) errors.Add("strategy.tuning.convoyRespondersMax must be >= 0");
+        if (t.ConvoyResponseHoldTicks < 0) errors.Add("strategy.tuning.convoyResponseHoldTicks must be >= 0");
+        if (!Finite(t.ConvoyFuelPerShipPerTrip) || t.ConvoyFuelPerShipPerTrip < 0f) errors.Add("strategy.tuning.convoyFuelPerShipPerTrip invalid");
+        if (!Finite(t.ConvoySuppliesPerShipPerTrip) || t.ConvoySuppliesPerShipPerTrip < 0f) errors.Add("strategy.tuning.convoySuppliesPerShipPerTrip invalid");
     }
 
     private static void ValidateFactions(FactionState factions, List<string> errors)
@@ -826,6 +947,16 @@ public static class GlobalWarStateRules
             {
                 return false;
             }
+        }
+        return true;
+    }
+
+    /// <summary>8.3: convoy economic cargo keys must be catalog resources (ShipRecord.Cargo keeps native keys).</summary>
+    private static bool ValidCargoKeys(SortedDictionary<string, float> cargo)
+    {
+        foreach (KeyValuePair<string, float> kv in cargo)
+        {
+            if (!ResourceCatalog.IsKnown(kv.Key)) return false;
         }
         return true;
     }
@@ -987,6 +1118,38 @@ public static class GlobalWarStateMigrations
         if (!float.IsFinite(t.FactoryRateFactor) || t.FactoryRateFactor <= 0f) t.FactoryRateFactor = d.FactoryRateFactor;
         if (t.FactoryPeriodTicks <= 0) t.FactoryPeriodTicks = d.FactoryPeriodTicks;
         if (t.PricePeriodTicks <= 0) t.PricePeriodTicks = d.PricePeriodTicks;
+        // 8.3 convoy tuning backfill (legal zeros are kept; only invalid values are replaced).
+        if (t.ConvoyMinPerFaction < 0) t.ConvoyMinPerFaction = d.ConvoyMinPerFaction;
+        if (t.ConvoyMinMiningPerFaction < 0) t.ConvoyMinMiningPerFaction = d.ConvoyMinMiningPerFaction;
+        if (t.ConvoyMaxOrdersPerFaction < 1) t.ConvoyMaxOrdersPerFaction = d.ConvoyMaxOrdersPerFaction;
+        if (t.ConvoyOrderIntervalTicks <= 0) t.ConvoyOrderIntervalTicks = d.ConvoyOrderIntervalTicks;
+        if (t.ConvoyOrderTicks <= 0) t.ConvoyOrderTicks = d.ConvoyOrderTicks;
+        if (t.ConvoyMinTransports < 1 || t.ConvoyMaxTransports < 1 || t.ConvoyMinTransports > 8 || t.ConvoyMaxTransports > 8 || t.ConvoyMinTransports > t.ConvoyMaxTransports)
+        {
+            t.ConvoyMinTransports = d.ConvoyMinTransports;
+            t.ConvoyMaxTransports = d.ConvoyMaxTransports;
+        }
+        if (t.ConvoyMinEscorts < 1 || t.ConvoyMaxEscorts < 1 || t.ConvoyMinEscorts > 8 || t.ConvoyMaxEscorts > 8 || t.ConvoyMinEscorts > t.ConvoyMaxEscorts)
+        {
+            t.ConvoyMinEscorts = d.ConvoyMinEscorts;
+            t.ConvoyMaxEscorts = d.ConvoyMaxEscorts;
+        }
+        if (t.ConvoyMaxRouteHops < 1 || t.ConvoyMaxRouteHops > 4) t.ConvoyMaxRouteHops = d.ConvoyMaxRouteHops;
+        if (!float.IsFinite(t.RouteThreatRadiusMeters) || t.RouteThreatRadiusMeters <= 0f) t.RouteThreatRadiusMeters = d.RouteThreatRadiusMeters;
+        if (t.RouteThreatMemoryTicks < 0) t.RouteThreatMemoryTicks = d.RouteThreatMemoryTicks;
+        if (t.RouteCheckIntervalTicks <= 0) t.RouteCheckIntervalTicks = d.RouteCheckIntervalTicks;
+        if (!float.IsFinite(t.PirateRegionRadiusMeters) || t.PirateRegionRadiusMeters <= 0f) t.PirateRegionRadiusMeters = d.PirateRegionRadiusMeters;
+        if (!float.IsFinite(t.PirateRaidChanceInPirateRegion) || t.PirateRaidChanceInPirateRegion < 0f || t.PirateRaidChanceInPirateRegion > 1f) t.PirateRaidChanceInPirateRegion = d.PirateRaidChanceInPirateRegion;
+        if (!float.IsFinite(t.PirateRaidChanceElsewhere) || t.PirateRaidChanceElsewhere < 0f || t.PirateRaidChanceElsewhere > 1f) t.PirateRaidChanceElsewhere = d.PirateRaidChanceElsewhere;
+        if (!float.IsFinite(t.PirateRaidCargoLossFraction) || t.PirateRaidCargoLossFraction < 0f || t.PirateRaidCargoLossFraction > 1f) t.PirateRaidCargoLossFraction = d.PirateRaidCargoLossFraction;
+        if (!float.IsFinite(t.PirateBattleRobberyChanceWin) || t.PirateBattleRobberyChanceWin < 0f || t.PirateBattleRobberyChanceWin > 1f) t.PirateBattleRobberyChanceWin = d.PirateBattleRobberyChanceWin;
+        if (!float.IsFinite(t.PirateBattleRobberyChanceLose) || t.PirateBattleRobberyChanceLose < 0f || t.PirateBattleRobberyChanceLose > 1f) t.PirateBattleRobberyChanceLose = d.PirateBattleRobberyChanceLose;
+        if (!float.IsFinite(t.ConvoyRaidShipLossChance) || t.ConvoyRaidShipLossChance < 0f || t.ConvoyRaidShipLossChance > 1f) t.ConvoyRaidShipLossChance = d.ConvoyRaidShipLossChance;
+        if (!float.IsFinite(t.ConvoyDistressRadiusMeters) || t.ConvoyDistressRadiusMeters <= 0f) t.ConvoyDistressRadiusMeters = d.ConvoyDistressRadiusMeters;
+        if (t.ConvoyRespondersMax < 0) t.ConvoyRespondersMax = d.ConvoyRespondersMax;
+        if (t.ConvoyResponseHoldTicks < 0) t.ConvoyResponseHoldTicks = d.ConvoyResponseHoldTicks;
+        if (!float.IsFinite(t.ConvoyFuelPerShipPerTrip) || t.ConvoyFuelPerShipPerTrip < 0f) t.ConvoyFuelPerShipPerTrip = d.ConvoyFuelPerShipPerTrip;
+        if (!float.IsFinite(t.ConvoySuppliesPerShipPerTrip) || t.ConvoySuppliesPerShipPerTrip < 0f) t.ConvoySuppliesPerShipPerTrip = d.ConvoySuppliesPerShipPerTrip;
         strategy.Economy ??= new EconomyState();
         DepositRules.EnsureDeposits(strategy, world, t);
     }

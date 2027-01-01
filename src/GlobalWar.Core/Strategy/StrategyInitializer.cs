@@ -244,8 +244,14 @@ public static class StrategyInitializer
                     State = ConvoyState.EnRoute,
                     StateTicks = 0
                 };
-                convoy.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Transport, ShipClass.Civilian, from.Position));
-                convoy.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Escort, ShipClass.Medium, from.Position));
+                for (int t = 0; t < 2; t++)
+                {
+                    convoy.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Transport, ShipClass.Civilian, from.Position));
+                }
+                for (int e = 0; e < 2; e++)
+                {
+                    convoy.Ships.Add(NewShip(ref shipId, seed, rng, faction, ShipRole.Escort, ShipClass.Medium, from.Position));
+                }
                 convoy.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
                 state.Convoys.Add(convoy);
             }
@@ -329,7 +335,10 @@ public static class StrategyInitializer
             {
                 convoy.Ships.Add(NewShip(ref shipId, seed, rng, StrategyFactions.Traders, ShipRole.Transport, ShipClass.Civilian, from.Position));
             }
-            convoy.Ships.Add(NewShip(ref shipId, seed, rng, StrategyFactions.Traders, ShipRole.Escort, ShipClass.Medium, from.Position));
+            for (int e = 0; e < 2; e++)
+            {
+                convoy.Ships.Add(NewShip(ref shipId, seed, rng, StrategyFactions.Traders, ShipRole.Escort, ShipClass.Medium, from.Position));
+            }
             convoy.Ships.Sort((a, b) => a.Id.CompareTo(b.Id));
             state.Convoys.Add(convoy);
         }

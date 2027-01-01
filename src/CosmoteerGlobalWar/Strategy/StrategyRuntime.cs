@@ -8,6 +8,7 @@ using Cosmoteer.Generators.Simulation;
 using Cosmoteer.Ships;
 using Cosmoteer.Ships.Commands;
 using Cosmoteer.Simulation;
+using GlobalWar.Core.Convoys;
 using GlobalWar.Core.Economy;
 using GlobalWar.Core.Strategy;
 using GlobalWar.Core.World;
@@ -184,32 +185,48 @@ internal sealed class StrategyRuntime
         if (!float.IsFinite(rev)) rev = _moneyBaselineRevenue;
         if (!float.IsFinite(cost)) cost = _moneyBaselineCost;
         if (!float.IsFinite(spend)) spend = _moneyBaselineSpend;
-        float pendingRev = MathF.Max(0f, rev - _moneyBaselineRevenue);
-        float pendingCost = MathF.Max(0f, cost - _moneyBaselineCost);
-        float pendingSpend = MathF.Max(0f, spend - _moneyBaselineSpend);
-        if (pendingRev <= 0f && pendingCost <= 0f && pendingSpend <= 0f) return;
+        float pendingRev = rev - _moneyBaselineRevenue;
+        float pendingCost = cost - _moneyBaselineCost;
+        float pendingSpend = spend - _moneyBaselineSpend;
+        if (pendingRev == 0f && pendingCost == 0f && pendingSpend == 0f) return;
         // Only whole units are applied; fractional remainders stay pending in the baseline so
         // sub-unit trade flows are not lost to rounding on every frame.
-        float applyRev = pendingRev >= 0.5f ? MathF.Round(pendingRev, MidpointRounding.AwayFromZero) : 0f;
-        float applyCost = pendingCost >= 0.5f ? MathF.Round(pendingCost, MidpointRounding.AwayFromZero) : 0f;
-        float applySpend = pendingSpend >= 0.5f ? MathF.Round(pendingSpend, MidpointRounding.AwayFromZero) : 0f;
-        if (applyRev <= 0f && applyCost <= 0f && applySpend <= 0f) return;
+        // 8.3 (old-seam bughunt): whole part without rounding up, and the baseline advances only by
+        // the delta actually applied (cap/zero clamp no longer silently eats pending money).
+        // 8.3 (post bughunt): flows can also move backwards (Q81 abort refunds TripCost from TradeCost),
+        // so a negative delta is settled symmetrically as income and never suppresses future expenses.
+        float applyRev = pendingRev >= 1f ? MathF.Floor(pendingRev) : 0f;
+        float applyCost = pendingCost >= 1f ? MathF.Floor(pendingCost) : 0f;
+        float applySpend = pendingSpend >= 1f ? MathF.Floor(pendingSpend) : 0f;
+        float refundCost = pendingCost <= -1f ? MathF.Floor(-pendingCost) : 0f;
+        if (pendingRev < 0f && rev >= 0f) _moneyBaselineRevenue = rev;
+        if (pendingSpend < 0f && spend >= 0f) _moneyBaselineSpend = spend;
+        if (applyRev <= 0f && applyCost <= 0f && applySpend <= 0f && refundCost <= 0f) return;
         PlayerState ps = game.GetPlayerState(game.LocalPlayerIndex, deterministic: true);
         int money = ps.Money;
         if (applyRev > 0f)
         {
-            money = PlayerMoneyRules.ApplyIncome(money, applyRev);
-            _moneyBaselineRevenue += applyRev;
+            int next = PlayerMoneyRules.ApplyIncome(money, applyRev);
+            if (next > money) _moneyBaselineRevenue += next - money;
+            money = next;
+        }
+        if (refundCost > 0f)
+        {
+            int next = PlayerMoneyRules.ApplyIncome(money, refundCost);
+            if (next > money) _moneyBaselineCost -= next - money;
+            money = next;
         }
         if (applyCost > 0f)
         {
-            money = PlayerMoneyRules.ApplyExpense(money, applyCost);
-            _moneyBaselineCost += applyCost;
+            int next = PlayerMoneyRules.ApplyExpense(money, applyCost);
+            if (next < money) _moneyBaselineCost += money - next;
+            money = next;
         }
         if (applySpend > 0f)
         {
-            money = PlayerMoneyRules.ApplyExpense(money, applySpend);
-            _moneyBaselineSpend += applySpend;
+            int next = PlayerMoneyRules.ApplyExpense(money, applySpend);
+            if (next < money) _moneyBaselineSpend += money - next;
+            money = next;
         }
         if (money != ps.Money) ps.Money = Math.Max(0, money);
         state.Profile.Money = ps.Money;
@@ -703,7 +720,7 @@ internal sealed class StrategyRuntime
                 {
                     continue;
                 }
-                StrategyAdapter.CaptureSummary(ship, binding.Record);
+                StrategyAdapter.CaptureSummary(ship, binding.Record, captureCargo: binding.Convoy == null);
                 // CaptureSummary writes the raw ship position: the save validator requires positions
                 // within 0.9R while the world wall is 1.0R, so clamp like SyncLivePositions does.
                 binding.Record.Position = StrategyInitializer.ClampToDisk(binding.Record.Position, maxR);
@@ -1136,9 +1153,27 @@ internal sealed class StrategyRuntime
             {
                 if (convoy.State == ConvoyState.EnRoute || convoy.State == ConvoyState.Unloading)
                 {
-                    if (TryFindStation(strategy, convoy.ToStationId, out StationRecord? to) && to != null && to.DestroyedAtTick == 0)
+                    // 8.3: pinned convoys follow the route tail [hubs..., To], not the final destination.
+                    StationRecord? dest = null;
+                    if (convoy.Route != null && convoy.Route.Count > 0)
                     {
-                        target = to.Position;
+                        for (int ri = Math.Max(0, convoy.RouteIndex); ri < convoy.Route.Count; ri++)
+                        {
+                            if (TryFindStation(strategy, convoy.Route[ri], out StationRecord? hub) && hub != null && hub.DestroyedAtTick == 0)
+                            {
+                                dest = hub;
+                                break;
+                            }
+                        }
+                    }
+                    // 8.3 (post bughunt): route index out of range or no live hub left -> fall back to To.
+                    if (dest == null && TryFindStation(strategy, convoy.ToStationId, out StationRecord? to) && to != null && to.DestroyedAtTick == 0)
+                    {
+                        dest = to;
+                    }
+                    if (dest != null)
+                    {
+                        target = dest.Position;
                         mode = "trade-to";
                     }
                 }
@@ -2149,7 +2184,7 @@ internal sealed class StrategyRuntime
             {
                 if (!ship.IsDisposed && ship.ExistsInSim(game.Sim) && !IsJunkShip(ship))
                 {
-                    StrategyAdapter.CaptureSummary(ship, record);
+                    StrategyAdapter.CaptureSummary(ship, record, captureCargo: kind != StrategyRecordKind.Convoy);
                     // Bugfix (reviewer 7.6 minor): a live ship near the world wall can be beyond 0.9R;
                     // keep the record position valid for the save (ValidateStrategy).
                     if (_lastMaxR > 0f)
@@ -2261,7 +2296,7 @@ internal sealed class StrategyRuntime
             }
             if (job.Spawned[i].Blueprint)
             {
-                StrategyAdapter.CaptureSummary(ship, rec);
+                StrategyAdapter.CaptureSummary(ship, rec, captureCargo: job.Convoy == null);
             }
             _shipsByRecordId[rec.Id] = ship;
             _bindings[rec.Id] = new LiveRecordBinding
@@ -2609,7 +2644,7 @@ internal sealed class StrategyRuntime
                 record.StateBytesVersion = StrategyConstants.MaxStateBytesVersion;
                 bytes += job.Encoded[i].Bytes.Length;
                 rawTotal += job.Encoded[i].Raw;
-                StrategyAdapter.CaptureSummary(ship, record);
+                StrategyAdapter.CaptureSummary(ship, record, captureCargo: job.Kind != StrategyRecordKind.Convoy);
                 record.Position = StrategyInitializer.ClampToDisk(record.Position, job.MaxR);
                 if (unitPosition == null) unitPosition = record.Position;
                 record.IsPinned = false;
@@ -3298,10 +3333,11 @@ internal sealed class StrategyRuntime
             }
             return;
         }
+        var convoyAlerts = new List<ConvoyAlert>();
         for (int i = 0; i < resolutions.Count; i++)
         {
             RealBattleResolution r = resolutions[i];
-            if (StrategySim.ResolveRealBattle(strategy, world, r.KindA, r.IdA, r.KindB, r.IdB, r.WinnerFaction, strategy.Tick, r.LostA, r.LostB, r.FactionA, r.FactionB))
+            if (StrategySim.ResolveRealBattle(strategy, world, r.KindA, r.IdA, r.KindB, r.IdB, r.WinnerFaction, strategy.Tick, r.LostA, r.LostB, r.FactionA, r.FactionB, convoyAlerts))
             {
                 ModEntry.Log("STRAT realbattle pair=" + r.PairKey
                     + " winner=" + r.WinnerFaction.ToString(CultureInfo.InvariantCulture)
@@ -3314,6 +3350,11 @@ internal sealed class StrategyRuntime
                 // T57: a rejected resolution (unit gone/not pending) must be visible in the log, not silent.
                 ModEntry.LogOnce("STRAT realbattle rejected pair=" + r.PairKey + " reason=resolve-false");
             }
+        }
+        // 8.3 Q71/Q80: robbery alerts raised by real battles reach the same patrol reaction as abstract ones.
+        if (convoyAlerts.Count > 0)
+        {
+            ConvoyCycle.TickAlerts(strategy, convoyAlerts, strategy.Tick, strategy.Tuning ?? new StrategyTuning());
         }
         if (resolutions.Count > 0 && strategy.PendingPairs.Count == 0 && WorldPerfProbe.IsActive("battle"))
         {

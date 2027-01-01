@@ -82,6 +82,8 @@ surplus = -PriceSurplusModifier (0.10) склад ресурса > 1.5 * PriceTa
 
 ## 9. 8.2 (итерация 028, 31.12.2026): цикл производства, верфь, потери и метрики
 
+
+
 - **Заводы (мульти-рецепты, `EconomyRules.Recipes`/`ApplyRecipe(StrategyState?, station, recipe, ticks, tuning)`):** `smelt` (ore 0.02 -> iron 0.02), `supplies` (iron 0.02 -> supplies 0.01), `ammo` (supplies 0.01 + copper 0.005 -> ammo 0.01), `fuel` (supplies 0.01 + carbon 0.005 -> fuel 0.01). Атомарно: проверка всех входов и места в выходах (кап `OverflowCap=20000`) до списания; масштаб `ticks * FactoryRateFactor` на входы и выходы; фактические списания/добавления пишут `consumed`/`produced`.
 - **Станционная продукция:** все 12 ресурсов каталога, кроме `ore` (`supplies/ammo/fuel` 0.02/с, 8 материалов 0.01/с, кап `StationCap=5000`), фактически добавленное -> `produced`; в `StrategySim.Tick` фабрики применяются раз в `FactoryPeriodTicks=5` тиков с `ticks=5`, обход станций по Id.
 - **Добыча/перевозка:** Miner в `Loading` добывает `ore` из депозита (`produced[ore] += gain`, `transported[ore] += min(gain, свободный трюм)`), в `Unloading` зачисляет сырьё `ore` в склад (не `deposit.Ore`; `DepositState.Ore` — тип поля). Trade-конвои везут `TradeGoods` = `StationStock ∪ Goods` (11 ключей: supplies/ammo/fuel + 8 материалов); погрузка `TakeStock` -> `transported[good] += taken`. `Transported` = погружено на конвой.
@@ -98,5 +100,13 @@ surplus = -PriceSurplusModifier (0.10) склад ресурса > 1.5 * PriceTa
 ## 10. Что дальше (8.3+)
 
 - 8.2 реализован (см. §9).
-- 8.3: конвои 30+, типы грузов Q68, пополнение при гибели, Q74/Q81.
+- 8.3 реализован (см. §11): конвои 30+, типы грузов Q68, пополнение через верфи, Q74/Q81.
 - 8.4: компания игрока (О-6), продажа по `PriceTable`/`BuyPrice`, ручная торговля; 8.5: Q125/Q118; 8.7: физический склад станции/обломки/якорь.
+
+## 11. 8.3 (итерация 029, 31.12.2026): конвои и экономика
+
+- **Расход рейса:** при выходе Trade из Loading и Mining из дома (первый тик EnRoute с StateTicks == 0: первая поездка после спавна/заказа и каждый выход из Unloading) списывается fuel/supplies по ConvoyFuelPerShipPerTrip/ConvoySuppliesPerShipPerTrip (0.1) * ships из станции (TakeStock -> consumed); дефицит рейс не блокирует.
+- **Отмена рейса Q81:** ConvoyRecord.TripCost (Round2) хранит TradeCost, начисленный на погрузке; при возврате в `from` груз ложится в склад (overflow -> lost), EconomyState.TradeCost[faction] уменьшается на TripCost (кламп >=0), TradeRevenue не меняется; TripCost=0 на разгрузке/отмене/уничтожении. Смерть/захват `To` в `Unloading` отменяет рейс так же (без удалённой разгрузки), смерть `From` в `Loading` уводит конвой в `Returning` к новой живой станции без удалённой погрузки.
+- **Метрики 8.3 (EconomyState):** ConvoysRobbed, ConvoyCargoLost, ConvoysBuilt, ConvoyResponses, ConvoysRerouted, ConvoysAborted, ConvoyOrders, NextConvoyOrderId (схема v6 без bump, дефолты STJ + EnsureEconomy). Уничтожение конвоя: остаток ConvoyRecord.Cargo -> lost/ConvoyCargoLost (OnConvoyDestroyed, без ConvoysRobbed); грабёж (доля 0.5) -> lost/ConvoyCargoLost/ConvoysRobbed++.
+- **Верфь 8.3:** заказы конвоев (ConvoyOrderRecord) через те же верфи 8.2 (Kind == Shipyard, фракция станции == фракция заказа), стоимость 11 ресурсов Transports * Civilian/Transport + Escorts * Medium/Escort (эскорт Medium x4), атомарное списание (consumed, ShipyardSpend), время ConvoyOrderTicks=600, кап 4 заказа/фракцию, цель 36 живых конвоев на живую коалицию; конвои с 0 кораблей не считаются живыми; захват/разрушение верфи снимает её ожидающие заказы.
+- **Деньги Main:** baseline TradeRevenue/TradeCost/ShipyardSpend двигается только на фактически применённую дельту (кап/ноль её не съедают), применяется Floor целой части; дробный остаток остаётся в baseline. Отрицательная дельта TradeCost (возврат TripCost при отмене Q81) возвращается игроку как доход (ApplyIncome) и не подавляет будущие списания; уменьшение TradeRevenue/ShipyardSpend пересинхронизирует baseline. Детали — docs/Tech_Convoys.md.
